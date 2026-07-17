@@ -1,0 +1,32 @@
+package com.dfkef.footballstock.global.error;
+
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+
+/**
+ * 클라이언트 계약: 분기·표시는 code(상수 이름) 기준 — message는 개발자용, 표시 보장 없음.
+ * message는 영어 고정 (공개 API 전환 대비 — Stripe식 "영어 + 안정된 code" 패턴).
+ */
+@Getter
+@RequiredArgsConstructor
+public enum ErrorCode {
+
+    // 인증
+    DUPLICATE_EMAIL(HttpStatus.CONFLICT, "Email is already registered"),
+    LOGIN_FAILED(HttpStatus.UNAUTHORIZED, "Invalid email or password"),
+
+    // 주문 접수 검증 (§4.1)
+    PRICE_OUT_OF_BAND(HttpStatus.BAD_REQUEST, "Limit price is outside the ±30% band of the reference price (D16)"),
+    SELF_CROSS_ORDER(HttpStatus.BAD_REQUEST, "Order would cross your own resting order on the opposite side"),
+    INSUFFICIENT_BALANCE(HttpStatus.BAD_REQUEST, "Insufficient balance to reserve for this order"),
+    INSUFFICIENT_HOLDING(HttpStatus.BAD_REQUEST, "Insufficient holdings to reserve for this order"),
+    ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "Order not found"),
+    ORDER_NOT_CANCELABLE(HttpStatus.CONFLICT, "Order is not cancelable (already FILLED or CANCELLED)"),
+
+    PLAYER_NOT_FOUND(HttpStatus.NOT_FOUND, "Player not found"),
+    BONUS_NOT_ELIGIBLE(HttpStatus.CONFLICT, "Not eligible for daily bonus (total assets above threshold or already claimed, D25)");
+
+    private final HttpStatus status;
+    private final String message;
+}
