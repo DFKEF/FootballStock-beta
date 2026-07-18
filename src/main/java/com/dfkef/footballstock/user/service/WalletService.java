@@ -33,8 +33,14 @@ public class WalletService {
      * {@code 20,000pt}까지 충전한다. 시가평가에는 최근 체결가가 필요해 market 조회에
      * 의존하고, 마지막 수령일 검사에는 주입된 {@link Clock}을 사용한다.
      * <p>
-     * TODO Week 1: 자격 검사 후 미충족 시 {@code BONUS_NOT_ELIGIBLE} 예외,
-     * 충족 시 {@code LedgerService.record(reason=DAILY_BONUS)} 호출.
+     * <b>{@code role=BOT} 계정은 자격 검사 이전에 거부한다 (D42).</b> 보너스의 목적은
+     * 사람이 파산해 이탈하는 것을 막는 것인데 봇은 이탈하지 않는다. 봇에게 리필하면
+     * 잘못된 전략의 봇도 자본이 줄지 않아, 유저가 늘어도 시장 지분이 봇에 고정된다.
+     * 봇 손실은 실제로 자본을 줄여야 D18 리더보드가 밸런싱 계기판으로 쓸모가 있다.
+     * <p>
+     * TODO Week 1: ①role 검사(BOT이면 거부) → ②자격 검사 후 미충족 시
+     * {@code BONUS_NOT_ELIGIBLE} 예외 → ③충족 시
+     * {@code LedgerService.record(reason=DAILY_BONUS)} 호출.
      *
      * @param memberId 보너스를 요청한 회원 ID
      */

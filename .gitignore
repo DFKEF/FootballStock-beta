@@ -1,3 +1,18 @@
+### 비밀값 — 절대 커밋 금지 ###
+# API 키·DB 비밀번호·JWT 시크릿은 환경변수나 아래 파일로만 주입한다.
+# 값이 필요한 목록은 .env.example 참조 (예시 파일은 값 없이 키 이름만 담아 커밋한다).
+.env
+.env.*
+!.env.example
+*.local.properties
+*.local.yml
+*.local.yaml
+application-local.properties
+application-local.yml
+application-secret.*
+src/main/resources/application-local.*
+src/main/resources/application-secret.*
+
 HELP.md
 .gradle
 build/
