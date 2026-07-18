@@ -10,7 +10,7 @@ import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
-/** 읽기 전용 조회 — 락 없음. */
+/** 호가창·체결·보유 조회 — 읽기 전용이라 락을 잡지 않는다. */
 @Service
 @RequiredArgsConstructor
 public class MarketQueryService {
@@ -19,18 +19,39 @@ public class MarketQueryService {
     private final TradeRepository tradeRepository;
     private final HoldingRepository holdingRepository;
 
+    /**
+     * 상위 N호가 스냅샷을 조회한다 (§9.1).
+     * <p>
+     * TODO Week 2: 가격별 잔량을 집계해 상위 N개만 반환.
+     *
+     * @param playerId 조회할 선수 ID
+     * @return 매수·매도 호가창
+     */
     public OrderbookResponse getOrderbook(long playerId) {
-        // TODO Week 2: 가격별 잔량 집계 상위 N호가 (§9.1)
         throw new UnsupportedOperationException("TODO Week 2");
     }
 
+    /**
+     * 최근 체결 이력을 조회한다.
+     * <p>
+     * TODO Week 2: 구현.
+     *
+     * @param playerId 조회할 선수 ID
+     * @return 최근 체결 목록
+     */
     public List<TradeResponse> getRecentTrades(long playerId) {
-        // TODO Week 2
         throw new UnsupportedOperationException("TODO Week 2");
     }
 
+    /**
+     * 내 보유 종목을 조회한다.
+     * <p>
+     * TODO Week 2: 구현.
+     *
+     * @param memberId 조회할 회원 ID
+     * @return 보유 목록
+     */
     public List<HoldingResponse> getMyHoldings(long memberId) {
-        // TODO Week 2
         throw new UnsupportedOperationException("TODO Week 2");
     }
 }

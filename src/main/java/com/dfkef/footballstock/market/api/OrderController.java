@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+/** 주문 접수·취소·조회 API (§9.1). */
 @RestController
 @RequestMapping("/api/orders")
 @RequiredArgsConstructor
@@ -39,8 +40,14 @@ public class OrderController {
         return orderService.getMyOrders(currentMemberId());
     }
 
+    /**
+     * 현재 요청의 인증된 회원 ID를 꺼낸다.
+     * <p>
+     * TODO Week 2: {@code SecurityContext}에서 꺼내기.
+     *
+     * @return 인증된 회원 ID
+     */
     private long currentMemberId() {
-        // TODO Week 2: SecurityContext에서
         throw new UnsupportedOperationException("TODO Week 2");
     }
 }

@@ -7,7 +7,13 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface TradeRepository extends JpaRepository<Trade, Long> {
 
-    /** 기준가(D16 밴드)·시가평가·시총 표시에 쓰는 최근 체결가. 없으면 상장가 폴백. */
+    /**
+     * 최근 체결가 — 밴드 기준가(D16), 시가평가, 시총 표시에 쓴다.
+     * 체결 이력이 없으면 호출부에서 상장가로 폴백해야 한다.
+     *
+     * @param playerId 조회할 선수 ID
+     * @return 가장 최근 체결, 없으면 빈 값
+     */
     Optional<Trade> findTopByPlayerIdOrderByIdDesc(Long playerId);
 
     List<Trade> findTop50ByPlayerIdOrderByIdDesc(Long playerId);

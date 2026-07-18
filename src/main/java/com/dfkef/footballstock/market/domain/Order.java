@@ -14,9 +14,11 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * 테이블명 orders — ORDER는 SQL 예약어.
- * 우선순위 키 (price, created_at, id) — 동시각 tie-break까지 명시 (D21).
- * is_open은 DB 생성 컬럼(§5) — Flyway에서 정의, 인덱스 (player_id, side, is_open, price, created_at, id).
+ * 주문. 테이블명은 {@code orders}다 — {@code ORDER}는 SQL 예약어라 쓸 수 없다.
+ * <p>
+ * 우선순위 키는 {@code (price, created_at, id)}로, 동시각 tie-break까지 명시한다 (D21).
+ * {@code is_open}은 DB 생성 컬럼이며(§5, Flyway에서 정의), 인덱스는
+ * {@code (player_id, side, is_open, price, created_at, id)}로 잡는다.
  */
 @Entity
 @Table(name = "orders")

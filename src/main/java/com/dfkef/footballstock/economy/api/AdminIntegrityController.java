@@ -13,6 +13,9 @@ public class AdminIntegrityController {
 
     private final LedgerReplayVerifier ledgerReplayVerifier;
 
+    /**
+     * @return {@link LedgerReplayVerifier}의 검증 결과
+     */
     @GetMapping("/api/admin/integrity")
     public IntegrityReport verify() {
         return ledgerReplayVerifier.verify();

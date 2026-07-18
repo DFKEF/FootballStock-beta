@@ -13,9 +13,12 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * append-only 원장 (§4.3) — INSERT만 허용, UPDATE/DELETE는 Flyway의 DB 트리거로 차단.
- * 하나의 경제 사건 = 같은 txn_group_id의 복수 행, 그룹 내 Σcash_delta=0 ∧ Σshare_delta=0 (D24).
- * 금액은 전부 unit (D22).
+ * append-only 원장 항목 (§4.3). {@code INSERT}만 허용하고 {@code UPDATE}·{@code DELETE}는
+ * Flyway가 정의한 DB 트리거로 차단한다.
+ * <p>
+ * 하나의 경제 사건은 같은 {@link #txnGroupId}를 공유하는 복수 행으로 기록되며,
+ * 그 그룹 안에서 {@code Σcash_delta = 0}이고 {@code Σshare_delta = 0}이어야 한다 (D24).
+ * 금액은 전부 unit이다 (D22).
  */
 @Entity
 @Getter

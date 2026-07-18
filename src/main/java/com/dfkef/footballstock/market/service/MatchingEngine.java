@@ -9,8 +9,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * ★★★ 체결 루프 — 본인 구현. OrderService의 트랜잭션 "안에서" 호출된다
- * (자체 @Transactional 없음 — 트랜잭션 주인은 OrderService).
+ * 체결 루프 — 프로젝트의 심장. <b>본인 구현 대상</b>.
+ * <p>
+ * {@link OrderService}의 트랜잭션 <b>안에서</b> 호출된다 — 이 클래스 자체는
+ * {@code @Transactional}을 붙이지 않는다. 트랜잭션의 주인은 항상 {@code OrderService}다.
  */
 @Component
 @RequiredArgsConstructor
@@ -21,17 +23,24 @@ public class MatchingEngine {
     private final TradeSettler tradeSettler;
 
     /**
-     * ★ §6.2 LOOP — 이 주석이 곧 명세:
+     * 들어온 주문을 반대편 호가와 매칭한다.
+     * <p>
+     * §6.2의 매칭 루프 — 아래 순서가 곧 명세다:
+     * <pre>{@code
+     * LOOP:
+     *   best ← 반대편 최우선 호가 FOR UPDATE
+     *          (ORDER BY price, created_at, id — D21 tie-break)
+     *   IF best 없음 OR 가격 미충족 → BREAK
+     *   체결 가격 = best(maker)의 가격                    (§4.2 — incoming 가격이 아니다!)
+     *   체결 수량 = min(양쪽 remaining)
+     *   tradeSettler.settle(...)                        // 돈·주식·수수료·원장
+     *   양쪽 주문 remaining/status 갱신 (0이면 FILLED)
+     * }</pre>
      *
-     *   LOOP:
-     *     best ← 반대편 최우선 호가 FOR UPDATE (ORDER BY price, created_at, id — D21 tie-break)
-     *     IF best 없음 OR 가격 미충족 → BREAK
-     *     체결 가격 = best(maker)의 가격 (§4.2 — incoming 가격 아님!)
-     *     체결 수량 = min(양쪽 remaining)
-     *     tradeSettler.settle(...) — 돈·주식·수수료·원장
-     *     양쪽 주문 remaining/status 갱신 (0이면 FILLED)
+     * @param incoming 방금 접수된 주문
+     * @return 이번 매칭에서 발생한 체결 목록
      */
     public List<Trade> match(Order incoming) {
-        throw new UnsupportedOperationException("TODO Week 2 ★ 본인 구현 (§6.2 LOOP)");
+        throw new UnsupportedOperationException("TODO Week 2 - 본인 구현 (§6.2 LOOP)");
     }
 }

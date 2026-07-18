@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+/** 리플레이 시작·정지 API — 관리자가 개발·데모용으로 조작한다 (§9.1). */
 @RestController
 @RequiredArgsConstructor
 public class AdminReplayController {

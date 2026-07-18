@@ -12,7 +12,10 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
-/** 선수·경기당 배당 정산 확정 기록. UNIQUE(fixture_id, player_id)가 이중 정산 방지 (§5 멱등성). */
+/**
+ * 선수·경기당 배당 정산 확정 기록.
+ * {@code UNIQUE(fixture_id, player_id)} 제약이 이중 정산을 막는다 (§5 멱등성).
+ */
 @Entity
 @Table(uniqueConstraints = @UniqueConstraint(columnNames = {"fixtureId", "playerId"}))
 @Getter
@@ -29,11 +32,11 @@ public class DividendPayout {
     @Column(nullable = false)
     private Long playerId;
 
-    /** S × 1000 고정 스케일. */
+    /** 스탯 점수 S의 {@code × 1,000} 고정 스케일 값. */
     @Column(nullable = false)
     private long statScoreMilli;
 
-    /** 주당 배당, unit 내림 (D22). */
+    /** 주당 배당(unit, 내림 — D22). */
     @Column(nullable = false)
     private long perShareAmount;
 

@@ -9,8 +9,10 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * D23 배당 기준일 — FT 시점 보유 스냅샷(record date). 선수 락 아래 생성, 지급은 이 스냅샷 기준.
- * FT 이후 매수자는 이번 배당 없음 (배당락).
+ * 배당 기준일 스냅샷(record date, D23) — FT(경기 종료) 시점의 보유량을 기록한다.
+ * <p>
+ * 선수 락 아래에서 생성하며, 지급은 오직 이 스냅샷을 기준으로 한다. FT 이후에
+ * 매수한 회원은 이번 배당을 받지 못한다(배당락).
  */
 @Entity
 @IdClass(DividendEntitlementId.class)

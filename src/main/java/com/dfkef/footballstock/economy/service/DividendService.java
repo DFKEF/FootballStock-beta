@@ -3,10 +3,12 @@ package com.dfkef.footballstock.economy.service;
 import com.dfkef.footballstock.economy.repository.DividendEntitlementRepository;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
+import com.dfkef.footballstock.player.service.StatScoreCalculator;
 import java.time.Clock;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+/** 배당 기준일 스냅샷 생성과 정산을 담당한다 (D23, §3.3). */
 @Service
 @RequiredArgsConstructor
 public class DividendService {
@@ -19,22 +21,40 @@ public class DividendService {
     // TODO Week 3: HoldingRepository, LedgerService, MarketConfigService 주입
 
     /**
-     * FT 수신 시 (D23) — @Transactional:
-     *   1. player 행 FOR UPDATE ← 체결과 같은 락 (D21 — 체결 중 보유량과 스냅샷 경합 차단)
-     *   2. 그 시점 보유자 스냅샷 → dividend_entitlement INSERT (국고 제외)
+     * FT(경기 종료) 이벤트 수신 시 보유 스냅샷을 생성한다 (D23).
+     * <p>
+     * TODO Week 3 ({@code @Transactional}):
+     * <ol>
+     *   <li>player 행 {@code FOR UPDATE} — 체결과 같은 락 (D21, 체결 중 보유량과의
+     *       스냅샷 경합을 차단)
+     *   <li>그 시점 보유자 스냅샷을 {@code dividend_entitlement}에 INSERT (국고 제외)
+     * </ol>
+     *
+     * @param fixtureId 종료된 경기 ID
+     * @param playerId  대상 선수 ID
      */
     public void onFullTime(long fixtureId, long playerId) {
         throw new UnsupportedOperationException("TODO Week 3");
     }
 
     /**
-     * 정정 유예 경과 후 정산 — @Transactional:
-     *   1. existsByFixtureIdAndPlayerId → 이미 정산이면 스킵 (멱등, §5)
-     *   2. 유효 이벤트 집합(supersede 말단)으로 S 계산
-     *   3. 주당 배당 = S × D × w(MVP 1.0) — unit 내림, 선수·경기당 1회 확정 (D22)
-     *   4. 스냅샷 보유자에게 × 보유량 지급 — DIVIDEND_POOL 발행 (D14), 잔차는 풀 귀속
-     *   5. dividend_payout INSERT + 원장 기록
-     * 유예 종료 후 도착한 정정은 지급 미반영 — 이벤트 기록만 (D23).
+     * 정정 유예 경과 후 배당을 확정·지급한다.
+     * <p>
+     * TODO Week 3 ({@code @Transactional}):
+     * <ol>
+     *   <li>{@code existsByFixtureIdAndPlayerId}로 이미 정산됐으면 스킵 (멱등, §5)
+     *   <li>유효 이벤트 집합(supersede 체인의 말단)으로 S를 계산한다
+     *   <li>주당 배당 = {@code S × D × w} — {@code w}는 fixture에 스냅샷된 값 중
+     *       <b>선수 소속팀 쪽</b>(홈/원정)을 적용한다 (D36). unit 내림,
+     *       선수·경기당 1회만 확정한다 (D22)
+     *   <li>스냅샷 보유자에게 {@code 주당 배당 × 보유량}을 지급 — {@code DIVIDEND_POOL}
+     *       발행 (D14), 잔차는 풀에 귀속
+     *   <li>{@code dividend_payout} INSERT + 원장 기록
+     * </ol>
+     * 유예 종료 후 도착한 정정은 지급에 반영하지 않는다 — 이벤트로만 기록한다 (D23).
+     *
+     * @param fixtureId 정산할 경기 ID
+     * @param playerId  대상 선수 ID
      */
     public void settle(long fixtureId, long playerId) {
         throw new UnsupportedOperationException("TODO Week 3");

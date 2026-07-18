@@ -9,8 +9,13 @@ import org.springframework.data.jpa.repository.Lock;
 public interface PlayerRepository extends JpaRepository<Player, Long> {
 
     /**
-     * ★ 종목 직렬화 락 (D21/D39) — 접수+매칭·취소·배당 FT 스냅샷은 전부
-     * 트랜잭션 시작 시 이걸로 player 행을 잠근 뒤 진행한다 (§6.1).
+     * 종목 직렬화 락 (D21/D39).
+     * <p>
+     * 접수+매칭, 취소, 배당 FT 스냅샷은 전부 트랜잭션 시작 시 이 메서드로
+     * player 행을 잠근 뒤 진행한다 (§6.1).
+     *
+     * @param id 잠글 선수 ID
+     * @return 잠긴 선수, 없으면 빈 값
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<Player> findWithLockById(Long id);

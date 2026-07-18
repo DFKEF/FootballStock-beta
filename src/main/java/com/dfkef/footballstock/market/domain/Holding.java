@@ -10,8 +10,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * 보유량. lockedQuantity = 매도 주문 접수 시 예약분 (§4.1).
- * wallet과 정산 쌍이지만 "예약·체결의 대상"이라 market 소속 (D40).
+ * 보유량. {@link com.dfkef.footballstock.user.domain.Wallet}과 정산 쌍이지만
+ * "예약·체결의 대상"이라는 이유로 market 패키지에 둔다 (D40).
  */
 @Entity
 @IdClass(HoldingId.class)
@@ -28,6 +28,7 @@ public class Holding {
     @Column(nullable = false)
     private long quantity;
 
+    /** 매도 주문 접수 시 예약된 수량 — {@link #quantity}와 별도 관리 (§4.1). */
     @Column(nullable = false)
     private long lockedQuantity;
 

@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+/** 회원가입·로그인 API (§9.1). */
 @RestController
 @RequestMapping("/api/auth")
 @RequiredArgsConstructor

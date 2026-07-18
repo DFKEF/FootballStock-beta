@@ -12,6 +12,7 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+/** 회원 — 유저와 봇이 같은 테이블을 쓴다 ({@link Role}, D9). */
 @Entity
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -34,7 +35,13 @@ public class Member {
     @Column(nullable = false)
     private Role role;
 
-    // §6.4 — 서비스가 주입된 Clock으로 세팅. @CreationTimestamp/Instant.now() 금지
+    /**
+     * 가입 시각.
+     * <p>
+     * §6.4 시간 규칙 — 서비스가 주입된 {@link java.time.Clock}으로 세팅한다.
+     * {@code @CreationTimestamp}나 {@code Instant.now()} 직접 호출은 금지 (테스트에서
+     * 시계를 고정할 수 없게 되므로).
+     */
     @Column(nullable = false)
     private Instant createdAt;
 }

@@ -11,6 +11,11 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class ClockConfig {
 
+    /**
+     * 시스템 기본 시간대의 벽시계.
+     *
+     * @return 애플리케이션 전역에서 주입해 쓸 {@link Clock} 빈
+     */
     @Bean
     public Clock clock() {
         return Clock.systemDefaultZone();
