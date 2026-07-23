@@ -16,7 +16,7 @@ public class TradeSettler {
 
     private final WalletRepository walletRepository;
     private final HoldingRepository holdingRepository;
-    // TODO Week 2: LedgerService 주입
+    // TODO Week 2: AccountTransactionService 주입
 
     /**
      * 체결 1건에 대해 양측의 지갑·보유량을 정산한다.
@@ -29,7 +29,7 @@ public class TradeSettler {
      *   <li>매도자: 보유 예약 해제 → 주식 감소 → 대금 증가
      *   <li>수수료를 양측 각각 부과 — 주문의 {@code feeRateSnapshotBp}(D22)로 unit
      *       올림 계산해 {@code FEE_SINK}로
-     *   <li>{@code LedgerService.record(...)}로 하나의 {@code txn_group}에 기록
+     *   <li>{@code AccountTransactionService.record(...)}로 하나의 {@code 거래 그룹}에 기록
      *       (TRADE + FEE 행들, 합계 0)
      * </ol>
      *

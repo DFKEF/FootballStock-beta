@@ -1,9 +1,9 @@
 package com.dfkef.footballstock.economy.domain;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.IdClass;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.user.domain.Member;
+import jakarta.persistence.*;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -20,14 +20,29 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class DividendEntitlement {
 
-    @Id
-    private Long fixtureId;
+//    @Id
+//    private Long fixtureId;
 
     @Id
-    private Long playerId;
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "fixture_id", nullable = false)
+    private Fixture fixture;
+
+//    @Id
+//    private Long playerId;
 
     @Id
-    private Long memberId;
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "player_id", nullable = false)
+    private Player player;
+
+//    @Id
+//    private Long memberId;
+
+    @Id
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "member_id", nullable = false)
+    private Member member;
 
     @Column(nullable = false)
     private long quantityAtFt;

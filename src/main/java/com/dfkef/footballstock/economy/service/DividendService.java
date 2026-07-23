@@ -18,7 +18,7 @@ public class DividendService {
     private final DividendPayoutRepository payoutRepository;
     private final StatScoreCalculator statScoreCalculator;
     private final Clock clock;
-    // TODO Week 3: HoldingRepository, LedgerService, MarketConfigService 주입
+    // TODO Week 3: HoldingRepository, AccountTransactionService, MarketConfigService 주입
 
     /**
      * FT(경기 종료) 이벤트 수신 시 보유 스냅샷을 생성한다 (D23).
@@ -49,7 +49,7 @@ public class DividendService {
      *       선수·경기당 1회만 확정한다 (D22)
      *   <li>스냅샷 보유자에게 {@code 주당 배당 × 보유량}을 지급 — {@code DIVIDEND_POOL}
      *       발행 (D14), 잔차는 풀에 귀속
-     *   <li>{@code dividend_payout} INSERT + 원장 기록
+     *   <li>{@code dividend_payout} INSERT + 거래 기록
      * </ol>
      * 유예 종료 후 도착한 정정은 지급에 반영하지 않는다 — 이벤트로만 기록한다 (D23).
      *

@@ -36,10 +36,6 @@ public class LeagueStrengthSnapshot {
     @Column(name = "base_year", nullable = false)
     private int baseYear;
 
-    /** 이 계수를 적용할 성적 시즌 표기 (예: {@code "2022/23"}). */
-    @Column(nullable = false)
-    private String seasonLabel;
-
     /** 협회(국가) 이름 — provider 응답 원문 그대로 (예: {@code "England"}). */
     @Column(name = "association_name", nullable = false)
     private String associationName;

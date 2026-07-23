@@ -1,9 +1,38 @@
 package com.dfkef.footballstock.economy.domain;
 
 /**
- * §4.3/D24 계정 종류. USER·TREASURY 합이 유통량, DIVIDEND_POOL·BONUS_POOL 누적 차변이 발행량,
- * FEE_SINK 누적 대변이 소각량. SHARE_ISSUER는 주식 발행 상대계정 (Σshare_delta=0 유지용).
+ * 거래에 등장하는 계좌의 종류 (§4.3/D24).
+ * <p>
+ * 사람 계좌만으로는 짝이 안 맞는 사건(수수료·배당·시드머니)이 있어서 시스템 계좌를 둔다 —
+ * 모든 사건은 "나간 계좌"와 "들어온 계좌"가 쌍을 이뤄야 하기 때문 ({@code Σ = 0}, D24).
+ * <p>
+ * 통화 지표는 세 개로 나눠 읽는다 — 하나로 합치면 서로 상쇄되어 안 보인다:
+ * <ul>
+ *   <li><b>시중 자금</b> = USER 현금 합 (유저·봇) — 인플레 체감의 대상
+ *   <li><b>국고 격리액</b> = TREASURY 현금 — 시중에서 빠졌지만 소각은 아닌 돈
+ *   <li><b>총 발행</b> = DIVIDEND_POOL·BONUS_POOL·LIQUIDITY_POOL 유출 누적,
+ *       <b>총 소각</b> = FEE_SINK 유입 누적
+ * </ul>
  */
 public enum AccountType {
-    USER, TREASURY, FEE_SINK, DIVIDEND_POOL, BONUS_POOL, SHARE_ISSUER
+    /** 회원 계좌 — 사람 유저와 봇 모두. */
+    USER,
+    /** 시스템 금고 계좌 — 상장 시 발행 주식을 처음 보관. */
+    TREASURY,
+    /** 수수료가 들어가 사라지는 계좌 — 여기 쌓인 만큼 돈이 소각된 것. */
+    FEE_SINK,
+    /** 배당이 나오는 계좌 — 여기서 나간 만큼 돈이 새로 발행된 것. */
+    DIVIDEND_POOL,
+    /** 일일 보너스가 나오는 계좌 — 역시 발행처. */
+    BONUS_POOL,
+    /**
+     * 시장조성 봇 운영자금이 나오는 계좌 — 역시 발행처.
+     * <p>
+     * 국고(TREASURY)와 분리한 이유: 국고 잔고가 "주식 매도 대금 − 유동성 지원액"으로
+     * 뭉개지면 둘 다 안 보인다. 전용 계좌로 두면 선수별 유동성 공급 비용을
+     * {@code player} 컬럼 기준으로 그대로 집계할 수 있다.
+     */
+    LIQUIDITY_POOL,
+    /** 주식 발행의 상대 계좌 — 주식이 무에서 생길 때 {@code Σshare_delta = 0}을 맞춰주는 짝. */
+    SHARE_ISSUER
 }

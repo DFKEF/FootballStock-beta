@@ -1,13 +1,9 @@
 package com.dfkef.footballstock.market.domain;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.user.domain.Member;
+import jakarta.persistence.*;
+
 import java.time.Instant;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -30,11 +26,19 @@ public class Order {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false)
-    private Long memberId;
+//    @Column(nullable = false)
+//    private Long memberId;
 
-    @Column(nullable = false)
-    private Long playerId;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "member_id")
+    private Member member;
+
+//    @Column(nullable = false)
+//    private Long playerId;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "player_id")
+    private Player player;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)

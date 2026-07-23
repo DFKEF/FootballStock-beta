@@ -28,12 +28,15 @@ public class Member {
     @Column(nullable = false)
     private String passwordHash;
 
-    @Column(nullable = false, unique = true)
+    @Column(nullable = false, unique = true, length = 20)
     private String nickname;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private Role role;
+
+    @Column
+    private String profileImgURL;
 
     /**
      * 가입 시각.
@@ -44,4 +47,12 @@ public class Member {
      */
     @Column(nullable = false)
     private Instant createdAt;
+
+    public Member(String email, String passwordHash, String nickname, Role role, Instant createdAt) {
+        this.email = email;
+        this.passwordHash = passwordHash;
+        this.nickname = nickname;
+        this.role = role;
+        this.createdAt = createdAt;
+    }
 }

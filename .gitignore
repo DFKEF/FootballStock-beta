@@ -12,6 +12,9 @@ application-local.yml
 application-secret.*
 src/main/resources/application-local.*
 src/main/resources/application-secret.*
+# 값 없는 템플릿은 예외로 커밋한다 (위 규칙보다 뒤에 와야 효력이 있다).
+!*.example
+!**/*.example
 
 HELP.md
 .gradle

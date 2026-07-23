@@ -1,10 +1,14 @@
 package com.dfkef.footballstock.user.service;
 
+import com.dfkef.footballstock.user.domain.Member;
+import com.dfkef.footballstock.user.domain.Role;
 import com.dfkef.footballstock.user.dto.LoginRequest;
 import com.dfkef.footballstock.user.dto.SignupRequest;
 import com.dfkef.footballstock.user.dto.TokenResponse;
 import com.dfkef.footballstock.user.repository.MemberRepository;
 import java.time.Clock;
+
+import jakarta.validation.constraints.Email;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -15,7 +19,7 @@ public class AuthService {
 
     private final MemberRepository memberRepository;
     private final Clock clock;
-    // TODO Week 1: WalletRepository, PasswordEncoder, JwtTokenProvider, LedgerService 주입
+    // TODO Week 1: WalletRepository, PasswordEncoder, JwtTokenProvider, AccountTransactionService 주입
 
     /**
      * 회원가입.
@@ -27,7 +31,7 @@ public class AuthService {
      *       {@code createdAt}은 주입된 {@link Clock}으로)
      *   <li>{@code Wallet} 생성 ({@code balance} 0)
      *   <li>시드머니 100,000pt 지급 — {@code balance}를 직접 세팅하는 것은 금지.
-     *       반드시 {@code LedgerService.record(reason=SEED, BONUS_POOL → USER)}를 거친다 (§4.3)
+     *       반드시 {@code AccountTransactionService.record(reason=SEED, BONUS_POOL → USER)}를 거친다 (§4.3)
      * </ol>
      *
      * @param request 이메일·비밀번호·닉네임
@@ -46,5 +50,15 @@ public class AuthService {
      */
     public TokenResponse login(LoginRequest request) {
         throw new UnsupportedOperationException("TODO Week 1");
+    }
+
+    public void testSignUp(SignupRequest request) {
+        Member member = new Member(request.email(), request.password(), request.nickname(),
+                Role.USER, clock.instant());
+        memberRepository.save(member);
+    }
+
+    public Member findByEmail(@Email String email) {
+        return memberRepository.findByEmail(email).get();
     }
 }

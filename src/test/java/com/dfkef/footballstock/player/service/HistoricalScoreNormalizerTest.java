@@ -45,7 +45,6 @@ class HistoricalScoreNormalizerTest {
     }
 
     @Test
-    @org.junit.jupiter.api.Disabled("coefficientFor 구현 후(TODO Week 1) 활성화")
     @DisplayName("셰르키 리그앙 전체 체인: 집계 199.0 × c 0.797 → ΣS* 163.881")
     void cherkiLigue1FullChain() {
         // 상장 파이프라인의 한 대회 구간 전체를 잇는다:

@@ -14,7 +14,7 @@ public class ListingService {
     private final PlayerRepository playerRepository;
     private final Es0Calculator es0Calculator;
     private final Clock clock;
-    // TODO Week 1: LedgerService 주입 (IPO 원장 기록)
+    // TODO Week 1: AccountTransactionService 주입 (IPO 거래 기록)
 
     /**
      * 선수를 상장한다 (IPO, §3.2).
@@ -26,10 +26,17 @@ public class ListingService {
      *   <li>상장가 = {@code 몸값(€M) × 100 pt}, 발행량 10,000주 (market_config)
      *   <li>D = {@code 상장가 × 0.2% ÷ E[S]₀} — unit 정밀도, 이후 절대 갱신 금지 (D3)
      *   <li>{@code Player} INSERT ({@code status=LISTED}, {@code botIntensity} 기본값)
-     *   <li>주식 발행 원장: {@code SHARE_ISSUER → TREASURY} 전량
+     *   <li>주식 발행 기록: {@code SHARE_ISSUER → TREASURY} 전량
      *       ({@code reason=SHARE_ISSUE}, D24)
-     *   <li>MM 봇 배정: 발행량 30% + 운영 현금
-     *       ({@code reason=IPO_ALLOC}/{@code MM_FUNDING}, §3.5)
+     *   <li>시장조성 봇 배정 — <b>주식과 현금의 출처가 다르다</b>:
+     *       <ul>
+     *         <li>주식: {@code TREASURY → 시장조성 봇} 발행량 30%
+     *             ({@code reason=IPO_ALLOC})
+     *         <li>현금: {@code LIQUIDITY_POOL → 시장조성 봇} 운영 현금
+     *             ({@code reason=MM_FUNDING}) — 국고가 아니다. 국고에서 빼면
+     *             국고 잔고가 "매도 대금 − 지원액"으로 뭉개져 통화 지표가
+     *             안 보인다 (D44)
+     *       </ul>
      * </ol>
      *
      * @param request 상장 요청(선수 정보·몸값·E[S]₀ 산정 입력)

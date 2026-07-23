@@ -74,7 +74,7 @@ public class StatScoreCalculator {
             productionScore += 2_000L;
         }
 
-        productionScore += ((long) Math.max(stat.ratingMilli() - 6.5, 0)) * 2L;
+        productionScore += ((long) Math.max(stat.ratingMilli() - 6_500, 0)) * 2L;
 
         long penaltyScore = stat.redCards() * 4_000L;
 

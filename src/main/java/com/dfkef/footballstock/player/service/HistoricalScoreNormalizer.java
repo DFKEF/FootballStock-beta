@@ -52,7 +52,15 @@ public class HistoricalScoreNormalizer {
      */
     public long coefficientFor(CompetitionType type, long leagueMultiplierMilli,
                                long competitionFactorMilli) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        return switch (type) {
+            case DOMESTIC_LEAGUE -> leagueMultiplierMilli;
+
+            case DOMESTIC_SUPER_CUP, DOMESTIC_CUP_PRIMARY, DOMESTIC_CUP_SECONDARY ->
+                    Math.floorDiv(leagueMultiplierMilli * competitionFactorMilli, MILLI);
+
+            case UEFA_CHAMPIONS_LEAGUE, UEFA_EUROPA_LEAGUE, UEFA_CONFERENCE_LEAGUE ->
+                    competitionFactorMilli;
+        };
     }
 
     /**

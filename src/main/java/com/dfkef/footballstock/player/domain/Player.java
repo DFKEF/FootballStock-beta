@@ -36,7 +36,7 @@ public class Player {
     private String team;
 
     /** 표시용 메타데이터 — 클린시트 판정은 이 값이 아니라 경기별 라인업 포지션으로 한다 (D33). */
-    @Column(nullable = false)
+    @Column(nullable = false, length = 20)
     private String position;
 
     @Column(nullable = false)

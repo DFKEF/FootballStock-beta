@@ -26,7 +26,7 @@ public class OrderService {
     private final MatchingEngine matchingEngine;
     private final OrderValidator orderValidator;
     private final Clock clock;
-    // TODO Week 2: HoldingRepository, MarketConfigService(수수료율), LedgerService 주입
+    // TODO Week 2: HoldingRepository, MarketConfigService(수수료율), AccountTransactionService 주입
 
     /**
      * 지정가 주문을 접수하고 즉시 매칭을 시도한다.

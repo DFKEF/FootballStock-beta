@@ -33,7 +33,7 @@ public class MatchingEngine {
      *   IF best 없음 OR 가격 미충족 → BREAK
      *   체결 가격 = best(maker)의 가격                    (§4.2 — incoming 가격이 아니다!)
      *   체결 수량 = min(양쪽 remaining)
-     *   tradeSettler.settle(...)                        // 돈·주식·수수료·원장
+     *   tradeSettler.settle(...)                        // 돈·주식·수수료·거래 기록
      *   양쪽 주문 remaining/status 갱신 (0이면 FILLED)
      * }</pre>
      *

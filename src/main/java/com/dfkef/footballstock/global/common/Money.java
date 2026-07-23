@@ -53,7 +53,7 @@ public final class Money {
      * 체결 수수료를 <b>올림</b>으로 계산한다 (D22).
      * <p>
      * {@code amountUnit × feeRateBp / 10,000}을 정수 올림 나눗셈({@link Math#ceilDiv})으로
-     * 구해 부동소수점을 배제한다. 1 unit 미만의 잔차는 올림되어 수수료 소각 계정으로 귀속된다.
+     * 구해 부동소수점을 배제한다. 1 unit 미만의 잔차는 올림되어 수수료 소각 계좌(FEE_SINK)로 귀속된다.
      *
      * @param amountUnit 수수료 부과 대상 금액(unit). 음수가 아니어야 한다
      * @param feeRateBp  수수료율(basis point). {@code 0.25% = 25}
