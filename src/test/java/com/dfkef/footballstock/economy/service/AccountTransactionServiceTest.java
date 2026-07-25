@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -17,6 +18,8 @@ import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
 import com.dfkef.footballstock.economy.service.AccountTransactionService.EntryLine;
+import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.user.domain.Member;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -27,7 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.invocation.Invocation;
 
 /**
- * {@link AccountTransactionService#record} — 거래 기록 창구의 스펙 (TDD RED, Week 2).
+ * {@link AccountTransactionService#record} — 3단계 거래 기록 창구의 TDD 명세.
  * <p>
  * 검증 대상은 record() javadoc의 불변식 5개다 (DOMAIN-MODEL-MAP §2 E, D24):
  * <ol>
@@ -48,21 +51,21 @@ import org.mockito.invocation.Invocation;
  * <p>
  * <b>현재 시그니처로 못 쓴 케이스 (구현 확정 후 추가):</b>
  * <ul>
- *   <li>memberId/playerId → 엔티티 참조(member·player 필드) 매핑 검증 —
- *       참조를 만들 EntityManager나 리포지토리가 아직 주입되지 않아 저장 행의
- *       member·player를 단언할 수 없다 (§3.2 규칙 6 getReferenceById 예정)
  *   <li>예외를 BusinessException으로 승격 — 지금 ErrorCode에는 이 위반에 맞는
  *       코드가 없어 IllegalArgumentException으로 명세했다. 코드를 추가하면
  *       두 rejects* 테스트의 예외 타입만 바꾸면 된다
  *   <li>빈 lines 거부 여부 — 문서에 규정이 없어 명세하지 않았다
  * </ul>
  */
-@Disabled("3단계: 거래 기록 서비스 구현 후 활성화")
+//@Disabled("3단계: 거래 기록 서비스 구현 후 활성화")
 class AccountTransactionServiceTest {
 
     private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");
 
     private final AccountTransactionRepository repository = mock(AccountTransactionRepository.class);
+    private final Member buyerMember = mock(Member.class);
+    private final Member sellerMember = mock(Member.class);
+    private final Player player = mock(Player.class);
     private final AccountTransactionService service =
             new AccountTransactionService(repository, Clock.fixed(FIXED_NOW, ZoneOffset.UTC));
 
@@ -71,11 +74,14 @@ class AccountTransactionServiceTest {
      * 손계산: −12,030,000 + 11,970,000 + 60,000 = 0 (Σcash),  +6 −6 +0 = 0 (Σshare).
      * 12,000pt = 12,000,000 unit, 수수료 0.25% = 30,000 unit씩 양측, 소각 합 60,000.
      */
-    private static List<EntryLine> balancedTradeLines() {
+    private List<EntryLine> balancedTradeLines() {
         return List.of(
-                new EntryLine(TransactionReason.TRADE, AccountType.USER, 1L, 10L, -12_030_000L, 6L),
-                new EntryLine(TransactionReason.TRADE, AccountType.USER, 2L, 10L, 11_970_000L, -6L),
-                new EntryLine(TransactionReason.FEE, AccountType.FEE_SINK, null, 10L, 60_000L, 0L));
+                new EntryLine(TransactionReason.TRADE, AccountType.USER,
+                        buyerMember, player, -12_030_000L, 6L),
+                new EntryLine(TransactionReason.TRADE, AccountType.USER,
+                        sellerMember, player, 11_970_000L, -6L),
+                new EntryLine(TransactionReason.FEE, AccountType.FEE_SINK,
+                        null, player, 60_000L, 0L));
     }
 
     @Test
@@ -140,7 +146,8 @@ class AccountTransactionServiceTest {
         // 손계산: −20,000,000 + 20,000,000 = 0
         List<EntryLine> bonusLines = List.of(
                 new EntryLine(TransactionReason.DAILY_BONUS, AccountType.BONUS_POOL, null, null, -20_000_000L, 0L),
-                new EntryLine(TransactionReason.DAILY_BONUS, AccountType.USER, 1L, null, 20_000_000L, 0L));
+                new EntryLine(TransactionReason.DAILY_BONUS, AccountType.USER,
+                        buyerMember, null, 20_000_000L, 0L));
 
         service.record(null, bonusLines);
 
@@ -164,18 +171,24 @@ class AccountTransactionServiceTest {
         assertEquals(TransactionReason.TRADE, buyer.getReason());
         assertEquals(AccountType.USER, buyer.getAccountType());
         assertEquals(6L, buyer.getShareDelta());
+        assertSame(buyerMember, buyer.getMember());
+        assertSame(player, buyer.getPlayer());
 
         // 매도자 행: 체결대금 12,000,000 − 수수료 30,000 = 11,970,000 유입, −6주
         AccountTransaction seller = rowWithCashDelta(rows, 11_970_000L);
         assertEquals(TransactionReason.TRADE, seller.getReason());
         assertEquals(AccountType.USER, seller.getAccountType());
         assertEquals(-6L, seller.getShareDelta());
+        assertSame(sellerMember, seller.getMember());
+        assertSame(player, seller.getPlayer());
 
         // 소각 행: 양측 수수료 합 60,000 — 같은 그룹이어야 Σcash=0이 성립한다
         AccountTransaction fee = rowWithCashDelta(rows, 60_000L);
         assertEquals(TransactionReason.FEE, fee.getReason());
         assertEquals(AccountType.FEE_SINK, fee.getAccountType());
         assertEquals(0L, fee.getShareDelta());
+        assertNull(fee.getMember());
+        assertSame(player, fee.getPlayer());
     }
 
     @Test
@@ -184,9 +197,12 @@ class AccountTransactionServiceTest {
         // 매도자 행만 1,000 unit 덜 받게 조작: Σcash = −1,000 (돈이 새는 버그 재현)
         // Σshare = +6 −6 = 0 — share 조건은 만족시켜 cash 위반만 단독으로 잡는다 (n+1)
         List<EntryLine> leakyLines = List.of(
-                new EntryLine(TransactionReason.TRADE, AccountType.USER, 1L, 10L, -12_030_000L, 6L),
-                new EntryLine(TransactionReason.TRADE, AccountType.USER, 2L, 10L, 11_969_000L, -6L),
-                new EntryLine(TransactionReason.FEE, AccountType.FEE_SINK, null, 10L, 60_000L, 0L));
+                new EntryLine(TransactionReason.TRADE, AccountType.USER,
+                        buyerMember, player, -12_030_000L, 6L),
+                new EntryLine(TransactionReason.TRADE, AccountType.USER,
+                        sellerMember, player, 11_969_000L, -6L),
+                new EntryLine(TransactionReason.FEE, AccountType.FEE_SINK,
+                        null, player, 60_000L, 0L));
 
         assertThrows(IllegalArgumentException.class, () -> service.record(77L, leakyLines));
         verifyNoInteractions(repository);   // "INSERT 전에 검증" — 부분 저장 금지
@@ -198,9 +214,12 @@ class AccountTransactionServiceTest {
         // 매도자 행이 5주만 내놓게 조작: Σshare = +6 −5 = +1 (주식 증발/복제 버그 재현)
         // Σcash = 0 — cash 조건은 만족시켜 share 위반만 단독으로 잡는다 (n+1)
         List<EntryLine> dupShareLines = List.of(
-                new EntryLine(TransactionReason.TRADE, AccountType.USER, 1L, 10L, -12_030_000L, 6L),
-                new EntryLine(TransactionReason.TRADE, AccountType.USER, 2L, 10L, 11_970_000L, -5L),
-                new EntryLine(TransactionReason.FEE, AccountType.FEE_SINK, null, 10L, 60_000L, 0L));
+                new EntryLine(TransactionReason.TRADE, AccountType.USER,
+                        buyerMember, player, -12_030_000L, 6L),
+                new EntryLine(TransactionReason.TRADE, AccountType.USER,
+                        sellerMember, player, 11_970_000L, -5L),
+                new EntryLine(TransactionReason.FEE, AccountType.FEE_SINK,
+                        null, player, 60_000L, 0L));
 
         assertThrows(IllegalArgumentException.class, () -> service.record(77L, dupShareLines));
         verifyNoInteractions(repository);

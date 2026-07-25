@@ -30,11 +30,11 @@ public class WalletController {
     /**
      * 현재 요청의 인증된 회원 ID를 꺼낸다.
      * <p>
-     * TODO Week 1: {@code SecurityContext}에서 꺼내기 ({@code JwtAuthFilter}가 세팅한 값).
+     * TODO 7단계: {@code SecurityContext}에서 꺼내기 ({@code JwtAuthFilter}가 세팅한 값).
      *
      * @return 인증된 회원 ID
      */
     private long currentMemberId() {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 7단계");
     }
 }

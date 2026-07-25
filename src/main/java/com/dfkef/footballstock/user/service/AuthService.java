@@ -19,12 +19,12 @@ public class AuthService {
 
     private final MemberRepository memberRepository;
     private final Clock clock;
-    // TODO Week 1: WalletRepository, PasswordEncoder, JwtTokenProvider, AccountTransactionService 주입
+    // TODO 7단계: WalletRepository, PasswordEncoder, JwtTokenProvider, AccountTransactionService 주입
 
     /**
      * 회원가입.
      * <p>
-     * TODO Week 1 ({@code @Transactional}):
+     * TODO 7단계 ({@code @Transactional}):
      * <ol>
      *   <li>이메일 중복 검사 → {@code DUPLICATE_EMAIL}
      *   <li>{@code Member} 저장 ({@code role=USER}, {@code passwordHash},
@@ -37,19 +37,19 @@ public class AuthService {
      * @param request 이메일·비밀번호·닉네임
      */
     public void signup(SignupRequest request) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 7단계");
     }
 
     /**
      * 로그인.
      * <p>
-     * TODO Week 1: 회원 조회 → 비밀번호 검증(불일치 시 {@code LOGIN_FAILED}) → JWT 발급.
+     * TODO 7단계: 회원 조회 → 비밀번호 검증(불일치 시 {@code LOGIN_FAILED}) → JWT 발급.
      *
      * @param request 이메일·비밀번호
      * @return 발급된 access token
      */
     public TokenResponse login(LoginRequest request) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 7단계");
     }
 
     public void testSignUp(SignupRequest request) {

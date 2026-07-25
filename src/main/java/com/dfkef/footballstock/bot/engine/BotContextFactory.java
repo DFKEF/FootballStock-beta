@@ -16,7 +16,7 @@ public class BotContextFactory {
     /**
      * 봇 컨텍스트를 생성한다.
      * <p>
-     * TODO Week 3 (D31):
+     * TODO 5단계 (D31):
      * <ul>
      *   <li>반응 지연: {@code receivedAt <= clock.instant() - bot.reactionLatency}인
      *       이벤트만 노출한다
@@ -35,6 +35,6 @@ public class BotContextFactory {
      * @return 그 봇에게 보이는 시장 스냅샷
      */
     public BotContext create(long botMemberId) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 }

@@ -9,6 +9,7 @@ import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import java.time.Instant;
 import lombok.AccessLevel;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
@@ -40,8 +41,8 @@ public class LeagueStrengthSnapshot {
     @Column(name = "association_name", nullable = false)
     private String associationName;
 
-    /** 그 연도 협회 순위. */
-    @Column(nullable = false)
+    /** 그 연도 협회 순위. 컬럼명이 다른 이유: {@code RANK}는 MySQL 8 예약어(윈도우 함수)다. */
+    @Column(name = "association_rank", nullable = false)
     private int rank;
 
     /** 원본 UEFA 5년 계수 × 1,000 (예: 106.641 → 106641). */
@@ -59,7 +60,15 @@ public class LeagueStrengthSnapshot {
     @Column(nullable = false)
     private Instant fetchedAt;
 
-    /** 응답 원문 해시 — 재현·감사용 (D41 검증). */
-    @Column(nullable = false)
-    private String rawResponseHash;
+    @Builder
+    private LeagueStrengthSnapshot(int baseYear, String associationName, int rank, long rawCoefficientMilli, long strengthMultiplierMilli, String source, Instant fetchedAt) {
+        this.baseYear = baseYear;
+        this.associationName = associationName;
+        this.rank = rank;
+        this.rawCoefficientMilli = rawCoefficientMilli;
+        this.strengthMultiplierMilli = strengthMultiplierMilli;
+        this.source = source;
+        this.fetchedAt = fetchedAt;
+    }
+
 }

@@ -33,7 +33,7 @@ public class FixtureWeightCalculator {
     /**
      * 1X2 odds에서 홈·원정 팀별 {@code w}를 계산한다.
      * <p>
-     * TODO Week 3: 구현 — 전 과정 정수 연산(밀리 스케일)으로, 나눗셈 반올림 위치를 명시할 것.
+     * TODO 5단계: 구현 — 전 과정 정수 연산(밀리 스케일)으로, 나눗셈 반올림 위치를 명시할 것.
      *
      * @param homeWinOddsMilli 홈 승 decimal odds {@code × 1,000}
      * @param drawOddsMilli    무승부 decimal odds {@code × 1,000}
@@ -42,6 +42,6 @@ public class FixtureWeightCalculator {
      * @return 홈·원정 가중치 쌍 (각각 [500, 2000]으로 클램프)
      */
     public WeightPair calculate(long homeWinOddsMilli, long drawOddsMilli, long awayWinOddsMilli, long kMilli) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 }

@@ -20,11 +20,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link DividendService} — 배당 스냅샷·정산의 스펙 (TDD RED, Week 3).
+ * {@link DividendService} — 5단계 배당 스냅샷·정산의 TDD 명세.
  * <p>
  * 지금 컴파일 가능한 스펙은 <b>이중 정산 방지(멱등, §5·S8)</b>뿐이다. 나머지 핵심
  * 규칙은 클래스 TODO의 의존성(HoldingRepository·AccountTransactionService·
- * MarketConfigService)과 이벤트·경기 조회 경로가 주입되어야 mock으로 명세할 수 있어,
+ * MarketConfigService)과 스탯·경기 조회 경로가 주입되어야 mock으로 명세할 수 있어,
  * 아래 "추가할 케이스"로 남긴다.
  * <p>
  * <b>추가할 케이스 (시그니처 확정 후 — 오라클 손계산까지 준비된 상태):</b>
@@ -47,8 +47,8 @@ import org.junit.jupiter.api.Test;
  *   <li><b>지급은 거래 기록과 한 몸 (D14·D24):</b> AccountTransactionService.record가
  *       DIVIDEND_POOL 음수 1행 + 보유자별 양수 행으로 호출되는지 mock verify —
  *       그룹 Σcash=0, reason=DIVIDEND, refId=dividend_payout.id. 잔차는 풀 귀속
- *   <li><b>S는 유효 이벤트 집합으로 계산 (§5):</b> supersede 체인 말단만 —
- *       VAR_CANCEL로 대체된 골이 S에 들어가면 실패
+ *   <li><b>S는 {@code player_match_stat}으로 계산 (D45):</b> 이벤트를 집계하지 않는다 —
+ *       스탯 행 없이 이벤트만으로 S를 만들려 하면 실패
  *   <li><b>DividendPayout 저장 필드:</b> statScoreMilli·perShareAmount·
  *       settledAt(주입된 Clock 시각) 검증
  * </ul>

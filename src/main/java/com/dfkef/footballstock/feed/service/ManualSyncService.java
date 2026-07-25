@@ -21,12 +21,12 @@ public class ManualSyncService implements FixtureSyncService {
     /**
      * {@inheritDoc}
      * <p>
-     * TODO Week 3: 공통 검증 후 INSERT — {@code provider = MANUAL}.
+     * TODO 5단계: 공통 검증 후 INSERT — {@code provider = MANUAL}.
      * 같은 정본 번호 재등록(예: API 장애로 수동 전환하며 이미 있는 경기를
      * 다시 입력)은 UNIQUE 위반으로 시끄럽게 실패한다 — 의도된 동작 (§5).
      */
     @Override
     public long registerFixture(FixtureDraft draft) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 }

@@ -30,12 +30,12 @@ public class MarketQueryController {
     /**
      * 내 보유 종목을 조회한다.
      * <p>
-     * TODO Week 2: {@code SecurityContext}에서 회원 ID를 꺼내 위임할 것.
+     * TODO 7단계: {@code SecurityContext}에서 회원 ID를 꺼내 위임할 것.
      *
      * @return 보유 목록
      */
     @GetMapping("/api/holdings")
     public List<HoldingResponse> getMyHoldings() {
-        throw new UnsupportedOperationException("TODO Week 2");
+        throw new UnsupportedOperationException("TODO 7단계");
     }
 }

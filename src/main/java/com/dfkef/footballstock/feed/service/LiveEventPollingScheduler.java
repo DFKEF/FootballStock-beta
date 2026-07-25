@@ -13,12 +13,12 @@ import org.springframework.stereotype.Component;
 @Component
 public class LiveEventPollingScheduler {
 
-    // TODO 스트레치 (D29): FixtureRepository, ApiFootballEventProvider 주입
+    // TODO 5단계 이후 스트레치 (D29): FixtureRepository, ApiFootballEventProvider 주입
 
     /**
      * LIVE 경기를 폴링한다.
      * <p>
-     * TODO 스트레치 (D29): {@code @Scheduled(fixedDelay = ...)} — 주기 3~5분,
+     * TODO 5단계 이후 스트레치 (D29): {@code @Scheduled(fixedDelay = ...)} — 주기 3~5분,
      * 값은 {@code market_config}로 외부화.
      * <ol>
      *   <li>{@code status = LIVE}인 fixture 조회 — 없으면 즉시 반환 (쿼터 절약)
@@ -29,6 +29,6 @@ public class LiveEventPollingScheduler {
      * 시간 판정은 주입된 Clock 경유 (§6.4).
      */
     public void pollLiveFixtures() {
-        throw new UnsupportedOperationException("TODO stretch (D29)");
+        throw new UnsupportedOperationException("TODO 5단계 이후 스트레치 (D29)");
     }
 }

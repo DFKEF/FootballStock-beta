@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.economy.service;
 
-import org.junit.jupiter.api.Disabled;
+import com.dfkef.footballstock.market.repository.HoldingRepository;
+import com.dfkef.footballstock.user.repository.WalletRepository;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,9 +13,11 @@ import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
 import com.dfkef.footballstock.economy.dto.IntegrityReport;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
+import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Member;
 import com.dfkef.footballstock.user.domain.Role;
+import com.dfkef.footballstock.user.domain.Wallet;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.time.Instant;
@@ -23,7 +26,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link TransactionReplayVerifier#verify} — 재생 검사기의 스펙 (TDD RED, Week 2 첫 구현 대상).
+ * {@link TransactionReplayVerifier#verify} — 3단계 재생 검사기의 TDD 명세.
  * <p>
  * 검증 규칙 (verify() javadoc §4.3·§6.3, DOMAIN-MODEL-MAP §2 E, D24):
  * <ul>
@@ -34,32 +37,23 @@ import org.junit.jupiter.api.Test;
  *       소각 = FEE_SINK로 들어온 돈 누적 (§3.4, D24) — {@code computesCurrencyMetricsByReplay}
  * </ul>
  * <p>
- * <b>현재 시그니처로 못 쓴 케이스 (추가할 케이스, 의존성 주입 확정 후):</b>
- * <ul>
- *   <li>Wallet/Holding 실제 값과의 불일치 감지 — WalletRepository·HoldingRepository가
- *       아직 주입되지 않아(클래스 TODO) 현재 상태를 스텁으로 줄 방법이 없다.
- *       추가 시 대조식은 반드시 예약 포함 합계여야 한다:
- *       {@code balance + lockedBalance} / {@code quantity + lockedQuantity} (S7 —
- *       가용분만 대조하면 미체결 주문 하나로 오탐)
- *   <li>재생 결과와 현재 상태의 "일치" 판정 — 위와 같은 이유로 빈 기록 케이스만
- *       일치로 명세했다 (빈 기록 ↔ 빈 지갑은 어느 구현에서도 일치)
- *   <li>주식 총량 = SHARE_ISSUER에서 나간 주식 합(발행량) 대조 (§6.3-2)
- * </ul>
  * <b>스텁 전제:</b> 전체 조회를 {@code findAll()}로 스텁했다. 구현이 프로젝션·집계
  * 쿼리(§3.2 규칙 5)로 가면 리포지토리 메서드가 새로 생기므로 스텁도 같이 옮겨야 한다.
  * <b>픽스처 제약:</b> {@code AccountTransaction}은 공개 생성자·setter가 없어(append-only
  * 설계) 리플렉션으로 행을 만든다 — 필드명이 바뀌면 이 파일의 헬퍼도 같이 바꿔야 한다.
  */
-@Disabled("3단계: 거래 기록 재생 검증 구현 후 활성화")
 class TransactionReplayVerifierTest {
 
     private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");
 
     private final AccountTransactionRepository repository = mock(AccountTransactionRepository.class);
-    private final TransactionReplayVerifier verifier = new TransactionReplayVerifier(repository);
+    private final HoldingRepository holdingRepository = mock(HoldingRepository.class);
+    private final WalletRepository walletRepository = mock(WalletRepository.class);
+    private final TransactionReplayVerifier verifier = new TransactionReplayVerifier(repository, holdingRepository, walletRepository);
 
     private final Member m1 = member(1L);
     private final Player p1 = player(10L);
+    private final Player p2 = player(20L);
 
     @Test
     @DisplayName("기록이 하나도 없으면: 일치 판정, 지표는 전부 0")
@@ -153,6 +147,53 @@ class TransactionReplayVerifierTest {
         assertFalse(report.mismatches().isEmpty());
     }
 
+    @Test
+    @DisplayName("현재 상태 대조: 예약분을 포함한 Wallet·Holding 합계가 재생 결과와 같으면 일치")
+    void reservedAmountsAreIncludedWhenComparingCurrentState() {
+        when(repository.findAll()).thenReturn(stateComparisonHistory());
+        when(walletRepository.findAll()).thenReturn(List.of(wallet(1L, 700L, 300L)));
+        when(holdingRepository.findAll()).thenReturn(List.of(holding(1L, 10L, 4L, 2L)));
+
+        IntegrityReport report = verifier.verify();
+
+        assertTrue(report.consistent(), "mismatches=" + report.mismatches());
+        assertTrue(report.mismatches().isEmpty());
+    }
+
+    @Test
+    @DisplayName("현재 상태 대조: 원장 재생값과 Wallet·Holding 합계가 다르면 둘 다 보고")
+    void detectsWalletAndHoldingStateMismatch() {
+        when(repository.findAll()).thenReturn(stateComparisonHistory());
+        when(walletRepository.findAll()).thenReturn(List.of(wallet(1L, 699L, 300L)));
+        when(holdingRepository.findAll()).thenReturn(List.of(holding(1L, 10L, 3L, 2L)));
+
+        IntegrityReport report = verifier.verify();
+
+        assertFalse(report.consistent());
+        assertTrue(report.mismatches().stream().anyMatch(m -> m.contains("wallet memberId=1")),
+                "wallet mismatch missing: " + report.mismatches());
+        assertTrue(report.mismatches().stream().anyMatch(m -> m.contains("holding memberId=1 playerId=10")),
+                "holding mismatch missing: " + report.mismatches());
+    }
+
+    @Test
+    @DisplayName("주식 총량: 그룹 전체 합이 0이어도 서로 다른 선수 사이에서 상쇄되면 불합격")
+    void detectsShareImbalancePerPlayer() {
+        when(repository.findAll()).thenReturn(List.of(
+                tx("G-CROSS", AccountType.SHARE_ISSUER, null, p1,
+                        0L, -10L, TransactionReason.SHARE_ISSUE, null),
+                tx("G-CROSS", AccountType.TREASURY, null, p2,
+                        0L, 10L, TransactionReason.SHARE_ISSUE, null)));
+
+        IntegrityReport report = verifier.verify();
+
+        assertFalse(report.consistent());
+        assertTrue(report.mismatches().stream().anyMatch(m -> m.contains("playerId=10")),
+                "player 10 imbalance missing: " + report.mismatches());
+        assertTrue(report.mismatches().stream().anyMatch(m -> m.contains("playerId=20")),
+                "player 20 imbalance missing: " + report.mismatches());
+    }
+
     // ------------------------------------------------------------------
     // 픽스처 헬퍼 — append-only 엔티티라 공개 생성자가 없어 리플렉션으로 만든다
     // ------------------------------------------------------------------
@@ -170,6 +211,39 @@ class TransactionReplayVerifierTest {
         setField(row, "refId", refId);
         setField(row, "createdAt", FIXED_NOW);
         return row;
+    }
+
+    private List<AccountTransaction> stateComparisonHistory() {
+        return List.of(
+                tx("G-CASH", AccountType.BONUS_POOL, null, null,
+                        -1_000L, 0L, TransactionReason.DAILY_BONUS, null),
+                tx("G-CASH", AccountType.USER, m1, null,
+                        1_000L, 0L, TransactionReason.DAILY_BONUS, null),
+                tx("G-ISSUE", AccountType.SHARE_ISSUER, null, p1,
+                        0L, -10L, TransactionReason.SHARE_ISSUE, null),
+                tx("G-ISSUE", AccountType.TREASURY, null, p1,
+                        0L, 10L, TransactionReason.SHARE_ISSUE, null),
+                tx("G-ALLOC", AccountType.TREASURY, null, p1,
+                        0L, -6L, TransactionReason.IPO_ALLOC, null),
+                tx("G-ALLOC", AccountType.USER, m1, p1,
+                        0L, 6L, TransactionReason.IPO_ALLOC, null));
+    }
+
+    private static Wallet wallet(long memberId, long balance, long lockedBalance) {
+        Wallet wallet = newInstance(Wallet.class);
+        setField(wallet, "memberId", memberId);
+        setField(wallet, "balance", balance);
+        setField(wallet, "lockedBalance", lockedBalance);
+        return wallet;
+    }
+
+    private static Holding holding(long memberId, long playerId, long quantity, long lockedQuantity) {
+        Holding holding = newInstance(Holding.class);
+        setField(holding, "memberId", memberId);
+        setField(holding, "playerId", playerId);
+        setField(holding, "quantity", quantity);
+        setField(holding, "lockedQuantity", lockedQuantity);
+        return holding;
     }
 
     private static Member member(long id) {

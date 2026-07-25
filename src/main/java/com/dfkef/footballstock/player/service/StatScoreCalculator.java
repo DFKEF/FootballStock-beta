@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.player.service;
 
+import com.dfkef.footballstock.player.domain.MatchPosition;
 import org.springframework.stereotype.Component;
 
 /**
@@ -14,13 +15,13 @@ import org.springframework.stereotype.Component;
  *   - 퇴장×4
  *   (S < 0 이면 0으로 하한)
  * }</pre>
- * 입력은 "유효 이벤트 집합"(supersede 체인의 말단, §5) — VAR로 취소된 골은
- * 이미 걸러져서 들어온다.
+ * 입력은 {@code player_match_stat} 한 행이다 (D45) — 이벤트를 집계해 만들지 않는다.
+ * VAR 정정은 정정 유예 안에 그 행이 갱신되는 것으로 반영된다.
  * <p>
  * <b>같은 공식이 두 경로에서 다른 모양으로 쓰인다:</b>
  * <ul>
  *   <li><b>배당 정산 (경기별 정밀)</b> — 경기가 끝날 때마다 이 클래스를 호출해
- *       그 경기의 S를 계산한다. 이벤트가 어차피 경기 단위로 들어오므로 추가 비용 없음.
+ *       그 경기의 S를 계산한다. 경기별 스탯 라인이 이미 존재하므로 추가 비용 없음.
  *   <li><b>상장 백필 (시즌 집계 근사)</b> — 과거 2시즌은 경기별 호출이 아니라
  *       {@link #seasonAggregateMilli}로 같은 가중치를 시즌 집계에 적용해 ΣS를
  *       근사한다 (§3.3 백필 산정 규정: 골·도움은 대회별 합이라 오차 0, 출전점은
@@ -50,14 +51,13 @@ public class StatScoreCalculator {
      * <b>생산 항에만</b> 곱해야 하는데, 총점만 받으면 리그와 무관한 출전 기본점까지
      * 함께 곱해진다. 실제 배당 경로는 {@link StatScore#totalMilli()}만 쓴다.
      * <p>
-     * TODO Week 3: 본체 구현. 가중치는 인라인 리터럴이 아니라 public 상수로 —
-     * 백필 조립기(상장 경로)가 같은 상수를 참조해야 한다 (클래스 javadoc의
-     * 단일 출처 규칙).
+     * 5단계 배당 경로에서 테스트를 활성화하고, 백필 조립기와 가중치 상수를
+     * 공유하도록 정리한다 (클래스 javadoc의 단일 출처 규칙).
      * <p>
      * 홀란드 실측: {@code (89분, 3골, 0도움, FORWARD, 팀실점 1, 평점 9300, 퇴장 0)}
      * → {@code base 1000, production 29600, penalty 0}, 총점 30600.
      *
-     * @param stat 유효 이벤트 집합에서 집계된 그 경기의 원시 스탯
+     * @param stat {@code player_match_stat}에서 읽은 그 경기의 원시 스탯
      * @return S의 성분 분해 (× 1,000)
      */
     public StatScore calculateMilli(Stat stat) {
@@ -93,8 +93,8 @@ public class StatScoreCalculator {
      * 반환된 성분(시즌 합)에 {@code HistoricalScoreNormalizer}가 대회별 {@code c}를
      * 곱하고, 대회별 결과를 합산해 {@code Es0Calculator}에 넘긴다.
      * <p>
-     * TODO Week 1: 본체 구현 — 가중치 상수를 {@link #calculateMilli}와 공유할 것
-     * (단일 출처 규칙). 배당 경로에서는 절대 호출 금지 (배당은 경기별 정밀만).
+     * 가중치는 {@link #calculateMilli}와 같은 정의를 사용한다 (단일 출처 규칙).
+     * 배당 경로에서는 절대 호출 금지한다 (배당은 경기별 정밀만).
      *
      * @param seasonStat 대회 하나의 시즌 집계 (/players 응답 한 항목 + CS 추정치)
      * @return 시즌 합산된 S 성분 (× 1,000)
@@ -141,7 +141,7 @@ public class StatScoreCalculator {
     }
 
     /**
-     * 경기 하나의 원시 스탯 — 호출부가 유효 이벤트 집합(supersede 말단)에서 집계해 넘긴다.
+     * 경기 하나의 원시 스탯 — 호출부가 {@code player_match_stat} 행을 읽어 넘긴다 (D45).
      * <p>
      * 클린시트 판정 재료({@code position}, {@code teamGoalsConceded})를 그대로 받아
      * 판정 로직을 이 클래스 안에 둔다 — 백필 근사(§3.3)와 정밀 판정이 어긋날 때
@@ -165,14 +165,6 @@ public class StatScoreCalculator {
             int ratingMilli,
             int redCards
     ) {
-    }
-
-    /** 그 경기 라인업 기준 포지션 (D33) — 클린시트 적격성은 {@code DEFENDER}만. */
-    public enum MatchPosition {
-        GOALKEEPER,
-        DEFENDER,
-        MIDFIELDER,
-        FORWARD
     }
 
     /**

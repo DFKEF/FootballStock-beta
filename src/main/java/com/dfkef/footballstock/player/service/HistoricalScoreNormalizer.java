@@ -35,7 +35,7 @@ public class HistoricalScoreNormalizer {
     /**
      * 경기 하나에 적용할 리그 강도 계수 {@code c}를 고른다 (D41).
      * <p>
-     * TODO Week 1 — 대회 유형에 따라 세 갈래로 분기한다:
+     * 대회 유형에 따라 세 갈래로 분기한다:
      * <ul>
      *   <li>{@code DOMESTIC_LEAGUE} → {@code leagueMultiplierMilli} 그대로
      *       ({@code competitionFactorMilli}는 쓰지 않는다)

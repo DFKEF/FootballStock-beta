@@ -12,9 +12,10 @@ import lombok.NoArgsConstructor;
  * 전 provider 공통 정규화 이벤트 (§8.1).
  * <p>
  * {@code UNIQUE(provider, external_event_id)}가 폴링 중복 수신을 멱등하게 걸러낸다 (§5).
- * 정정은 삭제가 아니라 {@link #supersedesEvent}를 가진 새 이벤트로 표현하며,
- * 배당은 그 체인의 말단(유효 이벤트 집합)으로 계산한다. 뉴스 이벤트(D17)는
- * {@link #fixture}·{@link #minute}가 없다.
+ * 정정은 삭제가 아니라 {@link #supersedesEvent}를 가진 새 이벤트로 표현하며, 체인의 말단이
+ * 유효 이벤트다 — 그 유효 집합은 <b>타임라인 표시와 봇 반응(D31)에만</b> 쓴다.
+ * <b>배당은 이 표를 읽지 않는다</b> (D45): 배당 입력은 {@code player_match_stat}이다.
+ * 뉴스 이벤트(D17)는 {@link #fixture}·{@link #minute}가 없다.
  */
 @Entity
 @Table(uniqueConstraints = @UniqueConstraint(columnNames = {"provider", "externalEventId"}))
@@ -65,10 +66,6 @@ public class PlayerMatchEvent {
             unique = true
     )
     private PlayerMatchEvent supersedesEvent;
-
-    /** RATING 값 등 이벤트별 페이로드 — JSON 문자열. */
-    @Column(columnDefinition = "json")
-    private String rawPayload;
 
     /**
      * 시스템이 이 이벤트를 수신한 시각.

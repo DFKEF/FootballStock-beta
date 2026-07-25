@@ -18,13 +18,13 @@ public class FairValueCalculator {
     /**
      * 공정가를 계산한다.
      * <p>
-     * TODO Week 3: {@code 상장가 × E[s]}를 밀리 스케일 정수 연산으로 구현.
+     * TODO 5단계: {@code 상장가 × E[s]}를 밀리 스케일 정수 연산으로 구현.
      *
      * @param listingPricePt   상장가(pt)
      * @param esRelativeMilli  상대 기대치 {@code s × 1,000} 고정 스케일 값
      * @return 공정가(pt)
      */
     public long fairPricePt(long listingPricePt, long esRelativeMilli) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 }

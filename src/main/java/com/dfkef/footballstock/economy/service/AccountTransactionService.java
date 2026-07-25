@@ -1,10 +1,16 @@
 package com.dfkef.footballstock.economy.service;
 
+import com.dfkef.footballstock.economy.domain.AccountTransaction;
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
+import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.user.domain.Member;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
+
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -31,19 +37,19 @@ public class AccountTransactionService {
      *
      * @param reason      이 행의 사건 종류 — 같은 그룹 안에서 행마다 다를 수 있다
      * @param accountType 계좌 종류 ({@code USER}/{@code TREASURY}/{@code FEE_SINK} 등)
-     * @param memberId    회원 계좌면 회원 ID, 아니면 {@code null}
-     * @param playerId    특정 선수와 연관된 행이면 선수 ID, 아니면 {@code null}
+     * @param member      회원 계좌면 회원 참조, 아니면 {@code null}
+     * @param player      특정 선수와 연관된 행이면 선수 참조, 아니면 {@code null}
      * @param cashDelta   현금 증감(unit)
      * @param shareDelta  주식 증감(주)
      */
-    public record EntryLine(TransactionReason reason, AccountType accountType, Long memberId, Long playerId,
+    public record EntryLine(TransactionReason reason, AccountType accountType, Member member, Player player,
                             long cashDelta, long shareDelta) {
     }
 
     /**
      * 하나의 경제 사건을 하나의 {@code 거래 그룹}으로 기록한다.
      * <p>
-     * 구현이 지켜야 할 불변식 (TODO Week 2):
+     * 구현이 지켜야 할 불변식 (TODO 3단계):
      * <ol>
      *   <li>{@code groupId}는 호출마다 이 서비스가 새로 발급한다 — 호출자가 정하지 않는다</li>
      *   <li>{@code createdAt}은 {@link Clock}을 1회만 읽어 그룹 전체 행이 공유한다</li>
@@ -61,6 +67,33 @@ public class AccountTransactionService {
      * @return 발급된 groupId
      */
     public String record(Long refId, List<EntryLine> lines) {
-        throw new UnsupportedOperationException("TODO Week 2");
+
+        long totalCashDelta = lines.stream().mapToLong(EntryLine::cashDelta).sum();
+        long totalShareDelta = lines.stream().mapToLong(EntryLine::shareDelta).sum();
+
+        if(totalCashDelta != 0 || totalShareDelta != 0) {
+            throw new IllegalArgumentException("totalCashDelta != 0 || totalShareDelta != 0");
+        }
+
+        String groupId = UUID.randomUUID().toString();
+        Instant now = clock.instant();
+
+        List<AccountTransaction> transactionList = lines.parallelStream()
+                .map(entry -> AccountTransaction.builder()
+                        .groupId(groupId)
+                        .accountType(entry.accountType())
+                        .member(entry.member())
+                        .player(entry.player())
+                        .cashDelta(entry.cashDelta())
+                        .shareDelta(entry.shareDelta())
+                        .reason(entry.reason())
+                        .refId(refId)
+                        .createdAt(now)
+                        .build())
+                .toList();
+
+        accountTransactionRepository.saveAll(transactionList);
+
+        return groupId;
     }
 }

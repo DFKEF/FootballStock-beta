@@ -18,12 +18,12 @@ public class DividendService {
     private final DividendPayoutRepository payoutRepository;
     private final StatScoreCalculator statScoreCalculator;
     private final Clock clock;
-    // TODO Week 3: HoldingRepository, AccountTransactionService, MarketConfigService 주입
+    // TODO 5단계: HoldingRepository, AccountTransactionService, MarketConfigService 주입
 
     /**
      * FT(경기 종료) 이벤트 수신 시 보유 스냅샷을 생성한다 (D23).
      * <p>
-     * TODO Week 3 ({@code @Transactional}):
+     * TODO 5단계 ({@code @Transactional}):
      * <ol>
      *   <li>player 행 {@code FOR UPDATE} — 체결과 같은 락 (D21, 체결 중 보유량과의
      *       스냅샷 경합을 차단)
@@ -34,16 +34,19 @@ public class DividendService {
      * @param playerId  대상 선수 ID
      */
     public void onFullTime(long fixtureId, long playerId) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 
     /**
      * 정정 유예 경과 후 배당을 확정·지급한다.
      * <p>
-     * TODO Week 3 ({@code @Transactional}):
+     * TODO 5단계 ({@code @Transactional}):
      * <ol>
      *   <li>{@code existsByFixtureIdAndPlayerId}로 이미 정산됐으면 스킵 (멱등, §5)
-     *   <li>유효 이벤트 집합(supersede 체인의 말단)으로 S를 계산한다
+     *   <li>{@code player_match_stat} 행을 읽어 {@code Stat}으로 넘겨 S를 계산한다.
+     *       이벤트를 직접 집계하지 않는다 — 90분 풀타임 선발은 교체 이벤트가 0건이라
+     *       출전 시간을 알 수 없고, 라인업 포지션·팀 실점은 선수 이벤트가 아니다.
+     *       VAR 정정은 유예 기간 안에 이 행이 갱신되는 것으로 반영된다
      *   <li>주당 배당 = {@code S × D × w} — {@code w}는 fixture에 스냅샷된 값 중
      *       <b>선수 소속팀 쪽</b>(홈/원정)을 적용한다 (D36). unit 내림,
      *       선수·경기당 1회만 확정한다 (D22)
@@ -57,6 +60,6 @@ public class DividendService {
      * @param playerId  대상 선수 ID
      */
     public void settle(long fixtureId, long playerId) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 }

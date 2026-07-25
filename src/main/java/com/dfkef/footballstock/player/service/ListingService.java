@@ -14,12 +14,12 @@ public class ListingService {
     private final PlayerRepository playerRepository;
     private final Es0Calculator es0Calculator;
     private final Clock clock;
-    // TODO Week 1: AccountTransactionService 주입 (IPO 거래 기록)
+    // TODO 3단계: AccountTransactionService 주입 (IPO 거래 기록)
 
     /**
      * 선수를 상장한다 (IPO, §3.2).
      * <p>
-     * TODO Week 1: 하나의 {@code @Transactional} 안에서:
+     * TODO 3단계: 하나의 {@code @Transactional} 안에서:
      * <ol>
      *   <li>요청의 두 시즌 {@code ΣS*}·팀 경기 수를 {@link Es0Calculator}에 전달해
      *       {@code E[S]₀} 계산
@@ -43,18 +43,18 @@ public class ListingService {
      * @return 생성된 선수 ID
      */
     public long listPlayer(ListingRequest request) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 3단계");
     }
 
     /**
      * 선수의 봇 강도를 변경한다 (D10).
      * <p>
-     * TODO Week 1: 구현.
+     * TODO 3단계: 구현.
      *
      * @param playerId  대상 선수 ID
      * @param intensity {@code HIGH}/{@code LOW}/{@code OFF} 중 하나
      */
     public void changeBotIntensity(long playerId, String intensity) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 3단계");
     }
 }

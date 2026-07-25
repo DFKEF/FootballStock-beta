@@ -23,12 +23,12 @@ public class BotEngine {
     private final BotContextFactory botContextFactory;
     private final OrderService orderService;
     private final Clock clock;
-    // TODO Week 3: 봇 목록(member role=BOT + 파라미터) 로딩
+    // TODO 5단계: 봇 목록(member role=BOT + 파라미터) 로딩
 
     /**
      * 활성 봇을 한 바퀴 순회하며 각자 주문을 재평가한다.
      * <p>
-     * TODO Week 3: {@code @Scheduled(fixedDelay = ...)} + {@code @EnableScheduling}으로
+     * TODO 5단계: {@code @Scheduled(fixedDelay = ...)} + {@code @EnableScheduling}으로
      * 등록하고, 틱 위상 지터 2~5초를 적용할 것 (D31). 절차:
      * <pre>{@code
      * for (bot : activeBots) {           // bot_intensity=OFF 선수는 스킵 (D10)
@@ -49,6 +49,6 @@ public class BotEngine {
      * 이름 그대로 취소가 앞이다.
      */
     public void tick() {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 }

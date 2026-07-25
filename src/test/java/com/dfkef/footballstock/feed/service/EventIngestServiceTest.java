@@ -79,7 +79,7 @@ class EventIngestServiceTest {
     /** 경기 이벤트 골격 — S6 시나리오의 67분 골. */
     private NormalizedEvent goalEvent(String externalEventId) {
         return new NormalizedEvent(
-                "REPLAY", externalEventId, 10L, 7L, EventType.GOAL, 67, null, null);
+                "REPLAY", externalEventId, 10L, 7L, EventType.GOAL, 67, null);
     }
 
     @Nested
@@ -138,7 +138,7 @@ class EventIngestServiceTest {
             when(fixtureRepository.findById(10L)).thenReturn(Optional.of(fixture));
             when(fixtureRepository.getReferenceById(10L)).thenReturn(fixture);
             NormalizedEvent varCancel = new NormalizedEvent(
-                    "REPLAY", "ev-2", 10L, 7L, EventType.VAR_CANCEL, 74, "ev-1", null);
+                    "REPLAY", "ev-2", 10L, 7L, EventType.VAR_CANCEL, 74, "ev-1");
 
             // when
             service.ingest(varCancel);
@@ -160,7 +160,7 @@ class EventIngestServiceTest {
             when(eventRepository.existsByProviderAndExternalEventId("MANUAL", "news-1"))
                     .thenReturn(false);
             NormalizedEvent injuryNews = new NormalizedEvent(
-                    "MANUAL", "news-1", null, 7L, EventType.INJURY, null, null, null);
+                    "MANUAL", "news-1", null, 7L, EventType.INJURY, null, null);
 
             // when
             service.ingest(injuryNews);

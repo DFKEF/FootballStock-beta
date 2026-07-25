@@ -17,7 +17,7 @@ public class SecurityConfig {
     /**
      * HTTP 보안 필터 체인.
      * <p>
-     * TODO Week 1: {@code JwtAuthFilter} 등록. {@code /api/auth/**}만 permitAll,
+     * TODO 7단계: {@code JwtAuthFilter} 등록. {@code /api/auth/**}만 permitAll,
      * 나머지는 인증 필요, {@code /api/admin/**}는 {@code ROLE_ADMIN} (관리자 부트스트랩은 §9.2).
      *
      * @param http Spring Security가 주입하는 설정 빌더

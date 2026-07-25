@@ -23,7 +23,7 @@ public class CandleAggregator {
     /**
      * 매분 실행 — 최근 닫힌 구간들을 다시 집계해 UPSERT한다.
      * <p>
-     * 구현이 지켜야 할 불변식 (TODO 차트 단계):
+     * 구현이 지켜야 할 불변식 (TODO 6단계 차트):
      * <ol>
      *   <li>INSERT가 아니라 <b>UPSERT</b> — 락 대기로 {@code executedAt}은 구간 안인데
      *       커밋은 구간 밖인 체결이 있다. 한 번 집계한 구간을 다시 안 보면 그 봉은
@@ -39,7 +39,7 @@ public class CandleAggregator {
      * </ol>
      */
     public void aggregateRecentBuckets() {
-        throw new UnsupportedOperationException("TODO chart stage");
+        throw new UnsupportedOperationException("TODO 6단계 차트");
     }
 
     /**
@@ -50,6 +50,6 @@ public class CandleAggregator {
      * "과거를 어느 굵기로 보여줄 것인가"라는 기능 범위 결정이다 (DOMAIN-MODEL-MAP §2 D).
      */
     public void purgeExpiredCandles() {
-        throw new UnsupportedOperationException("TODO chart stage");
+        throw new UnsupportedOperationException("TODO 6단계 차트");
     }
 }

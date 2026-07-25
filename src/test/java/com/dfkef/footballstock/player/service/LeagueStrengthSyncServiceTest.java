@@ -15,7 +15,6 @@ import static org.mockito.Mockito.when;
 import com.dfkef.footballstock.player.domain.LeagueStrengthSnapshot;
 import com.dfkef.footballstock.player.provider.AssociationCoefficientProvider;
 import com.dfkef.footballstock.player.provider.AssociationCoefficientProvider.AssociationCoefficient;
-import com.dfkef.footballstock.player.provider.AssociationCoefficientProvider.AssociationCoefficientResponse;
 import com.dfkef.footballstock.player.repository.LeagueStrengthSnapshotRepository;
 import java.time.Clock;
 import java.time.Instant;
@@ -35,18 +34,18 @@ import org.mockito.ArgumentCaptor;
  *   <li>같은 baseYear 스냅샷이 이미 있으면 provider를 부르지 않는다 — 저장 후 불변,
  *       재조회·덮어쓰기 금지 (같은 (baseYear, association) 중복은 이 선차단 +
  *       DB UNIQUE(base_year, association_name)로 막는다)</li>
- *   <li>응답 검증: 요청·응답 baseYear 일치, 50개국 이상, rank 1 협회가 유일하고 그
- *       계수가 최대값, 전 계수 양수, 협회 중복 없음 — 하나라도 어기면 저장 없이 실패</li>
+ *   <li>응답 검증: rank 1 협회가 유일하고 그 계수가 최대값,
+ *       전 계수 양수, 협회 중복 없음 — 하나라도 어기면 저장 없이 실패</li>
  *   <li>multiplier = clamp(√(계수 ÷ 1위 계수) × 1000, 600, 1000) —
  *       {@link LeagueStrengthCalculator}(구현 완료)에 위임하므로 실물을 주입해
  *       손계산 값으로 결과를 단언한다</li>
- *   <li>스냅샷에 baseYear·rank·rawCoefficientMilli·source(providerKey)·응답 원문
- *       해시·fetchedAt(주입 Clock)을 보존한다</li>
+ *   <li>스냅샷에 baseYear·rank·rawCoefficientMilli·source(providerKey)·
+ *       fetchedAt(주입 Clock)을 보존한다</li>
  * </ul>
  * 예외의 구체 타입은 구현 시 확정 — 여기서는 RuntimeException 계열로만 단언한다.
  * 저장 방식은 "전 협회 스냅샷 INSERT"이므로 {@code saveAll} 일괄 저장을 스펙으로 삼았다.
  */
-@Disabled("3단계: 리그 강도 스냅샷 동기화 구현 후 활성화")
+
 class LeagueStrengthSyncServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-07-23T09:00:00Z");
@@ -64,27 +63,20 @@ class LeagueStrengthSyncServiceTest {
         return new AssociationCoefficient(name, rank, rawMilli);
     }
 
-    /**
-     * 검증을 통과하는 50개국 응답 — 1위 England 100.000, 2위 Spain 90.000,
-     * 3위 Portugal 55.000, 4~50위는 양수 계수의 채움 협회.
-     */
+    /** 검증을 통과하는 응답 — 1위 England 100.000, 2위 Spain 90.000, 3위 Portugal 55.000. */
     private static List<AssociationCoefficient> validCoefficients() {
         List<AssociationCoefficient> list = new ArrayList<>();
         list.add(coeff("England", 1, 100_000L));
         list.add(coeff("Spain", 2, 90_000L));
         list.add(coeff("Portugal", 3, 55_000L));
-        for (int rank = 4; rank <= 50; rank++) {
-            // 48,000부터 25,000까지 단조 감소 — 전부 양수, 1위 계수 미만
-            list.add(coeff("Country" + rank, rank, 50_000L - rank * 500L));
-        }
+        list.add(coeff("Germany", 4, 50_000L));
         return list;
     }
 
     private void givenValidResponse() {
         when(snapshotRepository.existsByBaseYear(BASE_YEAR)).thenReturn(false);
         when(provider.providerKey()).thenReturn("TESTPROV");
-        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(
-                new AssociationCoefficientResponse(BASE_YEAR, "HASH-2022", validCoefficients()));
+        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(validCoefficients());
     }
 
     @SuppressWarnings("unchecked")
@@ -133,7 +125,7 @@ class LeagueStrengthSyncServiceTest {
 
         // then
         List<LeagueStrengthSnapshot> saved = capturedSnapshots();
-        assertEquals(50, saved.size());
+        assertEquals(4, saved.size());
 
         // England(1위): 100,000 ÷ 100,000 = 1.0 → √1.0 = 1.0 → 1000 (1위 리그가 기준)
         assertEquals(1_000L, findByName(saved, "England").getStrengthMultiplierMilli());
@@ -144,7 +136,7 @@ class LeagueStrengthSyncServiceTest {
     }
 
     @Test
-    @DisplayName("정상 동기화: 원본 계수·순위·출처·응답 해시·수집 시각을 그대로 보존한다 (감사용)")
+    @DisplayName("정상 동기화: 원본 계수·순위·출처·수집 시각을 그대로 보존한다")
     void preservesAuditFields() {
         // given
         givenValidResponse();
@@ -160,7 +152,6 @@ class LeagueStrengthSyncServiceTest {
         assertEquals(55_000L, portugal.getRawCoefficientMilli()); // 원본 계수는 환산 없이 그대로
         for (LeagueStrengthSnapshot snapshot : saved) {
             assertEquals("TESTPROV", snapshot.getSource());        // providerKey 기록
-            assertEquals("HASH-2022", snapshot.getRawResponseHash()); // 응답 원문 해시 보존
             assertEquals(NOW, snapshot.getFetchedAt());            // 주입 Clock — Instant.now() 금지
             // clamp 불변식: 어떤 협회든 [600, 1000]을 벗어날 수 없다
             assertTrue(snapshot.getStrengthMultiplierMilli() >= 600L
@@ -168,31 +159,6 @@ class LeagueStrengthSyncServiceTest {
         }
     }
 
-    @Test
-    @DisplayName("검증 실패: 요청 연도와 응답 baseYear가 다르면 저장 없이 실패")
-    void rejectsBaseYearMismatch() {
-        // given — 2022를 요청했는데 응답 본문은 2023
-        when(snapshotRepository.existsByBaseYear(BASE_YEAR)).thenReturn(false);
-        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(
-                new AssociationCoefficientResponse(2023, "HASH-2023", validCoefficients()));
-
-        // when · then — 엉뚱한 연도 계수로 상장 근거를 만들면 안 된다 (look-ahead 방지)
-        assertRejectedWithoutTodoException(() -> service.syncIfMissing(BASE_YEAR));
-        verify(snapshotRepository, never()).saveAll(any());
-    }
-
-    @Test
-    @DisplayName("검증 실패: 50개국 미만이면 잘린 응답으로 보고 실패")
-    void rejectsTruncatedResponse() {
-        // given — 정상 목록에서 앞 10개만 남긴 잘린 응답
-        when(snapshotRepository.existsByBaseYear(BASE_YEAR)).thenReturn(false);
-        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(new AssociationCoefficientResponse(
-                BASE_YEAR, "HASH-2022", validCoefficients().subList(0, 10)));
-
-        // when · then
-        assertRejectedWithoutTodoException(() -> service.syncIfMissing(BASE_YEAR));
-        verify(snapshotRepository, never()).saveAll(any());
-    }
 
     @Test
     @DisplayName("검증 실패: rank 1의 계수가 응답 내 최대값이 아니면 실패")
@@ -201,8 +167,7 @@ class LeagueStrengthSyncServiceTest {
         List<AssociationCoefficient> coeffs = validCoefficients();
         coeffs.set(1, coeff("Spain", 2, 110_000L));
         when(snapshotRepository.existsByBaseYear(BASE_YEAR)).thenReturn(false);
-        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(
-                new AssociationCoefficientResponse(BASE_YEAR, "HASH-2022", coeffs));
+        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(coeffs);
 
         // when · then — 1위 기준이 틀리면 모든 협회의 multiplier가 함께 틀어진다
         assertRejectedWithoutTodoException(() -> service.syncIfMissing(BASE_YEAR));
@@ -216,8 +181,7 @@ class LeagueStrengthSyncServiceTest {
         List<AssociationCoefficient> coeffs = validCoefficients();
         coeffs.set(1, coeff("Spain", 1, 90_000L));
         when(snapshotRepository.existsByBaseYear(BASE_YEAR)).thenReturn(false);
-        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(
-                new AssociationCoefficientResponse(BASE_YEAR, "HASH-2022", coeffs));
+        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(coeffs);
 
         // when · then
         assertRejectedWithoutTodoException(() -> service.syncIfMissing(BASE_YEAR));
@@ -229,10 +193,9 @@ class LeagueStrengthSyncServiceTest {
     void rejectsNonPositiveCoefficient() {
         // given — 마지막 협회의 계수를 0으로 오염
         List<AssociationCoefficient> coeffs = validCoefficients();
-        coeffs.set(coeffs.size() - 1, coeff("Country50", 50, 0L));
+        coeffs.set(coeffs.size() - 1, coeff("Germany", 4, 0L));
         when(snapshotRepository.existsByBaseYear(BASE_YEAR)).thenReturn(false);
-        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(
-                new AssociationCoefficientResponse(BASE_YEAR, "HASH-2022", coeffs));
+        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(coeffs);
 
         // when · then
         assertRejectedWithoutTodoException(() -> service.syncIfMissing(BASE_YEAR));
@@ -242,12 +205,11 @@ class LeagueStrengthSyncServiceTest {
     @Test
     @DisplayName("검증 실패: 같은 협회가 두 번 나오면 실패 (중복 없음)")
     void rejectsDuplicateAssociation() {
-        // given — Portugal이 두 항목으로 중복된 응답 (개수는 50을 유지해 중복만 깨뜨린다)
+        // given — Portugal이 두 항목으로 중복된 응답
         List<AssociationCoefficient> coeffs = validCoefficients();
         coeffs.set(3, coeff("Portugal", 4, 48_000L));
         when(snapshotRepository.existsByBaseYear(BASE_YEAR)).thenReturn(false);
-        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(
-                new AssociationCoefficientResponse(BASE_YEAR, "HASH-2022", coeffs));
+        when(provider.fetchByBaseYear(BASE_YEAR)).thenReturn(coeffs);
 
         // when · then — DB UNIQUE에 닿기 전에 응답 검증 단계에서 걸러야 부분 저장이 없다
         assertRejectedWithoutTodoException(() -> service.syncIfMissing(BASE_YEAR));

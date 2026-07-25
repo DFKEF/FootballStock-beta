@@ -22,19 +22,19 @@ public class ReplayBasedSyncService implements FixtureSyncService {
     /**
      * {@inheritDoc}
      * <p>
-     * TODO Week 3: 공통 검증 후 INSERT — {@code provider = REPLAY}.
+     * TODO 5단계: 공통 검증 후 INSERT — {@code provider = REPLAY}.
      * 리플레이는 과거 실경기라 "킥오프가 미래" 검증 대신 재생용 가상 킥오프
      * 시각을 쓴다(주입된 Clock 기준) — 재생 시작 시점이 곧 킥오프.
      */
     @Override
     public long registerFixture(FixtureDraft draft) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 
     /**
      * 픽스처 파일 하나를 읽어 경기를 등록하고 재생 준비를 마친다.
      * <p>
-     * TODO Week 3:
+     * TODO 5단계:
      * <ol>
      *   <li>JSON의 경기 메타 파싱 → {@link #registerFixture}
      *   <li>odds 블록이 있으면 {@code FixtureWeightCalculator}로 {@code w} 계산
@@ -46,6 +46,6 @@ public class ReplayBasedSyncService implements FixtureSyncService {
      * @return 등록된 fixture ID
      */
     public long prepareFromFixtureFile(String fixtureFileName) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 }

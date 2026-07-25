@@ -3,7 +3,7 @@ package com.dfkef.footballstock.player.service;
 import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.dfkef.footballstock.player.service.StatScoreCalculator.MatchPosition;
+import com.dfkef.footballstock.player.domain.MatchPosition;
 import com.dfkef.footballstock.player.service.StatScoreCalculator.SeasonStat;
 import com.dfkef.footballstock.player.service.StatScoreCalculator.Stat;
 import com.dfkef.footballstock.player.service.StatScoreCalculator.StatScore;

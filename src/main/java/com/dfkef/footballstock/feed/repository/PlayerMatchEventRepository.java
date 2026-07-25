@@ -10,5 +10,6 @@ public interface PlayerMatchEventRepository extends JpaRepository<PlayerMatchEve
 
     List<PlayerMatchEvent> findByFixtureIdAndPlayerId(Long fixtureId, Long playerId);
 
-    // TODO Week 3: 유효 이벤트 집합 — supersede 체인의 말단만 (배당 계산 입력, §5 설계 노트)
+    // TODO 5단계: 유효 이벤트 집합 — supersede 체인의 말단만.
+    // 용도는 타임라인·봇 반응이다. 배당은 player_match_stat을 읽는다 (D45).
 }

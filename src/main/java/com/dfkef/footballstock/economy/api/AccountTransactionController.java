@@ -13,17 +13,17 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AccountTransactionController {
 
-    // TODO Week 2: 조회 서비스 주입
+    // TODO 6단계: 사용자 거래 기록 조회 서비스 주입
 
     /**
      * 내 거래 기록을 조회한다.
      * <p>
-     * TODO Week 2: 구현.
+     * TODO 6단계: 구현.
      *
      * @return 내 거래 기록 목록
      */
     @GetMapping("/my")
     public List<AccountTransactionResponse> getMyTransactions() {
-        throw new UnsupportedOperationException("TODO Week 2");
+        throw new UnsupportedOperationException("TODO 6단계");
     }
 }

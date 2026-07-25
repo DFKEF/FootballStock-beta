@@ -16,23 +16,23 @@ public class PlayerService {
     /**
      * 선수 목록을 조회한다.
      * <p>
-     * TODO Week 1: 목록 + 최근 체결가(trade에서) → 시가총액 €M 환산 (§9.2).
+     * TODO 6단계: 목록 + 최근 체결가(trade에서) → 시가총액 €M 환산 (§9.2).
      *
      * @return 전 선수 목록
      */
     public List<PlayerResponse> getPlayers() {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 6단계");
     }
 
     /**
      * 선수 상세를 조회한다.
      * <p>
-     * TODO Week 1: 구현.
+     * TODO 6단계: 구현.
      *
      * @param playerId 조회할 선수 ID
      * @return 선수 상세
      */
     public PlayerResponse getPlayer(long playerId) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 6단계");
     }
 }

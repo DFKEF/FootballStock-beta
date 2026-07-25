@@ -11,7 +11,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 /**
- * 주문 접수·체결·취소 — 프로젝트의 심장. <b>본인 구현 대상</b> (§11 AI 협업 경계).
+ * 주문 접수·체결·취소 — 4단계 거래 경로의 조립 서비스 (§11 AI 협업 경계).
  * <p>
  * 접수와 매칭은 하나의 트랜잭션이다 (D21) — 분리하면 가격-시간 우선이 깨진다.
  * 봇({@code BotEngine})도 정확히 이 서비스를 호출한다 — 봇 전용 경로는 만들지 않는다 (D9).
@@ -26,7 +26,7 @@ public class OrderService {
     private final MatchingEngine matchingEngine;
     private final OrderValidator orderValidator;
     private final Clock clock;
-    // TODO Week 2: HoldingRepository, MarketConfigService(수수료율), AccountTransactionService 주입
+    // TODO 4단계: HoldingRepository, MarketConfigService(수수료율), AccountTransactionService 주입
 
     /**
      * 지정가 주문을 접수하고 즉시 매칭을 시도한다.
@@ -50,7 +50,7 @@ public class OrderService {
      * @return 접수 결과(주문 ID·체결 상태)
      */
     public OrderResponse placeOrder(long memberId, OrderRequest request) {
-        throw new UnsupportedOperationException("TODO Week 2 - 본인 구현 (§6.2)");
+        throw new UnsupportedOperationException("TODO 4단계 (§6.2)");
     }
 
     /**
@@ -63,7 +63,7 @@ public class OrderService {
      * @param orderId  취소할 주문 ID
      */
     public void cancelOrder(long memberId, long orderId) {
-        throw new UnsupportedOperationException("TODO Week 2 - 본인 구현");
+        throw new UnsupportedOperationException("TODO 4단계");
     }
 
     /**
@@ -73,6 +73,6 @@ public class OrderService {
      * @return 해당 회원의 주문 목록
      */
     public List<OrderResponse> getMyOrders(long memberId) {
-        throw new UnsupportedOperationException("TODO Week 2");
+        throw new UnsupportedOperationException("TODO 4단계");
     }
 }

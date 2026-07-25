@@ -23,7 +23,7 @@ public class ApiFootballFixtureOddsProvider implements FixtureOddsProvider {
     /**
      * 킥오프 전 1X2 odds를 조회한다.
      * <p>
-     * TODO 스트레치 (D29): {@code RestClient} 호출 → 여러 북메이커 응답 중 하나를
+     * TODO 5단계 이후 스트레치 (D29): {@code RestClient} 호출 → 여러 북메이커 응답 중 하나를
      * 골라(선정 기준은 구현 시 결정 — 첫 응답 또는 중앙값) × 1,000 정수로 환산.
      * odds가 아직 안 열렸으면 empty — 호출부가 다른 소스로 폴백한다.
      *
@@ -31,6 +31,6 @@ public class ApiFootballFixtureOddsProvider implements FixtureOddsProvider {
      * @return 킥오프 전 odds. 미제공 시 empty
      */
     public Optional<OddsQuote> fetchPreKickoffOdds(String externalFixtureId) {
-        throw new UnsupportedOperationException("TODO stretch (D29)");
+        throw new UnsupportedOperationException("TODO 5단계 이후 스트레치 (D29)");
     }
 }

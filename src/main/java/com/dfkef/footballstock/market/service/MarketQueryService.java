@@ -22,36 +22,36 @@ public class MarketQueryService {
     /**
      * 상위 N호가 스냅샷을 조회한다 (§9.1).
      * <p>
-     * TODO Week 2: 가격별 잔량을 집계해 상위 N개만 반환.
+     * TODO 6단계: 가격별 잔량을 집계해 상위 N개만 반환.
      *
      * @param playerId 조회할 선수 ID
      * @return 매수·매도 호가창
      */
     public OrderbookResponse getOrderbook(long playerId) {
-        throw new UnsupportedOperationException("TODO Week 2");
+        throw new UnsupportedOperationException("TODO 6단계");
     }
 
     /**
      * 최근 체결 이력을 조회한다.
      * <p>
-     * TODO Week 2: 구현.
+     * TODO 6단계: 구현.
      *
      * @param playerId 조회할 선수 ID
      * @return 최근 체결 목록
      */
     public List<TradeResponse> getRecentTrades(long playerId) {
-        throw new UnsupportedOperationException("TODO Week 2");
+        throw new UnsupportedOperationException("TODO 6단계");
     }
 
     /**
      * 내 보유 종목을 조회한다.
      * <p>
-     * TODO Week 2: 구현.
+     * TODO 6단계: 구현.
      *
      * @param memberId 조회할 회원 ID
      * @return 보유 목록
      */
     public List<HoldingResponse> getMyHoldings(long memberId) {
-        throw new UnsupportedOperationException("TODO Week 2");
+        throw new UnsupportedOperationException("TODO 6단계");
     }
 }

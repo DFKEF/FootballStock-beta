@@ -12,5 +12,5 @@ public interface PriceCandleRepository extends JpaRepository<PriceCandle, Long> 
     List<PriceCandle> findByPlayerIdAndIntervalAndBucketStartBetweenOrderByBucketStart(
             Long playerId, CandleInterval interval, Instant from, Instant to);
 
-    // TODO 차트 단계: 재집계 UPSERT(native ON DUPLICATE KEY UPDATE), 보관 정책 삭제 쿼리
+    // TODO 6단계 차트: 재집계 UPSERT(native ON DUPLICATE KEY UPDATE), 보관 정책 삭제 쿼리
 }

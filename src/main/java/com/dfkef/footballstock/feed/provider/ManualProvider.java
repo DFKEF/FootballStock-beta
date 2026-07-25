@@ -8,7 +8,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class ManualProvider implements MatchEventProvider {
 
-    // TODO Week 3: EventIngestService 주입 — AdminFixtureController가 이걸 통해 주입
+    // TODO 5단계: EventIngestService 주입 — AdminFixtureController가 이걸 통해 주입
 
     @Override
     public String providerKey() {

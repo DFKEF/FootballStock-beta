@@ -17,13 +17,13 @@ public class WalletService {
     /**
      * 내 지갑 잔액을 조회한다.
      * <p>
-     * TODO Week 1: 조회 후 unit을 pt로 변환해 응답한다 ({@link com.dfkef.footballstock.global.common.Money}).
+     * TODO 6단계: 조회 후 unit을 pt로 변환해 응답한다 ({@link com.dfkef.footballstock.global.common.Money}).
      *
      * @param memberId 조회할 회원 ID
      * @return 잔액·예약액(pt)
      */
     public WalletResponse getWallet(long memberId) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 6단계");
     }
 
     /**
@@ -41,13 +41,13 @@ public class WalletService {
      * 잘못된 전략의 봇도 자본이 줄지 않아, 유저가 늘어도 시장 지분이 봇에 고정된다.
      * 봇 손실은 실제로 자본을 줄여야 D18 리더보드가 밸런싱 계기판으로 쓸모가 있다.
      * <p>
-     * TODO Week 1: ①role 검사(BOT이면 거부) → ②자격 검사 후 미충족 시
+     * TODO 6단계: ①role 검사(BOT이면 거부) → ②자격 검사 후 미충족 시
      * {@code BONUS_NOT_ELIGIBLE} 예외 → ③충족 시
      * {@code AccountTransactionService.record(reason=DAILY_BONUS)} 호출.
      *
      * @param memberId 보너스를 요청한 회원 ID
      */
     public void claimDailyBonus(long memberId) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 6단계");
     }
 }

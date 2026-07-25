@@ -15,12 +15,12 @@ public class EventIngestService {
     private final PlayerMatchEventRepository eventRepository;
     private final FixtureRepository fixtureRepository;
     private final Clock clock;
-    // TODO Week 3: DividendService 주입 (FT → onFullTime)
+    // TODO 5단계: DividendService 주입 (FT → onFullTime)
 
     /**
      * 정규화된 이벤트 하나를 수신·저장한다.
      * <p>
-     * TODO Week 3:
+     * TODO 5단계:
      * <ol>
      *   <li>{@code UNIQUE(provider, external_event_id)} 중복이면 무시 (§5 멱등성)
      *   <li>{@code supersedesExternalEventId}를 내부 id로 해석해 체인을 연결한다
@@ -33,7 +33,7 @@ public class EventIngestService {
      * @param event provider가 정규화해 넘긴 이벤트
      */
     public void ingest(NormalizedEvent event) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 
     /**
@@ -43,7 +43,7 @@ public class EventIngestService {
      * Replay는 픽스처 JSON의 마지막에서, Manual은 관리자 FT 엔드포인트에서,
      * API(스트레치)는 폴링 응답의 경기 상태에서 호출한다.
      * <p>
-     * TODO Week 3:
+     * TODO 5단계:
      * <ol>
      *   <li>{@code fixture.status = FINISHED} (이미 FINISHED면 무시 — FT 신호도
      *       중복 수신될 수 있다)
@@ -62,6 +62,6 @@ public class EventIngestService {
      * @param fixtureId 종료된 경기 ID
      */
     public void onFullTime(long fixtureId) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 }

@@ -43,11 +43,11 @@ public class OrderController {
     /**
      * 현재 요청의 인증된 회원 ID를 꺼낸다.
      * <p>
-     * TODO Week 2: {@code SecurityContext}에서 꺼내기.
+     * TODO 7단계: {@code SecurityContext}에서 꺼내기.
      *
      * @return 인증된 회원 ID
      */
     private long currentMemberId() {
-        throw new UnsupportedOperationException("TODO Week 2");
+        throw new UnsupportedOperationException("TODO 7단계");
     }
 }

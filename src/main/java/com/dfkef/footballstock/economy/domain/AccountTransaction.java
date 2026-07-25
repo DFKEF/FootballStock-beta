@@ -5,9 +5,8 @@ import com.dfkef.footballstock.user.domain.Member;
 import jakarta.persistence.*;
 
 import java.time.Instant;
-import lombok.AccessLevel;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
+
+import lombok.*;
 
 /**
  * 돈과 주식이 움직인 기록 한 줄 — 은행 통장의 거래내역에 해당한다 (§4.3).
@@ -77,4 +76,27 @@ public class AccountTransaction {
 
     @Column(nullable = false)
     private Instant createdAt;
+
+    @Builder
+    private AccountTransaction(
+            String groupId,
+            AccountType accountType,
+            Member member,
+            Player player,
+            long cashDelta,
+            long shareDelta,
+            TransactionReason reason,
+            Long refId,
+            Instant createdAt
+    ) {
+        this.groupId = groupId;
+        this.accountType = accountType;
+        this.member = member;
+        this.player = player;
+        this.cashDelta = cashDelta;
+        this.shareDelta = shareDelta;
+        this.reason = reason;
+        this.refId = refId;
+        this.createdAt = createdAt;
+    }
 }

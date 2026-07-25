@@ -10,7 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 /**
- * {@link FixtureWeightCalculator} — 경기 난이도 가중치 {@code w}의 스펙 (TDD RED, Week 3).
+ * {@link FixtureWeightCalculator} — 5단계 경기 난이도 가중치 {@code w}의 TDD 명세.
  * <p>
  * 오라클은 전부 FORMULAS.md §4와 D36의 손계산이다. 특히 맨시티-입스위치 실측
  * odds(B365 1.08/12/21)는 D36 "데이터 소스 검증"에 문서화된 수치이며, 문서가

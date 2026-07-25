@@ -9,7 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * 체결 루프 — 프로젝트의 심장. <b>본인 구현 대상</b>.
+ * 체결 루프 — 4단계 가격-시간 우선 매칭의 핵심 서비스.
  * <p>
  * {@link OrderService}의 트랜잭션 <b>안에서</b> 호출된다 — 이 클래스 자체는
  * {@code @Transactional}을 붙이지 않는다. 트랜잭션의 주인은 항상 {@code OrderService}다.
@@ -41,6 +41,6 @@ public class MatchingEngine {
      * @return 이번 매칭에서 발생한 체결 목록
      */
     public List<Trade> match(Order incoming) {
-        throw new UnsupportedOperationException("TODO Week 2 - 본인 구현 (§6.2 LOOP)");
+        throw new UnsupportedOperationException("TODO 4단계 (§6.2 LOOP)");
     }
 }

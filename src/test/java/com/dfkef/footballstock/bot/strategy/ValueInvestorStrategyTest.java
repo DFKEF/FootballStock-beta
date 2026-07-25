@@ -73,7 +73,7 @@ class ValueInvestorStrategyTest {
         // TRANSFER_RUMOR ×1.00, 옐로카드 ×1.00. 이 이벤트만으로는 주문이 나오면 안 된다
         BotContext ctx = contextWith(List.of(
                 eventOf(EventType.TRANSFER_RUMOR),
-                eventOf(EventType.CARD)));
+                eventOf(EventType.YELLOW_CARD)));
 
         assertTrue(strategy.evaluate(ctx).isEmpty());
     }

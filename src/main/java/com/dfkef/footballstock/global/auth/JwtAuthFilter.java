@@ -18,7 +18,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        // TODO Week 1: Authorization: Bearer 헤더 → validate → SecurityContext에 memberId 세팅
+        // TODO 7단계: Authorization: Bearer 헤더 → validate → SecurityContext에 memberId 세팅
         filterChain.doFilter(request, response);
     }
 }

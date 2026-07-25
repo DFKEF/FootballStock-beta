@@ -20,17 +20,17 @@ public class APIbasedSyncService implements FixtureSyncService {
     /**
      * {@inheritDoc}
      * <p>
-     * TODO 스트레치 (D29): 공통 검증 후 INSERT — {@code provider = API_FOOTBALL}.
+     * TODO 5단계 이후 스트레치 (D29): 공통 검증 후 INSERT — {@code provider = API_FOOTBALL}.
      */
     @Override
     public long registerFixture(FixtureDraft draft) {
-        throw new UnsupportedOperationException("TODO stretch (D29)");
+        throw new UnsupportedOperationException("TODO 5단계 이후 스트레치 (D29)");
     }
 
     /**
      * 다가오는 경기를 한 바퀴 동기화한다.
      * <p>
-     * TODO 스트레치 (D29):
+     * TODO 5단계 이후 스트레치 (D29):
      * <ol>
      *   <li>{@code GET /fixtures?league={id}&next={n}}으로 예정 경기 목록 조회
      *   <li>대상 대회 필터(D36) 통과분만 {@link #registerFixture}로 등록 —
@@ -42,6 +42,6 @@ public class APIbasedSyncService implements FixtureSyncService {
      * @return 새로 등록된 경기 수
      */
     public int syncUpcoming() {
-        throw new UnsupportedOperationException("TODO stretch (D29)");
+        throw new UnsupportedOperationException("TODO 5단계 이후 스트레치 (D29)");
     }
 }

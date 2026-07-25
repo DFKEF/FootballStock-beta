@@ -14,37 +14,37 @@ public class JwtTokenProvider {
     /**
      * 토큰을 발급한다.
      * <p>
-     * TODO Week 1: JJWT로 발급 — subject에 memberId, claim에 role, 만료시간을 담는다.
+     * TODO 7단계: JJWT로 발급 — subject에 memberId, claim에 role, 만료시간을 담는다.
      *
      * @param memberId 토큰 주체가 될 회원 ID
      * @param role     회원 역할 ({@code USER}/{@code BOT}/{@code ADMIN})
      * @return 서명된 JWT 문자열
      */
     public String createToken(long memberId, String role) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 7단계");
     }
 
     /**
      * 토큰의 서명과 만료를 검증한다.
      * <p>
-     * TODO Week 1: 구현.
+     * TODO 7단계: 구현.
      *
      * @param token 검증할 JWT 문자열
      * @return 유효하면 {@code true}
      */
     public boolean validate(String token) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 7단계");
     }
 
     /**
      * 토큰에서 회원 ID를 추출한다.
      * <p>
-     * TODO Week 1: 구현.
+     * TODO 7단계: 구현.
      *
      * @param token 검증을 통과한 JWT 문자열
      * @return 토큰 subject에 담긴 회원 ID
      */
     public long getMemberId(String token) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 7단계");
     }
 }

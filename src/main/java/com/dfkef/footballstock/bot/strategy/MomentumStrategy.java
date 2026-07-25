@@ -12,10 +12,10 @@ import org.springframework.stereotype.Component;
 public class MomentumStrategy implements BotStrategy {
 
     /**
-     * TODO Week 3: 구현.
+     * TODO 5단계: 구현.
      */
     @Override
     public List<OrderIntent> evaluate(BotContext ctx) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 }

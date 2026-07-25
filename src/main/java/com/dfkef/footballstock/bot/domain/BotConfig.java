@@ -77,6 +77,6 @@ public class BotConfig {
     private Instant statusChangedAt;
 
     /** 성향 파라미터 JSON — {@code halfSpread}·{@code quoteSize}·{@code alpha} 등 (BOT-DESIGN §3). */
-    @Column(nullable = false)
+    @Column(nullable = false, columnDefinition = "json")
     private String params;
 }

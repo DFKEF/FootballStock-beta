@@ -7,7 +7,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * 체결 1건의 정산 — <b>본인 구현 대상</b>.
+ * 체결 1건의 정산 — 4단계 체결 경로의 핵심 서비스.
  * {@link MatchingEngine}이 트랜잭션 안에서 호출한다.
  */
 @Component
@@ -16,7 +16,7 @@ public class TradeSettler {
 
     private final WalletRepository walletRepository;
     private final HoldingRepository holdingRepository;
-    // TODO Week 2: AccountTransactionService 주입
+    // TODO 4단계: AccountTransactionService 주입
 
     /**
      * 체결 1건에 대해 양측의 지갑·보유량을 정산한다.
@@ -39,6 +39,6 @@ public class TradeSettler {
      * @param quantity  체결 수량
      */
     public void settle(Order buyOrder, Order sellOrder, long price, long quantity) {
-        throw new UnsupportedOperationException("TODO Week 2 - 본인 구현");
+        throw new UnsupportedOperationException("TODO 4단계");
     }
 }

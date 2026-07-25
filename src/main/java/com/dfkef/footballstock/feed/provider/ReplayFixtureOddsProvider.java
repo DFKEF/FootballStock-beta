@@ -21,7 +21,7 @@ public class ReplayFixtureOddsProvider implements FixtureOddsProvider {
     /**
      * 픽스처 JSON에서 구워진 odds를 읽는다.
      * <p>
-     * TODO Week 3: {@code resources/replay/*.json}의 odds 블록을 파싱해 반환.
+     * TODO 5단계: {@code resources/replay/*.json}의 odds 블록을 파싱해 반환.
      * odds 블록이 없는 픽스처면 empty — 호출부({@code ReplayBasedSyncService})가
      * Elo 폴백 또는 관리자 수기로 넘긴다.
      *
@@ -29,6 +29,6 @@ public class ReplayFixtureOddsProvider implements FixtureOddsProvider {
      * @return JSON에 구워진 킥오프 전 odds. 없으면 empty
      */
     public Optional<OddsQuote> readFromFixtureFile(String externalFixtureId) {
-        throw new UnsupportedOperationException("TODO Week 3");
+        throw new UnsupportedOperationException("TODO 5단계");
     }
 }

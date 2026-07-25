@@ -24,7 +24,7 @@ public class EloFallbackOddsProvider implements FixtureOddsProvider {
     /**
      * 두 팀의 Elo 레이팅으로 1X2 odds를 근사한다.
      * <p>
-     * TODO Week 3+ (odds 없는 픽스처가 실제로 생기면): Elo 기대 승률
+     * TODO 5단계 이후 필요 시 (odds 없는 픽스처가 실제로 생기면): Elo 기대 승률
      * {@code E = 1 / (1 + 10^((상대 − 자기) / 400))}에 홈 어드밴티지 보정과
      * 무승부 배분을 얹어 odds로 환산한다. 전 과정 정수 연산 (D22) —
      * 지수 항은 milli 스케일 근사표로 대체한다. 팀 Elo 값의 출처(clubelo.com
@@ -35,6 +35,6 @@ public class EloFallbackOddsProvider implements FixtureOddsProvider {
      * @return 근사된 1X2 odds
      */
     public OddsQuote estimateFromElo(long homeEloMilli, long awayEloMilli) {
-        throw new UnsupportedOperationException("TODO Week 3+");
+        throw new UnsupportedOperationException("TODO 5단계 이후 필요 시");
     }
 }

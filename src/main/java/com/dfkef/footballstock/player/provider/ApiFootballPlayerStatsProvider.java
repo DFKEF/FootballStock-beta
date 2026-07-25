@@ -32,7 +32,7 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
     }
 
     /**
-     * TODO Week 1: {@code RestClient}로 호출 → {@code statistics[]}를 대회별로 매핑.
+     * TODO 3단계: {@code RestClient}로 호출 → {@code statistics[]}를 대회별로 매핑.
      * <ol>
      *   <li>{@code league.country} → {@code associationName}
      *   <li>{@code league.name}·{@code league.type} → {@link
@@ -47,6 +47,6 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
      */
     @Override
     public List<SeasonCompetitionStats> fetchSeasonStats(long externalPlayerId, int season) {
-        throw new UnsupportedOperationException("TODO Week 1");
+        throw new UnsupportedOperationException("TODO 3단계");
     }
 }
