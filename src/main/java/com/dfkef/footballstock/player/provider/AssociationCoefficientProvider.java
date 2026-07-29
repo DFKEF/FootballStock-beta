@@ -3,19 +3,18 @@ package com.dfkef.footballstock.player.provider;
 import java.util.List;
 
 /**
- * 시즌별 UEFA 국가계수 소스 추상화 (D41) — 외부 사이트 결합을 상장 도메인에서 격리한다.
+ * UEFA 국가계수 검증·캘리브레이션용 소스 추상화(D41).
  * <p>
- * feed의 {@code MatchEventProvider}와 수명주기가 다르다: 경기마다가 아니라
- * <b>연도당 1회</b> 호출되고, 결과는 {@code league_strength_snapshot}에 동결된다.
- * 응답 검증(rank 1 협회 유일성·최대 계수 일치 등)은 여기가 아니라
- * {@code LeagueStrengthSyncService}의 책임 — provider는 가져오기만 한다.
+ * Opta를 런타임 리그 강도 소스로 채택한 뒤에도 비교 harness를 재현할 수 있도록
+ * 유지한다. 이 provider의 응답은 {@code league_strength_snapshot} 런타임 임포트
+ * 경로에 직접 저장하지 않는다.
  */
 public interface AssociationCoefficientProvider {
 
     /**
      * provider를 식별하는 안정적인 키를 반환한다.
      *
-     * @return provider 식별 키 (예: {@code "RANKINGIUEFA"}) — 스냅샷 {@code source}에 기록
+     * @return provider 식별 키 (예: {@code "RANKINGIUEFA"})
      */
     String providerKey();
 

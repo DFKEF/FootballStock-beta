@@ -45,7 +45,7 @@ public class DividendService {
      *   <li>{@code existsByFixtureIdAndPlayerId}로 이미 정산됐으면 스킵 (멱등, §5)
      *   <li>{@code player_match_stat} 행을 읽어 {@code Stat}으로 넘겨 S를 계산한다.
      *       이벤트를 직접 집계하지 않는다 — 90분 풀타임 선발은 교체 이벤트가 0건이라
-     *       출전 시간을 알 수 없고, 라인업 포지션·팀 실점은 선수 이벤트가 아니다.
+     *       출전 시간을 알 수 없고, 평점은 선수 이벤트가 아니다.
      *       VAR 정정은 유예 기간 안에 이 행이 갱신되는 것으로 반영된다
      *   <li>주당 배당 = {@code S × D × w} — {@code w}는 fixture에 스냅샷된 값 중
      *       <b>선수 소속팀 쪽</b>(홈/원정)을 적용한다 (D36). unit 내림,

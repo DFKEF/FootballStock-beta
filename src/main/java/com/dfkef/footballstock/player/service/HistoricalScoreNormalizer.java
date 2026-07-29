@@ -39,14 +39,17 @@ public class HistoricalScoreNormalizer {
      * <ul>
      *   <li>{@code DOMESTIC_LEAGUE} → {@code leagueMultiplierMilli} 그대로
      *       ({@code competitionFactorMilli}는 쓰지 않는다)
-     *   <li>국내 컵 3종 → {@code leagueMultiplierMilli × competitionFactorMilli / 1000}
+     *   <li>국내 컵 3종 → 같은 팀·시즌의 국내 리그
+     *       {@code leagueMultiplierMilli × competitionFactorMilli / 1000}
      *   <li>UEFA 대회 3종 → {@code competitionFactorMilli} 그대로
-     *       (국가계수를 쓰지 않는다 — 챔스는 어느 나라 팀이 나오든 챔스다)
+     *       (리그 강도를 쓰지 않는다 — 챔스는 어느 나라 팀이 나오든 챔스다)
+     *   <li>{@code EXCLUDED_FROM_ES0} → 예외. 제외 대회는 여기 오기 전에 걸러져야 한다
      * </ul>
      *
      * @param type                    경기의 대회 유형
-     * @param leagueMultiplierMilli   그 시즌 소속 국가의 리그 multiplier × 1,000
-     *                                ({@code league_strength_snapshot}의 동결값)
+     * @param leagueMultiplierMilli   국내 리그면 해당 행의 {@code league.id}, 국내 컵이면
+     *                                같은 {@code team.id}·시즌의 국내 리그 {@code league.id}로
+     *                                조회한 동결 multiplier × 1,000. UEFA 대회에서는 무시한다
      * @param competitionFactorMilli  대회 factor × 1,000 ({@code market_config})
      * @return {@code c × 1,000}
      */
@@ -60,6 +63,10 @@ public class HistoricalScoreNormalizer {
 
             case UEFA_CHAMPIONS_LEAGUE, UEFA_EUROPA_LEAGUE, UEFA_CONFERENCE_LEAGUE ->
                     competitionFactorMilli;
+
+            // 여기 도달했다면 상위 필터가 빠진 것이다. 계수를 만들어주면 안 된다.
+            case EXCLUDED_FROM_ES0 -> throw new IllegalStateException(
+                    "EXCLUDED_FROM_ES0 must be filtered out before coefficient lookup.");
         };
     }
 
@@ -76,8 +83,10 @@ public class HistoricalScoreNormalizer {
      * 컴파일러가 못 잡는다. 0 하한 규칙은 {@link StatScore#totalMilli()} 한 곳에만
      * 정의돼 있으므로 여기서 다시 구현하지 않는다.
      * <p>
-     * {@code production}과 {@code c}가 모두 음이 아니라 {@code /}와 결과는 같지만,
-     * 내림이 의도임을 드러내려고 {@code floorDiv}를 쓴다 (D22).
+     * {@code production}은 양방향 평점 때문에 음수가 될 수 있다.
+     * {@code floorDiv}는 양수와 음수 모두 음의 무한대 방향으로 내리므로,
+     * 나누어떨어지지 않는 음수 생산 항은 단순 {@code /}보다 최대 1 milli 더 낮아진다.
+     * 이 보수적 내림을 정수 연산 계약으로 유지한다 (D22).
      *
      * @param raw              {@code StatScoreCalculator}가 계산한 원본 성분
      * @param coefficientMilli {@code c × 1,000} — {@link #coefficientFor}의 반환값

@@ -24,6 +24,7 @@ CREATE TABLE wallet
 CREATE TABLE player
 (
     id                 BIGINT       NOT NULL AUTO_INCREMENT,
+    external_player_id BIGINT       UNIQUE,
     name               VARCHAR(255) NOT NULL,
     team               VARCHAR(255) NOT NULL,
     position           VARCHAR(20)  NOT NULL,
@@ -123,7 +124,8 @@ CREATE TABLE account_transaction
     created_at   DATETIME(6) NOT NULL,
     PRIMARY KEY (id),
     FOREIGN KEY (member_id) REFERENCES member (id),
-    FOREIGN KEY (player_id) REFERENCES player (id)
+    FOREIGN KEY (player_id) REFERENCES player (id),
+    CHECK (account_type = 'USER' = member_id IS NOT NULL)
 );
 
 CREATE TABLE fixture
@@ -182,25 +184,65 @@ CREATE TABLE player_match_event
     event_type          VARCHAR(20)  NOT NULL,
     minute              INT,
     version             INT          NOT NULL,
-    supersedes_event_id BIGINT,
-    received_at         DATETIME(6) NOT NULL,
+    supersedes_event_id BIGINT       UNIQUE,
+    received_at         DATETIME(6)  NOT NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uk_provider_ex_event_id (provider, external_event_id),
     FOREIGN KEY (supersedes_event_id) REFERENCES player_match_event (id)
 );
 
+-- ERD에 추가해야함 (1)
+CREATE TABLE team
+(
+    api_football_team_id BIGINT       NOT NULL,
+    name                 VARCHAR(100) NOT NULL,
+    national             BOOLEAN      NOT NULL,
+    PRIMARY KEY (api_football_team_id)
+);
+
+CREATE TABLE competition
+(
+    api_football_league_id BIGINT       NOT NULL,
+    country_name           VARCHAR(60)  NOT NULL,
+    name                   VARCHAR(100) NOT NULL,
+    PRIMARY KEY (api_football_league_id)
+);
+
+CREATE TABLE competition_classification
+(
+    api_football_league_id BIGINT      NOT NULL,
+    competition_type       VARCHAR(30) NOT NULL,
+    PRIMARY KEY (api_football_league_id),
+    FOREIGN KEY (api_football_league_id) REFERENCES competition (api_football_league_id)
+);
+
 CREATE TABLE league_strength_snapshot
 (
-    id                    BIGINT      NOT NULL AUTO_INCREMENT,
-    base_year              INT         NOT NULL,
-    association_name      VARCHAR(30) NOT NULL,
-    association_rank      INT         NOT NULL,
-    raw_coefficient_milli BIGINT      NOT NULL,
-    strength_multiplier_milli BIGINT NOT NULL,
-    source                VARCHAR(20) NOT NULL,
-    fetched_at            DATETIME(6) NOT NULL,
+    id                         BIGINT      NOT NULL AUTO_INCREMENT,
+    source                     VARCHAR(30) NOT NULL,
+    league_id                  BIGINT      NOT NULL,
+    source_as_of_date          DATE        NOT NULL,
+    league_rank                INT         NOT NULL,
+    raw_source_score_milli     BIGINT      NOT NULL,
+    strength_multiplier_milli  BIGINT      NOT NULL,
+    fetched_at                 DATETIME(6) NOT NULL,
     PRIMARY KEY (id),
-    UNIQUE KEY uk_league_snapshot (base_year, association_name)
+    UNIQUE KEY uk_league_strength_snapshot (source, league_id, source_as_of_date),
+    FOREIGN KEY (league_id) REFERENCES competition (api_football_league_id)
+);
+
+-- ERD에 추가해야함 (2)
+CREATE TABLE es0_season_input
+(
+    player_id                  BIGINT      NOT NULL,
+    season_year                INT         NOT NULL,
+    adjusted_score_sum_milli   BIGINT      NOT NULL,
+    team_games                 INT         NOT NULL,
+    stats_provider             VARCHAR(30) NOT NULL,
+    strength_source            VARCHAR(30) NOT NULL,
+    strength_source_as_of_date DATE        NOT NULL,
+    PRIMARY KEY (player_id, season_year),
+    FOREIGN KEY (player_id) REFERENCES player (id)
 );
 
 CREATE TABLE player_match_stat
@@ -208,12 +250,11 @@ CREATE TABLE player_match_stat
     fixture_id          BIGINT      NOT NULL,
     player_id           BIGINT      NOT NULL,
     minutes             INT         NOT NULL,
-    position            VARCHAR(20) NOT NULL,
     goals               INT         NOT NULL,
     assists             INT         NOT NULL,
     rating_milli        INT         NOT NULL,
     red_cards           INT         NOT NULL,
-    team_goals_conceded INT         NOT NULL,
+    team_side           VARCHAR(10) NOT NULL,
     PRIMARY KEY (fixture_id, player_id),
     FOREIGN KEY (fixture_id) REFERENCES fixture (id),
     FOREIGN KEY (player_id) REFERENCES player (id)

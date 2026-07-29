@@ -5,6 +5,10 @@ spring:
   # 배포·CI에서는 이 줄 없이 환경변수로만 주입한다.
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:local}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
   datasource:
     url: ${DB_URL:jdbc:mysql://localhost:3307/footballstock}
     username: ${DB_USERNAME:footballstock}
@@ -14,5 +18,8 @@ spring:
 api-football:
   base-url: https://v3.football.api-sports.io
   # 값을 여기 적지 않는다. application-local.yml 또는 환경변수 API_FOOTBALL_KEY로 주입.
-  # 기본값을 빈 문자열로 둬서 키 없이도 앱은 뜨고, 실제 호출 시점에 검증한다.
+  # 기본값이 빈 문자열이라 placeholder 해석은 통과하지만, APIFootballClientConfig가
+  # 빈 키를 Bean 생성 시점에 막으므로 실제로는 키 없이 앱이 뜨지 않는다.
+  # 키 없이도 뜨게 하려면 그 Bean을 지연 생성으로 바꿔야 한다 — 대신 CI·부팅 테스트에
+  # 이 키가 필요해진다.
   key: ${API_FOOTBALL_KEY:}

@@ -1,6 +1,6 @@
 package com.dfkef.footballstock.player.service;
 
-import com.dfkef.footballstock.player.domain.MatchPosition;
+import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider.SeasonCompetitionStats;
 import org.springframework.stereotype.Component;
 
 /**
@@ -10,8 +10,7 @@ import org.springframework.stereotype.Component;
  * <pre>{@code
  * S = 출전 기본점(60분 이상 1.0 / 1~59분 0.5)
  *   + 골×8 + 도움×5
- *   + 클린시트×2   (그 경기 라인업 포지션이 DF 이고, 60분 이상 출전, 팀 무실점 — D27/D33)
- *   + max(평점 - 6.5, 0)×2
+ *   + (평점 - 6.5)×2
  *   - 퇴장×4
  *   (S < 0 이면 0으로 하한)
  * }</pre>
@@ -25,10 +24,9 @@ import org.springframework.stereotype.Component;
  *   <li><b>상장 백필 (시즌 집계 근사)</b> — 과거 2시즌은 경기별 호출이 아니라
  *       {@link #seasonAggregateMilli}로 같은 가중치를 시즌 집계에 적용해 ΣS를
  *       근사한다 (§3.3 백필 산정 규정: 골·도움은 대회별 합이라 오차 0, 출전점은
- *       선발×1.0+교체×0.5, 평점은 대회 평균, DF 클린시트는 팀 CS × 출전율.
- *       실측 오차 수 % — 규정 표 참조).
+ *       선발×1.0+교체×0.5, 평점은 대회 평균).
  * </ul>
- * 두 진입점이 <b>한 클래스에 있는 이유가 곧 규칙이다</b>: 가중치(골 8, 도움 5, CS 2,
+ * 두 진입점이 <b>한 클래스에 있는 이유가 곧 규칙이다</b>: 가중치(골 8, 도움 5,
  * 평점 2·기준 6.5, 퇴장 4, 60분 규칙)의 정의는 여기가 유일한 출처다. 분자(배당 S)와
  * 분모(E[S]₀)는 같은 자로 재야 하므로(§3.3 균일 수익률 항등식) 두 메서드는 같은
  * 가중치 상수를 공유해 구현한다.
@@ -54,7 +52,7 @@ public class StatScoreCalculator {
      * 5단계 배당 경로에서 테스트를 활성화하고, 백필 조립기와 가중치 상수를
      * 공유하도록 정리한다 (클래스 javadoc의 단일 출처 규칙).
      * <p>
-     * 홀란드 실측: {@code (89분, 3골, 0도움, FORWARD, 팀실점 1, 평점 9300, 퇴장 0)}
+     * 홀란드 실측: {@code (89분, 3골, 0도움, 평점 9300, 퇴장 0)}
      * → {@code base 1000, production 29600, penalty 0}, 총점 30600.
      *
      * @param stat {@code player_match_stat}에서 읽은 그 경기의 원시 스탯
@@ -67,14 +65,9 @@ public class StatScoreCalculator {
                         : 0L;
 
         long productionScore =
-                stat.goals() * 8_000L + stat.assists() * 5_000L;
-
-        // Runs if the player was played as a defender and over 60 minutes.
-        if(stat.position() == MatchPosition.DEFENDER && stat.minutes() >= 60 && stat.teamGoalsConceded() == 0) {
-            productionScore += 2_000L;
-        }
-
-        productionScore += ((long) Math.max(stat.ratingMilli() - 6_500, 0)) * 2L;
+                stat.goals() * 8_000L
+                + stat.assists() * 5_000L
+                + ((long) stat.ratingMilli() - 6_500L) * 2L;
 
         long penaltyScore = stat.redCards() * 4_000L;
 
@@ -87,7 +80,7 @@ public class StatScoreCalculator {
      * {@link #calculateMilli}와 같은 가중치의 집계 번역이다:
      * <pre>{@code
      * 출전점 = 선발×1.0 + 교체출전×0.5
-     * 생산   = 골×8 + 도움×5 + 클린시트 추정×2 + 출전수×max(평균평점−6.5, 0)×2
+     * 생산   = 골×8 + 도움×5 + 출전수×(평균평점−6.5)×2
      * 퇴장   = 레드카드×4
      * }</pre>
      * 반환된 성분(시즌 합)에 {@code HistoricalScoreNormalizer}가 대회별 {@code c}를
@@ -96,72 +89,37 @@ public class StatScoreCalculator {
      * 가중치는 {@link #calculateMilli}와 같은 정의를 사용한다 (단일 출처 규칙).
      * 배당 경로에서는 절대 호출 금지한다 (배당은 경기별 정밀만).
      *
-     * @param seasonStat 대회 하나의 시즌 집계 (/players 응답 한 항목 + CS 추정치)
+     * @param seasonStats 대회 하나의 시즌 집계 ({@code /players} 응답 한 항목)
      * @return 시즌 합산된 S 성분 (× 1,000)
      */
-    public StatScore seasonAggregateMilli(SeasonStat seasonStat) {
-        long appearanceScore = seasonStat.appearances() * 500L + seasonStat.lineups() * 500L;
+    public StatScore seasonAggregateMilli(SeasonCompetitionStats seasonStats) {
+        long appearanceScore = seasonStats.appearances() * 500L + seasonStats.lineups() * 500L;
 
-        long productionScore = seasonStat.goals() * 8_000L
-                               + seasonStat.assists() * 5_000L
-                               + seasonStat.estimatedCleanSheetsMilli() * 2L
-                               + seasonStat.appearances()
-                                 * Math.max(seasonStat.avgRatingMilli() - 6_500, 0) * 2L;
+        long productionScore = seasonStats.goals() * 8_000L
+                               + seasonStats.assists() * 5_000L
+                               + seasonStats.appearances()
+                                 * ((long) seasonStats.avgRatingMilli() - 6_500L) * 2L;
 
-        long penaltyScore = seasonStat.redCards() * 4_000L;
+        long penaltyScore = seasonStats.redCards() * 4_000L;
 
         return new StatScore(appearanceScore, productionScore, penaltyScore);
 
     }
 
     /**
-     * 대회 하나의 시즌 집계 — API-Football {@code /players} 응답의 {@code statistics[]}
-     * 한 항목에서 만든다 (§3.3 백필 산정 규정).
-     *
-     * @param appearances               출전 경기 수
-     * @param lineups                   선발 수 (교체출전 = appearances − lineups)
-     * @param goals                     시즌 골 합
-     * @param assists                   시즌 도움 합
-     * @param avgRatingMilli            대회 평균평점 × 1,000 — 없으면 상장 자체가 불가
-     *                                  (평점 제공 리그만 상장, §3.3)
-     * @param redCards                  시즌 레드카드 합
-     * @param estimatedCleanSheetsMilli DF만: 팀 클린시트 × (본인 60분+ 출전 ÷ 팀 경기수) × 1,000.
-     *                                  호출부(임포터)가 {@code teams/statistics}로 계산.
-     *                                  비DF는 0
-     */
-    public record SeasonStat(
-            int appearances,
-            int lineups,
-            long goals,
-            long assists,
-            int avgRatingMilli,
-            int redCards,
-            long estimatedCleanSheetsMilli
-    ) {
-    }
-
-    /**
      * 경기 하나의 원시 스탯 — 호출부가 {@code player_match_stat} 행을 읽어 넘긴다 (D45).
-     * <p>
-     * 클린시트 판정 재료({@code position}, {@code teamGoalsConceded})를 그대로 받아
-     * 판정 로직을 이 클래스 안에 둔다 — 백필 근사(§3.3)와 정밀 판정이 어긋날 때
-     * 기준이 되는 쪽이 여기다.
      *
-     * @param minutes           출전 시간(분). 0이면 결장
-     * @param goals             골 수
-     * @param assists           도움 수
-     * @param position          <b>그 경기 라인업 포지션</b> — {@code player.position}
-     *                          (표시용 메타데이터)이 아니다 (D33, 포변 선수 일관)
-     * @param teamGoalsConceded 그 경기 팀 실점 (경기 전체 기준)
-     * @param ratingMilli       평점 × 1,000 (예: 9.3 → 9300)
-     * @param redCards          퇴장 수
+     * @param minutes     출전 시간(분). 0이면 결장
+     * @param goals       골 수
+     * @param assists     도움 수
+     * @param ratingMilli 평점 × 1,000 (예: 9.3 → 9300). 경기별 평점이 없으면
+     *                    호출부가 중립값 {@code 6500}을 넣는다
+     * @param redCards    퇴장 수
      */
     public record Stat(
             int minutes,
             int goals,
             int assists,
-            MatchPosition position,
-            int teamGoalsConceded,
             int ratingMilli,
             int redCards
     ) {
@@ -184,7 +142,7 @@ public class StatScoreCalculator {
      * 성분 경계가 바뀌면 백필 규정 표도 함께 바뀌어야 한다.
      *
      * @param appearanceBaseMilli 출전 기본점 (60분+ 1.0 / 1~59분 0.5 / 결장 0) — 리그 무관
-     * @param productionMilli     골×8 + 도움×5 + 클린시트×2 + max(평점−6.5,0)×2 — 리그 의존
+     * @param productionMilli     골×8 + 도움×5 + (평점−6.5)×2 — 리그 의존
      * @param redCardPenaltyMilli 퇴장×4 — 규율 벌점이라 리그 무관
      */
     public record StatScore(long appearanceBaseMilli, long productionMilli,

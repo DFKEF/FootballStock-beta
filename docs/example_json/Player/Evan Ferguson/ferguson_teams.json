@@ -1,0 +1,87 @@
+{
+    "get": "transfers",
+    "parameters": {
+        "player": "129643"
+    },
+    "errors": [],
+    "results": 1,
+    "paging": {
+        "current": 1,
+        "total": 1
+    },
+    "response": [
+        {
+            "player": {
+                "id": 129643,
+                "name": "E. Ferguson"
+            },
+            "update": "2026-07-27T16:27:11+00:00",
+            "transfers": [
+                {
+                    "date": "2025-07-01",
+                    "type": "N/A",
+                    "teams": {
+                        "in": {
+                            "id": 51,
+                            "name": "Brighton",
+                            "logo": "https://media.api-sports.io/football/teams/51.png"
+                        },
+                        "out": {
+                            "id": 48,
+                            "name": "West Ham",
+                            "logo": "https://media.api-sports.io/football/teams/48.png"
+                        }
+                    }
+                },
+                {
+                    "date": "2025-02-03",
+                    "type": "Loan",
+                    "teams": {
+                        "in": {
+                            "id": 48,
+                            "name": "West Ham",
+                            "logo": "https://media.api-sports.io/football/teams/48.png"
+                        },
+                        "out": {
+                            "id": 51,
+                            "name": "Brighton",
+                            "logo": "https://media.api-sports.io/football/teams/51.png"
+                        }
+                    }
+                },
+                {
+                    "date": "2025-07-23",
+                    "type": "Loan",
+                    "teams": {
+                        "in": {
+                            "id": 497,
+                            "name": "AS Roma",
+                            "logo": "https://media.api-sports.io/football/teams/497.png"
+                        },
+                        "out": {
+                            "id": 51,
+                            "name": "Brighton",
+                            "logo": "https://media.api-sports.io/football/teams/51.png"
+                        }
+                    }
+                },
+                {
+                    "date": "2026-06-29",
+                    "type": "Return from loan",
+                    "teams": {
+                        "in": {
+                            "id": 51,
+                            "name": "Brighton",
+                            "logo": "https://media.api-sports.io/football/teams/51.png"
+                        },
+                        "out": {
+                            "id": 497,
+                            "name": "AS Roma",
+                            "logo": "https://media.api-sports.io/football/teams/497.png"
+                        }
+                    }
+                }
+            ]
+        }
+    ]
+}

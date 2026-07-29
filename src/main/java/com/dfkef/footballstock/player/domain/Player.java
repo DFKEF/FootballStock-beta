@@ -9,6 +9,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import java.time.Instant;
 import lombok.AccessLevel;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
@@ -29,13 +30,27 @@ public class Player {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    /**
+     * provider 쪽 선수 번호 (API-Football이면 {@code player.id}).
+     * <p>
+     * 이름으로 맞추면 이적·표기 차이에서 깨진다 — {@code /fixtures/events}는 축약형
+     * ({@code "E. Haaland"}), {@code /fixtures/players}는 풀네임을 준다.
+     * {@code PlayerSeasonStatsProvider.fetchSeasonStats}가 이 값을 받으므로 그 시그니처에
+     * 맞춰 숫자로 둔다 ({@code Fixture.externalFixtureId}가 문자열인 것과 다름 — 경기는
+     * 수기·리플레이가 임의 문자열을 붙이지만 선수 번호는 API 정본만 쓴다).
+     * <p>
+     * 수기로 만든 테스트 선수는 없을 수 있어 null을 허용한다.
+     */
+    @Column(unique = true)
+    private Long externalPlayerId;
+
     @Column(nullable = false)
     private String name;
 
     @Column(nullable = false)
     private String team;
 
-    /** 표시용 메타데이터 — 클린시트 판정은 이 값이 아니라 경기별 라인업 포지션으로 한다 (D33). */
+    /** 표시용 메타데이터 — 현재 S 계산에는 사용하지 않는다 (D27/D33). */
     @Column(nullable = false, length = 20)
     private String position;
 
@@ -67,4 +82,23 @@ public class Player {
 
     @Column(nullable = false)
     private Instant listedAt;
+
+    @Builder
+    private Player(Long externalPlayerId, String name, String team, String position,
+                   int marketValueEurM, long listingPrice, long totalShares,
+                   long es0BaselineMilli, long dividendUnit,
+                   BotIntensity botIntensity, PlayerStatus status, Instant listedAt) {
+        this.externalPlayerId = externalPlayerId;
+        this.name = name;
+        this.team = team;
+        this.position = position;
+        this.marketValueEurM = marketValueEurM;
+        this.listingPrice = listingPrice;
+        this.totalShares = totalShares;
+        this.es0BaselineMilli = es0BaselineMilli;
+        this.dividendUnit = dividendUnit;
+        this.botIntensity = botIntensity;
+        this.status = status;
+        this.listedAt = listedAt;
+    }
 }

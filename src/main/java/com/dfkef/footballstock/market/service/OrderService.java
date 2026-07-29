@@ -9,6 +9,7 @@ import java.time.Clock;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 주문 접수·체결·취소 — 4단계 거래 경로의 조립 서비스 (§11 AI 협업 경계).
@@ -49,6 +50,7 @@ public class OrderService {
      * @param request  종목·방향·가격·수량
      * @return 접수 결과(주문 ID·체결 상태)
      */
+    @Transactional
     public OrderResponse placeOrder(long memberId, OrderRequest request) {
         throw new UnsupportedOperationException("TODO 4단계 (§6.2)");
     }

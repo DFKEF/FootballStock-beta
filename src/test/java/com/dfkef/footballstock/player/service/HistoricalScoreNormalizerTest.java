@@ -37,6 +37,15 @@ class HistoricalScoreNormalizerTest {
     }
 
     @Test
+    @DisplayName("음수 생산 항도 0이 아닌 음의 무한대 방향으로 내린다")
+    void floorsNegativeScaledProduction() {
+        StatScore raw = new StatScore(3_000L, -1_201L, 0L);
+
+        // floorDiv(-1201×600, 1000) = -721. 단순 /였다면 -720이다.
+        assertEquals(2_279L, normalizer.adjustedTotalMilli(raw, 600L));
+    }
+
+    @Test
     @DisplayName("환산 후 음수가 되는 점수는 0으로 제한한다")
     void clampsAdjustedScoreToZero() {
         StatScore raw = new StatScore(1_000L, 1_000L, 4_000L);

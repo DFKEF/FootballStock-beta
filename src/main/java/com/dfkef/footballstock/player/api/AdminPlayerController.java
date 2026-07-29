@@ -25,7 +25,7 @@ public class AdminPlayerController {
     /**
      * 선수를 신규 상장한다.
      *
-     * @param request 선수 정보·몸값·두 시즌 E[S]₀ 산정 입력
+     * @param request API-Football 선수 ID·표시 정보·몸값
      * @return 생성된 선수 ID
      */
     @PostMapping

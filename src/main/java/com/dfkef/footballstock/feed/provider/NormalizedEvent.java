@@ -17,7 +17,12 @@ import com.dfkef.footballstock.feed.domain.EventType;
  *   <li><b>갈라진 행도 원본 주인공의 번호를 쓸 것.</b> ASSIST 행의 선수는 도움을 준 선수지만
  *       키에 넣는 번호는 <b>득점자</b>다 (SUB_IN도 나간 선수 기준). 종류만 바꿔 짝을 찾기 위해서다
  * </ol>
- * 시간을 키에 쓴다면 추가시간까지 구분할 것 — 45분과 45+2분은 다른 사건이다.
+ * 시간을 키에 쓴다면 추가시간까지 구분할 것 — 45분과 45+2분은 다른 사건이다. 그래도 겹치면
+ * (같은 선수·같은 분·같은 종류) 순번을 붙인다.
+ * <p>
+ * <b>쓰면 안 되는 재료:</b> 응답 배열의 index(항목이 하나 끼어들면 뒤가 전부 밀려 같은 사건이
+ * 새 키를 받는다), 선수 이름({@code /fixtures/events}는 축약형, {@code /fixtures/players}는
+ * 풀네임이라 소스마다 다르다).
  */
 public record NormalizedEvent(
         String provider,

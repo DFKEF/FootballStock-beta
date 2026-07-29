@@ -1,189 +1,739 @@
 package com.dfkef.footballstock.player.service;
 
-import org.junit.jupiter.api.Disabled;
+import static com.dfkef.footballstock.economy.domain.AccountType.LIQUIDITY_POOL;
+import static com.dfkef.footballstock.economy.domain.AccountType.SHARE_ISSUER;
+import static com.dfkef.footballstock.economy.domain.AccountType.TREASURY;
+import static com.dfkef.footballstock.economy.domain.AccountType.USER;
+import static com.dfkef.footballstock.economy.domain.TransactionReason.IPO_ALLOC;
+import static com.dfkef.footballstock.economy.domain.TransactionReason.MM_FUNDING;
+import static com.dfkef.footballstock.economy.domain.TransactionReason.SHARE_ISSUE;
+import static com.dfkef.footballstock.player.domain.CompetitionType.DOMESTIC_CUP_PRIMARY;
+import static com.dfkef.footballstock.player.domain.CompetitionType.DOMESTIC_LEAGUE;
+import static com.dfkef.footballstock.player.domain.CompetitionType.EXCLUDED_FROM_ES0;
+import static com.dfkef.footballstock.player.domain.CompetitionType.UEFA_CHAMPIONS_LEAGUE;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.any;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import com.dfkef.footballstock.economy.service.AccountTransactionService.EntryLine;
+import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
 import com.dfkef.footballstock.player.domain.BotIntensity;
+import com.dfkef.footballstock.player.domain.CompetitionClassification;
+import com.dfkef.footballstock.player.domain.CompetitionType;
+import com.dfkef.footballstock.player.domain.Es0SeasonInputSnapshot;
+import com.dfkef.footballstock.player.domain.LeagueStrengthSnapshot;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerStatus;
+import com.dfkef.footballstock.player.domain.Team;
 import com.dfkef.footballstock.player.dto.ListingRequest;
+import com.dfkef.footballstock.player.provider.ListingDataProvider;
+import com.dfkef.footballstock.player.provider.ListingDataProvider.CompetitionCalendar;
+import com.dfkef.footballstock.player.provider.ListingDataProvider.TeamSeasonFixture;
+import com.dfkef.footballstock.player.provider.ListingDataProvider.TransferRecord;
+import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider;
+import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider.SeasonCompetitionStats;
+import com.dfkef.footballstock.player.repository.CompetitionClassificationRepository;
+import com.dfkef.footballstock.player.repository.Es0SeasonInputSnapshotRepository;
+import com.dfkef.footballstock.player.repository.LeagueStrengthSnapshotRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
+import com.dfkef.footballstock.player.repository.TeamRepository;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.StreamSupport;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 /**
- * {@link ListingService} 스펙 테스트 (TDD RED).
+ * 현재 자동 상장 조립 계약 테스트.
  * <p>
- * 검증 규칙 (§3.2, FORMULAS §1·§2, D3/D11/D26):
- * <ul>
- *   <li>상장가 P₀ = 몸값(€M) × 100 pt</li>
- *   <li>E[S]₀는 요청의 두 시즌 ΣS*·팀 경기 수를 {@link Es0Calculator}로 계산해
- *       상장 시 1회 고정 (이후 절대 갱신 금지 — D3/D11)</li>
- *   <li>배당 단가 D = 상장가 × 0.2% ÷ E[S]₀ (unit 정밀도, 역시 1회 고정)</li>
- *   <li>Player INSERT: status=LISTED, botIntensity 기본값 HIGH(D10 — 상장 직후는
- *       실유동성이 얇다), listedAt은 주입된 Clock</li>
- * </ul>
- * 오라클: FORMULAS §1 워크드 예시(홀란드 €200M → 20,000pt, E[S]₀ 10 → D 4.0pt)와
- * §2.4 통분 예시(A=300,000·G₁=50·B=200,000·G₂=40 → 5,700).
- * <p>
- * <b>추가할 케이스 (현재 시그니처로 불가능 — 의존성 주입 후 작성):</b>
- * <ul>
- *   <li>거래 기록 검증 (SCENARIOS S1) — 현재 생성자에 {@code AccountTransactionService}가
- *       없다. 주입 후: SHARE_ISSUER → TREASURY 전량 발행(SHARE_ISSUE, cashDelta 전부 0),
- *       TREASURY → 시장조성 봇 30% 배정(IPO_ALLOC), LIQUIDITY_POOL → 시장조성 봇 운영
- *       현금(MM_FUNDING — 국고가 아니다, D44). 세 사건이 서로 다른 그룹이며 각 그룹
- *       Σ=0인지 mock verify</li>
- *   <li>발행량이 market_config에서 나오는지 — {@code MarketConfigService} 주입 후
- *       "10,000이 하드코딩이 아니라 설정 조회 결과"임을 verify</li>
- *   <li>스냅샷 누락 시 명시적 실패 (D41 — 1.0 추측 금지)는 ΣS* 환산을 조립하는
- *       상위 경로(LeagueStrengthSyncService·임포터) 몫 — 이 서비스는 환산 완료된
- *       ΣS*를 받으므로 여기서는 검증 불가</li>
- *   <li>D의 나눗셈이 나누어떨어지지 않을 때의 반올림 방향(내림/반올림) — 문서 미확정.
- *       확정 후 E[S]₀=5.7 케이스의 dividendUnit(20,000,000 ÷ 5.7 = 3,508.77… unit)을 단언</li>
- * </ul>
+ * 기준 문서: {@code PLAYER-EXCHANGE-DESIGN.md} D3·D11·D26·D41·D44·D46,
+ * {@code FORMULAS.md} §1·§2, {@code System Structure.md} §5.2,
+ * {@code SCENARIOS.md} S1.
  */
-@Disabled("3단계: 선수 상장 조립 서비스 구현 후 활성화")
 class ListingServiceTest {
 
-    private static final Instant NOW = Instant.parse("2026-07-23T09:00:00Z");
+    private static final long EXTERNAL_PLAYER_ID = 276L;
+    private static final long PLAYER_ID = 42L;
+    private static final long CLUB_TEAM_ID = 50L;
+    private static final long DOMESTIC_LEAGUE_ID = 39L;
+    private static final LocalDate STRENGTH_DATE = LocalDate.of(2026, 7, 24);
+    private static final Instant NOW = Instant.parse("2026-07-29T09:00:00Z");
 
-    private final PlayerRepository playerRepository = mock(PlayerRepository.class);
-    private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-    // Es0Calculator는 구현 완료된 순수 계산기라 목이 아니라 실물을 쓴다 (TESTING-GUIDE §6)
-    private final ListingService service =
-            new ListingService(playerRepository, new Es0Calculator(), clock);
+    private PlayerRepository playerRepository;
+    private TeamRepository teamRepository;
+    private CompetitionClassificationRepository classificationRepository;
+    private LeagueStrengthSnapshotRepository strengthRepository;
+    private Es0SeasonInputSnapshotRepository seasonInputRepository;
+    private MarketConfigService marketConfigService;
+    private AccountTransactionService accountTransactionService;
+    private PlayerSeasonStatsProvider seasonStatsProvider;
+    private ListingDataProvider listingDataProvider;
+    private Player persistedPlayer;
+    private ListingService service;
 
-    /** 홀란드형 요청 — 두 시즌 모두 팀 38경기에 ΣS* 380.0 → E[S]₀ = 10.0 (정확히 떨어지는 오라클). */
-    private static ListingRequest haalandRequest() {
-        // E[S]₀ = 0.7×(380,000÷38) + 0.3×(380,000÷38) = 0.7×10,000 + 0.3×10,000 = 10,000 milli
-        return new ListingRequest(
-                "Erling Haaland", "Manchester City", "FW",
-                200,            // 몸값 €200M
-                380_000L, 38,   // 직전 시즌 ΣS*×1,000, 팀 경기 수
-                380_000L, 38);  // 지지난 시즌
+    @BeforeEach
+    void setUp() {
+        playerRepository = mock(PlayerRepository.class);
+        teamRepository = mock(TeamRepository.class);
+        classificationRepository = mock(CompetitionClassificationRepository.class);
+        strengthRepository = mock(LeagueStrengthSnapshotRepository.class);
+        seasonInputRepository = mock(Es0SeasonInputSnapshotRepository.class);
+        marketConfigService = mock(MarketConfigService.class);
+        accountTransactionService = mock(AccountTransactionService.class);
+        seasonStatsProvider = mock(PlayerSeasonStatsProvider.class);
+        listingDataProvider = mock(ListingDataProvider.class);
+        persistedPlayer = mock(Player.class);
+
+        when(persistedPlayer.getId()).thenReturn(PLAYER_ID);
+        when(playerRepository.save(any(Player.class))).thenReturn(persistedPlayer);
+
+        service = new ListingService(
+                playerRepository,
+                teamRepository,
+                classificationRepository,
+                strengthRepository,
+                seasonInputRepository,
+                marketConfigService,
+                accountTransactionService,
+                new StatScoreCalculator(),
+                new HistoricalScoreNormalizer(),
+                new Es0Calculator(),
+                seasonStatsProvider,
+                listingDataProvider,
+                Clock.fixed(NOW, ZoneOffset.UTC)
+        );
     }
 
-    private Player captureSavedPlayer() {
+    @Nested
+    @DisplayName("현재 구현된 자동 상장")
+    class AutomaticListing {
+
+        @Test
+        @DisplayName("두 시즌 통계로 E[S]₀와 D를 계산해 Player에 동결하고 저장된 ID를 반환한다")
+        void freezesCalculatedListingValuesAndReturnsId() {
+            givenStandardListing(2023, 2024);
+
+            long result = service.listPlayer(haalandRequest());
+
+            Player saved = capturedPlayer();
+            assertAll(
+                    () -> assertEquals(PLAYER_ID, result),
+                    () -> assertEquals(EXTERNAL_PLAYER_ID, saved.getExternalPlayerId()),
+                    () -> assertEquals("Erling Haaland", saved.getName()),
+                    () -> assertEquals("Manchester City", saved.getTeam()),
+                    () -> assertEquals("FW", saved.getPosition()),
+                    () -> assertEquals(200, saved.getMarketValueEurM()),
+                    () -> assertEquals(20_000L, saved.getListingPrice()),
+                    () -> assertEquals(10_000L, saved.getTotalShares()),
+                    () -> assertEquals(10_000L, saved.getEs0BaselineMilli()),
+                    () -> assertEquals(4_000L, saved.getDividendUnit()),
+                    () -> assertEquals(BotIntensity.HIGH, saved.getBotIntensity()),
+                    () -> assertEquals(PlayerStatus.LISTED, saved.getStatus()),
+                    () -> assertEquals(NOW, saved.getListedAt())
+            );
+            verify(marketConfigService).getLong("total_shares_value");
+        }
+
+        @Test
+        @DisplayName("7월 컷오프 이하에서 실제로 뛴 최신 두 시즌을 고른다")
+        void selectsLatestTwoEligiblePlayedSeasons() {
+            givenStandardListing(2023, 2025);
+            when(seasonStatsProvider.fetchSeasons(EXTERNAL_PLAYER_ID))
+                    .thenReturn(List.of(2026, 2022, 2025, 2023));
+
+            service.listPlayer(haalandRequest());
+
+            verify(seasonStatsProvider).fetchSeasonStats(EXTERNAL_PLAYER_ID, 2023);
+            verify(seasonStatsProvider).fetchSeasonStats(EXTERNAL_PLAYER_ID, 2025);
+            verify(seasonStatsProvider, never()).fetchSeasonStats(EXTERNAL_PLAYER_ID, 2022);
+            verify(seasonStatsProvider, never()).fetchSeasonStats(EXTERNAL_PLAYER_ID, 2026);
+        }
+
+        @Test
+        @DisplayName("컷오프 이하 시즌이 두 개보다 적으면 상장을 거부한다")
+        void rejectsPlayerWithoutTwoEligibleSeasons() {
+            when(seasonStatsProvider.fetchSeasons(EXTERNAL_PLAYER_ID))
+                    .thenReturn(List.of(2025, 2026));
+
+            IllegalStateException exception = assertThrows(
+                    IllegalStateException.class,
+                    () -> service.listPlayer(haalandRequest())
+            );
+
+            assertTrue(exception.getMessage().contains("does not have two seasons"));
+            verify(playerRepository, never()).save(any(Player.class));
+        }
+
+        @Test
+        @DisplayName("SHARE_ISSUER에서 TREASURY로 전량 발행을 한 그룹으로 기록한다")
+        void recordsFullShareIssue() {
+            givenStandardListing(2023, 2024);
+
+            service.listPlayer(haalandRequest());
+
+            ArgumentCaptor<List<EntryLine>> linesCaptor = entryLinesCaptor();
+            verify(accountTransactionService).record(isNull(), linesCaptor.capture());
+            List<EntryLine> lines = linesCaptor.getValue();
+
+            assertEquals(2, lines.size());
+            assertEntry(lines.get(0), SHARE_ISSUE, SHARE_ISSUER, 0L, -10_000L);
+            assertEntry(lines.get(1), SHARE_ISSUE, TREASURY, 0L, 10_000L);
+            assertSame(persistedPlayer, lines.get(0).player());
+            assertSame(persistedPlayer, lines.get(1).player());
+        }
+
+        @Test
+        @DisplayName("두 시즌의 분자·분모와 데이터 출처를 산정 입력 영수증으로 저장한다")
+        void savesTwoSeasonInputSnapshots() {
+            givenStandardListing(2023, 2024);
+
+            service.listPlayer(haalandRequest());
+
+            Map<Integer, Es0SeasonInputSnapshot> snapshots = capturedSeasonInputs().stream()
+                    .collect(Collectors.toMap(Es0SeasonInputSnapshot::getSeasonYear, Function.identity()));
+
+            assertEquals(2, snapshots.size());
+            assertSeasonInput(snapshots.get(2023), 2023);
+            assertSeasonInput(snapshots.get(2024), 2024);
+        }
+
+        @Test
+        @DisplayName("리그 강도는 OPTA 최신 묶음을 한 번 고른 뒤 그 묶음 안에서 조회한다")
+        void fixesOneLatestOptaVintageForTheListing() {
+            givenStandardListing(2023, 2024);
+
+            service.listPlayer(haalandRequest());
+
+            verify(strengthRepository, times(1)).findLatestSourceAsOfDate("OPTA");
+            verify(strengthRepository, times(2))
+                    .findBySourceAndSourceAsOfDateAndLeagueId(
+                            "OPTA", STRENGTH_DATE, DOMESTIC_LEAGUE_ID);
+        }
+
+        @Test
+        @DisplayName("국내 컵은 컵 leagueId가 아니라 같은 팀의 국내 리그 강도를 사용한다")
+        void domesticCupUsesTheTeamsDomesticLeagueStrength() {
+            givenStandardListing(2023, 2024);
+            givenClassification(45L, DOMESTIC_CUP_PRIMARY);
+            when(marketConfigService.getLong(DOMESTIC_CUP_PRIMARY.name())).thenReturn(900L);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2023))
+                    .thenReturn(List.of(tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID),
+                            oneGoalStat(CLUB_TEAM_ID, 45L)));
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
+                    .thenReturn(List.of(tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID),
+                            oneGoalStat(CLUB_TEAM_ID, 45L)));
+
+            service.listPlayer(haalandRequest());
+
+            verify(strengthRepository, never())
+                    .findBySourceAndSourceAsOfDateAndLeagueId("OPTA", STRENGTH_DATE, 45L);
+            verify(strengthRepository, atLeastOnce())
+                    .findBySourceAndSourceAsOfDateAndLeagueId(
+                            "OPTA", STRENGTH_DATE, DOMESTIC_LEAGUE_ID);
+        }
+
+        @Test
+        @DisplayName("UEFA 대회는 리그 강도 행을 조회하지 않고 대회 factor만 사용한다")
+        void uefaCompetitionUsesOnlyItsFactor() {
+            givenStandardListing(2023, 2024);
+            givenClassification(2L, UEFA_CHAMPIONS_LEAGUE);
+            when(marketConfigService.getLong(UEFA_CHAMPIONS_LEAGUE.name())).thenReturn(1_100L);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2023))
+                    .thenReturn(List.of(scorelessStat(CLUB_TEAM_ID, 2L)));
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
+                    .thenReturn(List.of(scorelessStat(CLUB_TEAM_ID, 2L)));
+            when(listingDataProvider.fetchSeasonCalendar(2023))
+                    .thenReturn(List.of(calendar(2023, 2L)));
+            when(listingDataProvider.fetchSeasonCalendar(2024))
+                    .thenReturn(List.of(calendar(2024, 2L)));
+            when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2023))
+                    .thenReturn(finishedFixtures(2023, 38, 2L));
+            when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2024))
+                    .thenReturn(finishedFixtures(2024, 38, 2L));
+
+            service.listPlayer(haalandRequest());
+
+            verify(strengthRepository, never())
+                    .findBySourceAndSourceAsOfDateAndLeagueId(anyString(), any(LocalDate.class), anyLong());
+        }
+    }
+
+    @Nested
+    @DisplayName("상장 데이터 필터와 실패 정책")
+    class FilteringAndFailurePolicy {
+
+        @Test
+        @DisplayName("국가대표와 제외 대회를 먼저 거른 뒤 포함 대회에서만 평점을 검사한다")
+        void filtersNationalAndExcludedStatsBeforeRatingValidation() {
+            givenStandardListing(2023, 2024);
+            Team nationalTeam = team(true);
+            when(teamRepository.findById(10L)).thenReturn(Optional.of(nationalTeam));
+            givenClassification(667L, EXCLUDED_FROM_ES0);
+
+            SeasonCompetitionStats nationalWithoutRating =
+                    new SeasonCompetitionStats(10L, 1L, 3, 1, 0, 0, null, 0, 120);
+            SeasonCompetitionStats friendlyWithoutRating =
+                    new SeasonCompetitionStats(CLUB_TEAM_ID, 667L, 3, 1, 0, 0, null, 0, 120);
+
+            for (int season : List.of(2023, 2024)) {
+                when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, season))
+                        .thenReturn(List.of(
+                                tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID),
+                                nationalWithoutRating,
+                                friendlyWithoutRating));
+
+                List<TeamSeasonFixture> fixtures = new ArrayList<>(
+                        finishedFixtures(season, 38, DOMESTIC_LEAGUE_ID));
+                fixtures.add(new TeamSeasonFixture(
+                        season * 10_000L + 999,
+                        LocalDate.of(season, 9, 1),
+                        667L,
+                        "FT"));
+                when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, season))
+                        .thenReturn(fixtures);
+            }
+
+            service.listPlayer(haalandRequest());
+
+            assertEquals(10_000L, capturedPlayer().getEs0BaselineMilli());
+            assertTrue(capturedSeasonInputs().stream().allMatch(input -> input.getTeamGames() == 38));
+            verify(classificationRepository, never()).findById(1L);
+        }
+
+        @Test
+        @DisplayName("포함 대회에 출전했고 평균 평점이 없으면 상장을 거부한다")
+        void rejectsMissingRatingInIncludedCompetition() {
+            givenStandardListing(2023, 2024);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
+                    .thenReturn(List.of(new SeasonCompetitionStats(
+                            CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID,
+                            1, 1, 0, 0, null, 0, 90)));
+
+            IllegalStateException exception = assertThrows(
+                    IllegalStateException.class,
+                    () -> service.listPlayer(haalandRequest())
+            );
+
+            assertTrue(exception.getMessage().contains("average rating missing"));
+            verify(playerRepository, never()).save(any(Player.class));
+        }
+
+        @Test
+        @DisplayName("클럽 대회의 분류 행이 없으면 조용히 제외하지 않고 상장을 거부한다")
+        void rejectsUnclassifiedClubCompetition() {
+            givenStandardListing(2023, 2024);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
+                    .thenReturn(List.of(tenPointLeagueStat(CLUB_TEAM_ID, 999L)));
+
+            IllegalStateException exception = assertThrows(
+                    IllegalStateException.class,
+                    () -> service.listPlayer(haalandRequest())
+            );
+
+            assertTrue(exception.getMessage().contains("league classification not found"));
+            verify(playerRepository, never()).save(any(Player.class));
+        }
+
+        @Test
+        @DisplayName("선택한 최신 OPTA 묶음에 리그 행이 없으면 1.0으로 대체하지 않는다")
+        void rejectsMissingLeagueStrengthInLatestVintage() {
+            givenStandardListing(2023, 2024);
+            when(strengthRepository.findBySourceAndSourceAsOfDateAndLeagueId(
+                    "OPTA", STRENGTH_DATE, DOMESTIC_LEAGUE_ID))
+                    .thenReturn(Optional.empty());
+
+            IllegalStateException exception = assertThrows(
+                    IllegalStateException.class,
+                    () -> service.listPlayer(haalandRequest())
+            );
+
+            assertTrue(exception.getMessage().contains("league strength snapshot not found"));
+            verify(playerRepository, never()).save(any(Player.class));
+        }
+
+        @Test
+        @DisplayName("출전 수가 0인 시즌 조각은 계산 전에 건너뛴다")
+        void skipsZeroAppearanceStatsBeforeScoreCalculation() {
+            givenStandardListing(2023, 2024);
+            SeasonCompetitionStats unused = new SeasonCompetitionStats(
+                    CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID,
+                    0, 0, 0, 0, null, 0, 0);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
+                    .thenReturn(List.of(
+                            tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID),
+                            unused));
+
+            service.listPlayer(haalandRequest());
+
+            assertEquals(10_000L, capturedPlayer().getEs0BaselineMilli());
+        }
+
+        @Test
+        @DisplayName("같은 팀·시즌에 국내 리그 조각이 둘이면 컵 강도를 임의로 고르지 않는다")
+        void rejectsAmbiguousDomesticLeagueForCup() {
+            givenStandardListing(2023, 2024);
+            givenClassification(40L, DOMESTIC_LEAGUE);
+            givenClassification(45L, DOMESTIC_CUP_PRIMARY);
+            givenStrength(40L, 800L);
+            when(marketConfigService.getLong(DOMESTIC_CUP_PRIMARY.name())).thenReturn(900L);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
+                    .thenReturn(List.of(
+                            tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID),
+                            scorelessStat(CLUB_TEAM_ID, 40L),
+                            oneGoalStat(CLUB_TEAM_ID, 45L)));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.listPlayer(haalandRequest())
+            );
+        }
+    }
+
+    @Nested
+    @DisplayName("소속 구간과 팀 경기 분모")
+    class AffiliationAndTeamGames {
+
+        @Test
+        @DisplayName("이적일 경기는 새 팀 구간에 넣어 두 팀의 공식 경기 수를 합산한다")
+        void assignsTransferDayToNewTeam() {
+            givenStandardListing(2023, 2024);
+            long oldTeamId = 51L;
+            long newTeamId = 48L;
+            Team oldTeam = team(false);
+            Team newTeam = team(false);
+            when(teamRepository.findById(oldTeamId)).thenReturn(Optional.of(oldTeam));
+            when(teamRepository.findById(newTeamId)).thenReturn(Optional.of(newTeam));
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
+                    .thenReturn(List.of(
+                            scorelessStat(oldTeamId, DOMESTIC_LEAGUE_ID),
+                            scorelessStat(newTeamId, DOMESTIC_LEAGUE_ID)));
+            when(listingDataProvider.fetchTransfers(EXTERNAL_PLAYER_ID))
+                    .thenReturn(List.of(new TransferRecord(
+                            LocalDate.of(2025, 2, 1), oldTeamId, newTeamId)));
+            when(listingDataProvider.fetchTeamSeasonFixtures(oldTeamId, 2024))
+                    .thenReturn(List.of(
+                            fixture(1L, "2025-01-31", DOMESTIC_LEAGUE_ID, "FT"),
+                            fixture(2L, "2025-02-01", DOMESTIC_LEAGUE_ID, "FT")));
+            when(listingDataProvider.fetchTeamSeasonFixtures(newTeamId, 2024))
+                    .thenReturn(List.of(
+                            fixture(3L, "2025-01-31", DOMESTIC_LEAGUE_ID, "FT"),
+                            fixture(4L, "2025-02-01", DOMESTIC_LEAGUE_ID, "FT"),
+                            fixture(5L, "2025-02-02", DOMESTIC_LEAGUE_ID, "FT")));
+
+            service.listPlayer(haalandRequest());
+
+            assertEquals(3, snapshotFor(2024).getTeamGames());
+        }
+
+        @Test
+        @DisplayName("구간 안의 FT·AET·PEN과 포함 대회 경기만 분모에 센다")
+        void countsOnlyFinishedIncludedFixturesInsideAffiliationPeriod() {
+            givenStandardListing(2023, 2024);
+            givenClassification(667L, EXCLUDED_FROM_ES0);
+            when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2024))
+                    .thenReturn(List.of(
+                            fixture(1L, "2024-08-10", DOMESTIC_LEAGUE_ID, "FT"),
+                            fixture(2L, "2024-08-11", DOMESTIC_LEAGUE_ID, "AET"),
+                            fixture(3L, "2024-08-12", DOMESTIC_LEAGUE_ID, "PEN"),
+                            fixture(4L, "2024-08-13", DOMESTIC_LEAGUE_ID, "NS"),
+                            fixture(5L, "2024-07-31", DOMESTIC_LEAGUE_ID, "FT"),
+                            fixture(6L, "2025-06-01", DOMESTIC_LEAGUE_ID, "FT"),
+                            fixture(7L, "2024-08-14", 667L, "FT")));
+
+            service.listPlayer(haalandRequest());
+
+            assertEquals(3, snapshotFor(2024).getTeamGames());
+        }
+
+        @Test
+        @DisplayName("fixture.id가 같은 응답 조각은 한 경기로 센다")
+        void deduplicatesFixtureIdsInTheDenominator() {
+            givenStandardListing(2023, 2024);
+            List<TeamSeasonFixture> fixtures = new ArrayList<>(
+                    finishedFixtures(2024, 38, DOMESTIC_LEAGUE_ID));
+            fixtures.add(fixtures.getFirst());
+            when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2024))
+                    .thenReturn(fixtures);
+
+            service.listPlayer(haalandRequest());
+
+            assertEquals(38, snapshotFor(2024).getTeamGames());
+        }
+
+        @Test
+        @DisplayName("통계의 팀이 이적 기록에서 만든 소속 구간에 없으면 상장을 거부한다")
+        void rejectsStatTeamOutsideAffiliationPeriods() {
+            givenStandardListing(2023, 2024);
+            long unknownTeamId = 99L;
+            Team unknownTeam = team(false);
+            when(teamRepository.findById(unknownTeamId)).thenReturn(Optional.of(unknownTeam));
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
+                    .thenReturn(List.of(scorelessStat(unknownTeamId, DOMESTIC_LEAGUE_ID)));
+            when(listingDataProvider.fetchTransfers(EXTERNAL_PLAYER_ID))
+                    .thenReturn(List.of(new TransferRecord(
+                            LocalDate.of(2025, 2, 1), 51L, 48L)));
+
+            IllegalStateException exception = assertThrows(
+                    IllegalStateException.class,
+                    () -> service.listPlayer(haalandRequest())
+            );
+
+            assertTrue(exception.getMessage().contains("stat teams not covered"));
+            verify(playerRepository, never()).save(any(Player.class));
+        }
+    }
+
+    @Nested
+    @Disabled("봇 초기 자산 배정과 강도 변경 구현 후 활성화")
+    @DisplayName("미래 봇 상장 명세")
+    class FutureBotListingSpec {
+
+        @Test
+        @DisplayName("발행·시장조성 주식 배정·운영 현금 지급을 서로 다른 원장 사건으로 기록한다")
+        void recordsThreeSeparateListingLedgerEvents() {
+            givenStandardListing(2023, 2024);
+
+            service.listPlayer(haalandRequest());
+
+            ArgumentCaptor<List<EntryLine>> linesCaptor = entryLinesCaptor();
+            verify(accountTransactionService, times(3)).record(isNull(), linesCaptor.capture());
+            List<List<EntryLine>> groups = linesCaptor.getAllValues();
+
+            assertTrue(hasBalancedTransfer(groups, SHARE_ISSUE, SHARE_ISSUER, TREASURY));
+            assertTrue(hasBalancedTransfer(groups, IPO_ALLOC, TREASURY, USER));
+            assertTrue(hasBalancedTransfer(groups, MM_FUNDING, LIQUIDITY_POOL, USER));
+        }
+
+        @Test
+        @DisplayName("봇 강도를 바꿀 선수가 없으면 PLAYER_NOT_FOUND를 반환한다")
+        void changeBotIntensityMissingPlayerThrows() {
+            when(playerRepository.findWithLockById(99L)).thenReturn(Optional.empty());
+
+            BusinessException exception = assertThrows(
+                    BusinessException.class,
+                    () -> service.changeBotIntensity(99L, "OFF")
+            );
+
+            assertEquals(ErrorCode.PLAYER_NOT_FOUND, exception.getErrorCode());
+        }
+    }
+
+    private void givenStandardListing(int olderSeason, int newerSeason) {
+        when(seasonStatsProvider.fetchSeasons(EXTERNAL_PLAYER_ID))
+                .thenReturn(List.of(olderSeason, newerSeason));
+        when(seasonStatsProvider.providerKey()).thenReturn("API_FOOTBALL");
+
+        Team club = team(false);
+        when(teamRepository.findById(CLUB_TEAM_ID)).thenReturn(Optional.of(club));
+        givenClassification(DOMESTIC_LEAGUE_ID, DOMESTIC_LEAGUE);
+
+        when(strengthRepository.findLatestSourceAsOfDate("OPTA"))
+                .thenReturn(Optional.of(STRENGTH_DATE));
+        givenStrength(DOMESTIC_LEAGUE_ID, 1_000L);
+
+        when(marketConfigService.getLong(anyString())).thenReturn(1_000L);
+        when(marketConfigService.getLong("total_shares_value")).thenReturn(10_000L);
+        when(listingDataProvider.fetchTransfers(EXTERNAL_PLAYER_ID)).thenReturn(List.of());
+
+        for (int season : List.of(olderSeason, newerSeason)) {
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, season))
+                    .thenReturn(List.of(tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID)));
+            when(listingDataProvider.fetchSeasonCalendar(season))
+                    .thenReturn(List.of(calendar(season, DOMESTIC_LEAGUE_ID)));
+            when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, season))
+                    .thenReturn(finishedFixtures(season, 38, DOMESTIC_LEAGUE_ID));
+        }
+    }
+
+    private void givenClassification(long leagueId, CompetitionType type) {
+        CompetitionClassification classification = mock(CompetitionClassification.class);
+        when(classification.getCompetitionType()).thenReturn(type);
+        when(classificationRepository.findById(leagueId)).thenReturn(Optional.of(classification));
+    }
+
+    private void givenStrength(long leagueId, long multiplierMilli) {
+        LeagueStrengthSnapshot snapshot = mock(LeagueStrengthSnapshot.class);
+        when(snapshot.getStrengthMultiplierMilli()).thenReturn(multiplierMilli);
+        when(strengthRepository.findBySourceAndSourceAsOfDateAndLeagueId(
+                "OPTA", STRENGTH_DATE, leagueId)).thenReturn(Optional.of(snapshot));
+    }
+
+    private Player capturedPlayer() {
         ArgumentCaptor<Player> captor = ArgumentCaptor.forClass(Player.class);
         verify(playerRepository).save(captor.capture());
         return captor.getValue();
     }
 
-    /** save가 DB에서 ID가 채워진 엔티티를 돌려주는 상황을 흉내낸다 (반환 ID 언박싱 대비). */
-    private void givenSaveReturnsPlayerWithId(long id) {
-        Player persisted = mock(Player.class);
-        when(persisted.getId()).thenReturn(id);
-        when(playerRepository.save(any(Player.class))).thenReturn(persisted);
+    @SuppressWarnings("unchecked")
+    private List<Es0SeasonInputSnapshot> capturedSeasonInputs() {
+        ArgumentCaptor<Iterable<Es0SeasonInputSnapshot>> captor =
+                ArgumentCaptor.forClass(Iterable.class);
+        verify(seasonInputRepository).saveAll(captor.capture());
+        return StreamSupport.stream(captor.getValue().spliterator(), false).toList();
     }
 
-    @Test
-    @DisplayName("상장가: 몸값 €200M × 100 = 20,000pt (§3.2)")
-    void listingPriceIsMarketValueTimes100() {
-        // given
-        givenSaveReturnsPlayerWithId(1L);
-
-        // when
-        service.listPlayer(haalandRequest());
-
-        // then — 몸값 200€M × 100 = 20,000pt 상장가
-        Player saved = captureSavedPlayer();
-        assertEquals(20_000L, saved.getListingPrice());
-        assertEquals(200, saved.getMarketValueEurM());
+    private Es0SeasonInputSnapshot snapshotFor(int season) {
+        return capturedSeasonInputs().stream()
+                .filter(snapshot -> snapshot.getSeasonYear() == season)
+                .findFirst()
+                .orElseThrow();
     }
 
-    @Test
-    @DisplayName("E[S]₀·D 동결값: E[S]₀=10.0, D = 20,000pt×0.2%÷10 = 4,000 unit (FORMULAS §1)")
-    void es0AndDividendUnitAreFixedAtListing() {
-        // given
-        givenSaveReturnsPlayerWithId(1L);
-
-        // when
-        service.listPlayer(haalandRequest());
-
-        // then
-        Player saved = captureSavedPlayer();
-        // ΣS* 380.0 ÷ 38경기 = 10.0/경기, 70:30 가중평균도 10.0 → milli로 10,000
-        assertEquals(10_000L, saved.getEs0BaselineMilli());
-        // D = 상장가 × 0.2% ÷ E[S]₀
-        //   = 20,000pt = 20,000,000 unit → × 0.002 = 40,000 unit → ÷ 10.0 = 4,000 unit (= 4.0pt)
-        assertEquals(4_000L, saved.getDividendUnit());
+    @SuppressWarnings("unchecked")
+    private ArgumentCaptor<List<EntryLine>> entryLinesCaptor() {
+        return ArgumentCaptor.forClass(List.class);
     }
 
-    @Test
-    @DisplayName("발행·상태 기본값: 10,000주, status=LISTED, botIntensity=HIGH, listedAt=주입 Clock")
-    void issuanceAndDefaultsAreApplied() {
-        // given
-        givenSaveReturnsPlayerWithId(1L);
-
-        // when
-        service.listPlayer(haalandRequest());
-
-        // then
-        Player saved = captureSavedPlayer();
-        assertEquals("Erling Haaland", saved.getName());
-        assertEquals("Manchester City", saved.getTeam());
-        // 발행량은 §3.5 market_config 초기값 10,000주 (설정 조회 연결은 위 javadoc의 추가 케이스)
-        assertEquals(10_000L, saved.getTotalShares());
-        assertEquals(PlayerStatus.LISTED, saved.getStatus());
-        // D10: 상장 직후는 실유동성이 얇으므로 봇 강도 기본값은 HIGH
-        assertEquals(BotIntensity.HIGH, saved.getBotIntensity());
-        // §3.5/§6.4: Instant.now() 직접 호출 금지 — 주입된 Clock의 시각이어야 한다
-        assertEquals(NOW, saved.getListedAt());
+    private void assertSeasonInput(Es0SeasonInputSnapshot snapshot, int season) {
+        assertAll(
+                () -> assertEquals(PLAYER_ID, snapshot.getPlayerId()),
+                () -> assertEquals(season, snapshot.getSeasonYear()),
+                () -> assertEquals(380_000L, snapshot.getAdjustedScoreSumMilli()),
+                () -> assertEquals(38, snapshot.getTeamGames()),
+                () -> assertEquals("API_FOOTBALL", snapshot.getStatsProvider()),
+                () -> assertEquals("OPTA", snapshot.getStrengthSource()),
+                () -> assertEquals(STRENGTH_DATE, snapshot.getStrengthSourceAsOfDate())
+        );
     }
 
-    @Test
-    @DisplayName("반환값: 저장된 선수의 ID를 돌려준다")
-    void returnsGeneratedPlayerId() {
-        // given — save가 ID 42가 채워진 엔티티를 돌려주는 상황
-        givenSaveReturnsPlayerWithId(42L);
-
-        // when · then
-        assertEquals(42L, service.listPlayer(haalandRequest()));
+    private void assertEntry(EntryLine line, com.dfkef.footballstock.economy.domain.TransactionReason reason,
+                             com.dfkef.footballstock.economy.domain.AccountType accountType,
+                             long cashDelta, long shareDelta) {
+        assertAll(
+                () -> assertEquals(reason, line.reason()),
+                () -> assertEquals(accountType, line.accountType()),
+                () -> assertEquals(cashDelta, line.cashDelta()),
+                () -> assertEquals(shareDelta, line.shareDelta())
+        );
     }
 
-    @Test
-    @DisplayName("E[S]₀ 통분 오라클: ΣS* 300.0/50경기 + 200.0/40경기 → 5.700 (FORMULAS §2.4)")
-    void es0UsesWeightedTwoSeasonAverage() {
-        // given — FORMULAS §2.4 워크드 예시: (70×300,000×40 + 30×200,000×50) ÷ (100×50×40)
-        //        = (840,000,000 + 300,000,000) ÷ 200,000 = 5,700 milli → E[S]₀ = 5.700
-        ListingRequest request = new ListingRequest(
-                "Rayan Cherki", "Manchester City", "MF",
-                100,            // 몸값 €100M → 상장가 10,000pt
-                300_000L, 50,
-                200_000L, 40);
-        givenSaveReturnsPlayerWithId(2L);
-
-        // when
-        service.listPlayer(request);
-
-        // then — dividendUnit은 나눗셈이 안 떨어져 반올림 방향 확정 전이라 단언하지 않는다 (javadoc)
-        Player saved = captureSavedPlayer();
-        assertEquals(10_000L, saved.getListingPrice());
-        assertEquals(5_700L, saved.getEs0BaselineMilli());
+    private boolean hasBalancedTransfer(
+            List<List<EntryLine>> groups,
+            com.dfkef.footballstock.economy.domain.TransactionReason reason,
+            com.dfkef.footballstock.economy.domain.AccountType source,
+            com.dfkef.footballstock.economy.domain.AccountType target) {
+        return groups.stream().anyMatch(lines ->
+                lines.size() == 2
+                        && lines.stream().allMatch(line -> line.reason() == reason)
+                        && lines.stream().anyMatch(line -> line.accountType() == source)
+                        && lines.stream().anyMatch(line -> line.accountType() == target)
+                        && lines.stream().mapToLong(EntryLine::cashDelta).sum() == 0
+                        && lines.stream().mapToLong(EntryLine::shareDelta).sum() == 0);
     }
 
-    @Test
-    @DisplayName("봇 강도 변경: 없는 선수 ID는 PLAYER_NOT_FOUND (D10)")
-    void changeBotIntensityMissingPlayerThrows() {
-        // given
-        when(playerRepository.findById(99L)).thenReturn(Optional.empty());
-        when(playerRepository.findWithLockById(99L)).thenReturn(Optional.empty());
+    private static ListingRequest haalandRequest() {
+        return new ListingRequest(
+                EXTERNAL_PLAYER_ID,
+                "Erling Haaland",
+                "Manchester City",
+                "FW",
+                200
+        );
+    }
 
-        // when · then
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.changeBotIntensity(99L, "OFF"));
-        assertEquals(ErrorCode.PLAYER_NOT_FOUND, ex.getErrorCode());
+    private static Team team(boolean national) {
+        Team team = mock(Team.class);
+        when(team.isNational()).thenReturn(national);
+        return team;
+    }
+
+    private static SeasonCompetitionStats tenPointLeagueStat(long teamId, long leagueId) {
+        return new SeasonCompetitionStats(
+                teamId,
+                leagueId,
+                38,
+                38,
+                38,
+                0,
+                7_000,
+                0,
+                3_420
+        );
+    }
+
+    private static SeasonCompetitionStats scorelessStat(long teamId, long leagueId) {
+        return new SeasonCompetitionStats(
+                teamId,
+                leagueId,
+                1,
+                1,
+                0,
+                0,
+                6_500,
+                0,
+                90
+        );
+    }
+
+    private static SeasonCompetitionStats oneGoalStat(long teamId, long leagueId) {
+        return new SeasonCompetitionStats(
+                teamId,
+                leagueId,
+                1,
+                1,
+                1,
+                0,
+                6_500,
+                0,
+                90
+        );
+    }
+
+    private static CompetitionCalendar calendar(int season, long leagueId) {
+        return new CompetitionCalendar(
+                leagueId,
+                LocalDate.of(season, 8, 1),
+                LocalDate.of(season + 1, 5, 31)
+        );
+    }
+
+    private static List<TeamSeasonFixture> finishedFixtures(int season, int count, long leagueId) {
+        LocalDate firstKickoff = LocalDate.of(season, 8, 1);
+        return IntStream.range(0, count)
+                .mapToObj(index -> new TeamSeasonFixture(
+                        season * 10_000L + index,
+                        firstKickoff.plusDays(index),
+                        leagueId,
+                        "FT"))
+                .toList();
+    }
+
+    private static TeamSeasonFixture fixture(
+            long fixtureId, String kickoffDate, long leagueId, String status) {
+        return new TeamSeasonFixture(
+                fixtureId,
+                LocalDate.parse(kickoffDate),
+                leagueId,
+                status
+        );
     }
 }

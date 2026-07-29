@@ -3,53 +3,47 @@ package com.dfkef.footballstock.player.service;
 import org.springframework.stereotype.Component;
 
 /**
- * 리그 강도 multiplier 계산기 — 순수 함수 (D41).
+ * Opta 리그 점수 차이를 출력 환산율로 바꾸는 순수 계산기(D41).
  * <pre>{@code
- * c_league = clamp((국가 UEFA 계수 ÷ UEFA 계수 1위 리그의 계수)^0.5, 0.60, 1.00)
+ * scoreGap = max(0, 전체 Opta 원본 최고점 - 해당 리그 점수)
+ * c = clamp(0.5 ^ (scoreGap / 13.0), 0.20, 1.00)
  * }</pre>
- * <b>지수는 0.5(제곱근)다.</b> 초안의 4제곱근은 이적 전후 실측 28건에서 기각됐다 —
- * 근거였던 "제곱근은 프랑스 이하가 하한에 몰린다"가 사실이 아니었고(프랑스 √ = 0.751,
- * 하한 0.60 근처도 아님), 제곱근 + 생산항 한정 조합만이 구 규칙 대비 유의한
- * 예측 개선을 보였다(MAE 0.227 → 0.201).
+ * {@code 13.0}은 반감기다. 최고점보다 13점 낮을 때 생산 가치를 절반으로,
+ * 26점 낮을 때 4분의 1로 환산한다. 이적 전후 28건의 실측 최적값 12.93을
+ * 반올림했으며 12~14점은 최적 대비 1% 안이다.
  * <p>
- * 이 multiplier는 {@link HistoricalScoreNormalizer}에서 <b>생산 항에만</b> 곱해진다 —
- * 출전 기본점은 리그와 무관하므로 제외한다 (D41).
+ * 하한 {@code 0.20}은 실측값이 아니라 관측 범위 밖 외삽을 제한하는 제품
+ * 정책값이다. 계산된 multiplier는 {@link HistoricalScoreNormalizer}에서 골·도움·평점
+ * 같은 생산 항에만 적용하고 출전 기본점과 퇴장 페널티에는 적용하지 않는다.
  */
 @Component
 public class LeagueStrengthCalculator {
 
+    private static final double HALF_LIFE_SCORE_MILLI = 13_000.0;
+    private static final long MIN_MULTIPLIER_MILLI = 200L;
+    private static final long MAX_MULTIPLIER_MILLI = 1_000L;
+
     /**
-     * 국내 리그 multiplier를 계산한다.
+     * 국내 리그의 출력 환산율을 계산한다.
      * <p>
-     * 비율 → 제곱근 → {@code [600, 1000]} clamp.
-     * <p>
-     * 무차원 비율과 제곱근만 임시 {@code double}로 계산하고 즉시 milli {@code long}으로
-     * 반올림해 동결한다. D22의 부동소수점 금지는 거래 기록을 흐르는 금액에 대한 규칙이며,
-     * 스냅샷에 한 번 찍고 끝나는 이 계수는 예외로 허용한다 —
-     * {@code Math.sqrt}는 IEEE 754가 정확 반올림을 강제해 플랫폼 무관하게 결정론적이다.
-     * <p>
-     * 하한 {@code 600}은 제곱근에서 계수비 0.36 미만일 때 작동한다(4제곱근에서는 0.13 미만).
+     * 입력 점수는 Opta power rating에 공통으로 ×1,000한 값이다. 점수 차이를
+     * 반감기 공식에 넣은 뒤 한 번만 반올림하고 {@code [200, 1000]}으로 clamp한다.
+     * {@code topScoreMilli}는 크로스워크·분류 전 전체 Opta 원본 CSV에서 구한
+     * 최고점이어야 한다.
      *
-     * @param countryCoefficientMilli 국가 원본 계수 × 1,000
-     * @param topLeagueCoefficientMilli 해당 시즌 UEFA 계수 1위 리그의 원본 계수 × 1,000
-     * @return multiplier × 1,000 ({@code [600, 1000]})
+     * @param leagueScoreMilli 해당 리그 Opta power rating × 1,000
+     * @param topScoreMilli 전체 Opta 원본 스냅샷의 최고 power rating × 1,000
+     * @return 출력 환산율 × 1,000 ({@code [200, 1000]})
      */
-    public long domesticLeagueMultiplierMilli(long countryCoefficientMilli, long topLeagueCoefficientMilli) {
+    public long domesticLeagueMultiplierMilli(long leagueScoreMilli, long topScoreMilli) {
+        long scoreGapMilli = Math.max(0L, topScoreMilli - leagueScoreMilli);
+        double multiplier = Math.pow(0.5, scoreGapMilli / HALF_LIFE_SCORE_MILLI);
+        long multiplierMilli = Math.round(multiplier * 1_000L);
 
-        if (countryCoefficientMilli <= 0 || topLeagueCoefficientMilli <= 0) {
-            throw new IllegalArgumentException("UEFA coefficient must be positive");
-        }
-
-        if (countryCoefficientMilli > topLeagueCoefficientMilli) {
-            throw new IllegalArgumentException(
-                    "Country coefficient cannot exceed the top league coefficient"
-            );
-        }
-
-        double ratio = (double) countryCoefficientMilli / topLeagueCoefficientMilli;
-
-        long cLeagueMilli = Math.round(Math.sqrt(ratio) * 1_000L);
-
-        return Math.clamp(cLeagueMilli, 600L, 1_000L);
+        return Math.clamp(
+                multiplierMilli,
+                MIN_MULTIPLIER_MILLI,
+                MAX_MULTIPLIER_MILLI
+        );
     }
 }

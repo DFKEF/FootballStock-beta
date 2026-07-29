@@ -13,8 +13,8 @@ import java.util.List;
  * <pre>{@code
  * GET https://api.rankingiuefa.pl/countries/five-years/{baseYear}
  * }</pre>
- * 개인 운영 사이트라 언제든 사라질 수 있다는 전제로 설계한다: 이미 저장된
- * 스냅샷은 외부 장애와 무관하게 계속 쓰이고, 사이트가 죽으면 이 구현체만 교체한다.
+ * 개인 운영 사이트라 언제든 사라질 수 있다는 전제로 검증 자료를 재현할 때만 사용한다.
+ * 상장 런타임의 리그 강도 소스는 Opta 스냅샷이며 이 구현체를 자동 동기화하지 않는다.
  */
 @Component
 public class RankingIUefaCoefficientProvider implements AssociationCoefficientProvider {

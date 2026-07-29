@@ -14,10 +14,11 @@ import lombok.NoArgsConstructor;
 /**
  * 경기별 선수 스탯 라인 — 배당 계산 S의 입력 (테이블 {@code player_match_stat}).
  * <p>
- * {@code StatScoreCalculator.Stat} 레코드와 <b>1:1</b>이다. 그래서
+ * {@code StatScoreCalculator.Stat} 레코드와 계산 입력이 1:1이고,
+ * 배당 가중치 선택용 {@code teamSide}를 추가로 가진다. 그래서
  * {@code DividendService.settle}은 이 행 하나를 읽어 {@code calculateMilli}에
- * 그대로 넘긴다 — 조립 로직이 없다. 시즌 집계 경로에 {@code SeasonStat}이 있듯,
- * 경기 집계 경로의 대응 모델이다.
+ * 넘길 수 있다. 시즌 집계 경로의 {@code SeasonCompetitionStats}에 대응하는
+ * 경기 집계 모델이다.
  * <p>
  * <b>{@code PlayerMatchEvent}와 역할이 갈린다:</b>
  * <ul>
@@ -25,7 +26,7 @@ import lombok.NoArgsConstructor;
  *   <li>스탯 라인 = FT 요약. 배당 계산의 입력이다
  * </ul>
  * 90분 풀타임 선발은 교체 이벤트가 0건이라 이벤트만으로는 출전 시간을 알 수 없고,
- * 라인업 포지션·팀 실점은 애초에 선수 이벤트가 아니다 — 그래서 둘 다 필요하다.
+ * 평점도 이벤트가 아니다 — 그래서 스탯 라인이 별도로 필요하다.
  * <p>
  * <b>쓰는 쪽:</b> provider가 FT 시점에 기록한다 — 리플레이는 픽스처 JSON,
  * 수기는 관리자 입력, API-Football은 {@code /fixtures/players} 응답. 세 소스 모두
@@ -57,11 +58,6 @@ public class PlayerMatchStat {
     @Column(nullable = false)
     private int minutes;
 
-    /** <b>그 경기의 실제 라인업 포지션</b> (D33) — {@code Player.position}(표시용)과 다르다. */
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false)
-    private MatchPosition position;
-
     @Column(nullable = false)
     private int goals;
 
@@ -76,7 +72,14 @@ public class PlayerMatchStat {
     @Column(nullable = false)
     private int redCards;
 
-    /** 그 경기 소속팀 실점. 클린시트 판정(DF + 60분+ + 팀 무실점, D27)의 유일한 입력. */
+    /**
+     * 그 경기에서 뛴 쪽. 배당의 {@code w}를 {@code Fixture}의 홈·원정 가중치 중
+     * 어느 쪽으로 고를지 정하는 유일한 근거다 (D36).
+     * <p>
+     * {@code side}가 아니라 {@code teamSide}인 이유: 이 프로젝트에서 {@code side}는
+     * 이미 주문 방향(BUY/SELL)을 뜻한다 ({@code Order.side}).
+     */
+    @Enumerated(EnumType.STRING)
     @Column(nullable = false)
-    private int teamGoalsConceded;
+    private MatchSide teamSide;
 }
