@@ -1,0 +1,71 @@
+{
+    "get": "transfers",
+    "parameters": {
+        "player": "184"
+    },
+    "errors": [],
+    "results": 1,
+    "paging": {
+        "current": 1,
+        "total": 1
+    },
+    "response": [
+        {
+            "player": {
+                "id": 184,
+                "name": "H. Kane"
+            },
+            "update": "2025-07-29T11:12:49+00:00",
+            "transfers": [
+                {
+                    "date": "2023-08-12",
+                    "type": "€ 100M",
+                    "teams": {
+                        "in": {
+                            "id": 157,
+                            "name": "Bayern München",
+                            "logo": "https://media.api-sports.io/football/teams/157.png"
+                        },
+                        "out": {
+                            "id": 47,
+                            "name": "Tottenham",
+                            "logo": "https://media.api-sports.io/football/teams/47.png"
+                        }
+                    }
+                },
+                {
+                    "date": "2013-07-01",
+                    "type": "N/A",
+                    "teams": {
+                        "in": {
+                            "id": 47,
+                            "name": "Tottenham",
+                            "logo": "https://media.api-sports.io/football/teams/47.png"
+                        },
+                        "out": {
+                            "id": 46,
+                            "name": "Leicester",
+                            "logo": "https://media.api-sports.io/football/teams/46.png"
+                        }
+                    }
+                },
+                {
+                    "date": "2012-08-31",
+                    "type": "Loan",
+                    "teams": {
+                        "in": {
+                            "id": 71,
+                            "name": "Norwich",
+                            "logo": "https://media.api-sports.io/football/teams/71.png"
+                        },
+                        "out": {
+                            "id": 47,
+                            "name": "Tottenham",
+                            "logo": "https://media.api-sports.io/football/teams/47.png"
+                        }
+                    }
+                }
+            ]
+        }
+    ]
+}

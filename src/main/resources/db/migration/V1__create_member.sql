@@ -1,0 +1,284 @@
+-- 계정. 봇도 같은 테이블에 role=BOT으로 들어간다 (D9).
+CREATE TABLE member
+(
+    id              BIGINT       NOT NULL AUTO_INCREMENT,
+    email           VARCHAR(255) NOT NULL UNIQUE,
+    password_hash   VARCHAR(255) NOT NULL,
+    nickname        VARCHAR(20)  NOT NULL UNIQUE,
+    role            VARCHAR(20)  NOT NULL,
+    profile_img_url VARCHAR(255),
+    created_at      DATETIME(6)  NOT NULL,
+    PRIMARY KEY (id)
+);
+
+CREATE TABLE wallet
+(
+    member_id      BIGINT NOT NULL,
+    balance        BIGINT NOT NULL,
+    locked_balance BIGINT NOT NULL,
+    version        BIGINT NOT NULL,
+    PRIMARY KEY (member_id),
+    FOREIGN KEY (member_id) REFERENCES member (id)
+);
+
+CREATE TABLE player
+(
+    id                 BIGINT       NOT NULL AUTO_INCREMENT,
+    external_player_id BIGINT       UNIQUE,
+    name               VARCHAR(255) NOT NULL,
+    team               VARCHAR(255) NOT NULL,
+    position           VARCHAR(20)  NOT NULL,
+    market_value_eur_m INT          NOT NULL,
+    listing_price      BIGINT       NOT NULL,
+    total_shares       BIGINT       NOT NULL,
+    es0_baseline_milli BIGINT       NOT NULL,
+    dividend_unit      BIGINT       NOT NULL,
+    bot_intensity      VARCHAR(10)  NOT NULL,
+    status             VARCHAR(20)  NOT NULL,
+    listed_at          DATETIME(6) NOT NULL,
+    PRIMARY KEY (id)
+);
+
+CREATE TABLE holding
+(
+    member_id       BIGINT NOT NULL,
+    player_id       BIGINT NOT NULL,
+    quantity        BIGINT NOT NULL,
+    locked_quantity BIGINT NOT NULL,
+    total_cost      BIGINT NOT NULL,
+    version         BIGINT NOT NULL,
+    PRIMARY KEY (member_id, player_id),
+    FOREIGN KEY (member_id) REFERENCES member (id),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+CREATE TABLE watchlist
+(
+    member_id BIGINT NOT NULL,
+    player_id BIGINT NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (member_id, player_id),
+    FOREIGN KEY (member_id) REFERENCES member (id),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+CREATE TABLE orders
+(
+    id                   BIGINT      NOT NULL AUTO_INCREMENT,
+    member_id            BIGINT      NOT NULL,
+    player_id            BIGINT      NOT NULL,
+    side                 VARCHAR(10) NOT NULL,
+    price                BIGINT      NOT NULL,
+    quantity             BIGINT      NOT NULL,
+    remaining_quantity   BIGINT      NOT NULL,
+    status               VARCHAR(20) NOT NULL,
+    fee_rate_snapshot_bp INT         NOT NULL,
+    created_at           DATETIME(6) NOT NULL,
+    updated_at           DATETIME(6) NOT NULL,
+    PRIMARY KEY (id),
+    FOREIGN KEY (member_id) REFERENCES member (id),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+
+CREATE TABLE trade
+(
+    id            BIGINT NOT NULL AUTO_INCREMENT,
+    player_id     BIGINT NOT NULL,
+    buy_order_id  BIGINT NOT NULL,
+    sell_order_id BIGINT NOT NULL,
+    price         BIGINT NOT NULL,
+    quantity      BIGINT NOT NULL,
+    buyer_id      BIGINT NOT NULL,
+    seller_id     BIGINT NOT NULL,
+    executed_at   DATETIME(6) NOT NULL,
+    PRIMARY KEY (id),
+    FOREIGN KEY (buy_order_id) REFERENCES orders (id),
+    FOREIGN KEY (sell_order_id) REFERENCES orders (id)
+);
+
+CREATE TABLE bot_config
+(
+    bot_id            BIGINT      NOT NULL,
+    player_id         BIGINT      NOT NULL,
+    strategy          VARCHAR(20) NOT NULL,
+    status            VARCHAR(30) NOT NULL,
+    status_changed_at DATETIME(6) NOT NULL,
+    params            JSON        NOT NULL,
+    PRIMARY KEY (bot_id),
+    FOREIGN KEY (bot_id) REFERENCES member (id),
+    FOREIGN KEY (player_id) REFERENCES player(id)
+);
+
+CREATE TABLE account_transaction
+(
+    id           BIGINT       NOT NULL AUTO_INCREMENT,
+    group_id     VARCHAR(255) NOT NULL,
+    account_type VARCHAR(20)  NOT NULL,
+    member_id    BIGINT,
+    player_id    BIGINT,
+    cash_delta   BIGINT       NOT NULL,
+    share_delta  BIGINT       NOT NULL,
+    reason       VARCHAR(20)  NOT NULL,
+    ref_id       BIGINT,
+    created_at   DATETIME(6) NOT NULL,
+    PRIMARY KEY (id),
+    FOREIGN KEY (member_id) REFERENCES member (id),
+    FOREIGN KEY (player_id) REFERENCES player (id),
+    CHECK (account_type = 'USER' = member_id IS NOT NULL)
+);
+
+CREATE TABLE fixture
+(
+    id                           BIGINT       NOT NULL AUTO_INCREMENT,
+    provider                     VARCHAR(30)  NOT NULL,
+    external_fixture_id          VARCHAR(255) NOT NULL UNIQUE,
+    competition                  VARCHAR(100) NOT NULL,
+    home_team                    VARCHAR(50)  NOT NULL,
+    away_team                    VARCHAR(50)  NOT NULL,
+    kickoff_at                   DATETIME(6) NOT NULL,
+    home_win_odds_milli          BIGINT,
+    draw_odds_milli              BIGINT,
+    away_win_odds_milli          BIGINT,
+    home_difficulty_weight_milli BIGINT,
+    away_difficulty_weight_milli BIGINT,
+    odds_source                  VARCHAR(30),
+    odds_snapshotted_at          DATETIME(6),
+    status                       VARCHAR(20)  NOT NULL,
+    PRIMARY KEY (id)
+);
+
+CREATE TABLE dividend_entitlement
+(
+    fixture_id     BIGINT NOT NULL,
+    player_id      BIGINT NOT NULL,
+    member_id      BIGINT NOT NULL,
+    quantity_at_ft BIGINT NOT NULL,
+    PRIMARY KEY (fixture_id, player_id, member_id),
+    FOREIGN KEY (fixture_id) REFERENCES fixture (id),
+    FOREIGN KEY (player_id) REFERENCES player (id),
+    FOREIGN KEY (member_id) REFERENCES member (id)
+);
+
+CREATE TABLE dividend_payout
+(
+    id               BIGINT NOT NULL AUTO_INCREMENT,
+    fixture_id       BIGINT NOT NULL,
+    player_id        BIGINT NOT NULL,
+    stat_score_milli BIGINT NOT NULL,
+    per_share_amount BIGINT NOT NULL,
+    settled_at       DATETIME(6) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_dividend_payout (fixture_id, player_id),
+    FOREIGN KEY (fixture_id) REFERENCES fixture (id),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+CREATE TABLE player_match_event
+(
+    id                  BIGINT       NOT NULL AUTO_INCREMENT,
+    provider            VARCHAR(30)  NOT NULL,
+    external_event_id   VARCHAR(255) NOT NULL,
+    fixture_id          BIGINT,
+    player_id           BIGINT       NOT NULL,
+    event_type          VARCHAR(20)  NOT NULL,
+    minute              INT,
+    version             INT          NOT NULL,
+    supersedes_event_id BIGINT       UNIQUE,
+    received_at         DATETIME(6)  NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_provider_ex_event_id (provider, external_event_id),
+    FOREIGN KEY (supersedes_event_id) REFERENCES player_match_event (id)
+);
+
+-- ERD에 추가해야함 (1)
+CREATE TABLE team
+(
+    api_football_team_id BIGINT       NOT NULL,
+    name                 VARCHAR(100) NOT NULL,
+    national             BOOLEAN      NOT NULL,
+    PRIMARY KEY (api_football_team_id)
+);
+
+CREATE TABLE competition
+(
+    api_football_league_id BIGINT       NOT NULL,
+    country_name           VARCHAR(60)  NOT NULL,
+    name                   VARCHAR(100) NOT NULL,
+    PRIMARY KEY (api_football_league_id)
+);
+
+CREATE TABLE competition_classification
+(
+    api_football_league_id BIGINT      NOT NULL,
+    competition_type       VARCHAR(30) NOT NULL,
+    PRIMARY KEY (api_football_league_id),
+    FOREIGN KEY (api_football_league_id) REFERENCES competition (api_football_league_id)
+);
+
+CREATE TABLE league_strength_snapshot
+(
+    id                         BIGINT      NOT NULL AUTO_INCREMENT,
+    source                     VARCHAR(30) NOT NULL,
+    league_id                  BIGINT      NOT NULL,
+    source_as_of_date          DATE        NOT NULL,
+    league_rank                INT         NOT NULL,
+    raw_source_score_milli     BIGINT      NOT NULL,
+    strength_multiplier_milli  BIGINT      NOT NULL,
+    fetched_at                 DATETIME(6) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_league_strength_snapshot (source, league_id, source_as_of_date),
+    FOREIGN KEY (league_id) REFERENCES competition (api_football_league_id)
+);
+
+-- ERD에 추가해야함 (2)
+CREATE TABLE es0_season_input
+(
+    player_id                  BIGINT      NOT NULL,
+    season_year                INT         NOT NULL,
+    adjusted_score_sum_milli   BIGINT      NOT NULL,
+    team_games                 INT         NOT NULL,
+    stats_provider             VARCHAR(30) NOT NULL,
+    strength_source            VARCHAR(30) NOT NULL,
+    strength_source_as_of_date DATE        NOT NULL,
+    PRIMARY KEY (player_id, season_year),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+CREATE TABLE player_match_stat
+(
+    fixture_id          BIGINT      NOT NULL,
+    player_id           BIGINT      NOT NULL,
+    minutes             INT         NOT NULL,
+    goals               INT         NOT NULL,
+    assists             INT         NOT NULL,
+    rating_milli        INT         NOT NULL,
+    red_cards           INT         NOT NULL,
+    team_side           VARCHAR(10) NOT NULL,
+    PRIMARY KEY (fixture_id, player_id),
+    FOREIGN KEY (fixture_id) REFERENCES fixture (id),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+CREATE TABLE price_candle
+(
+    id              BIGINT      NOT NULL AUTO_INCREMENT,
+    player_id       BIGINT      NOT NULL,
+    candle_interval VARCHAR(20) NOT NULL,
+    bucket_start    DATETIME(6) NOT NULL,
+    open_price      BIGINT      NOT NULL,
+    high_price      BIGINT      NOT NULL,
+    low_price       BIGINT      NOT NULL,
+    close_price     BIGINT      NOT NULL,
+    volume          BIGINT      NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_price_candle (player_id, candle_interval, bucket_start),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+CREATE TABLE market_config
+(
+    config_key   VARCHAR(100) NOT NULL,
+    config_value VARCHAR(255) NOT NULL,
+    PRIMARY KEY (config_key)
+);
