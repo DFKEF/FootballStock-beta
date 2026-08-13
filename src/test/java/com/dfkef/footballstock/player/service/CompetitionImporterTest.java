@@ -2,7 +2,9 @@ package com.dfkef.footballstock.player.service;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.springframework.http.HttpMethod.GET;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
@@ -79,5 +81,44 @@ class CompetitionImporterTest {
                 () -> assertEquals("World", saved.get(1).getCountryName()),
                 () -> assertEquals("UEFA Champions League", saved.get(1).getName())
         );
+    }
+
+    @Test
+    @DisplayName("API-Football 오류 envelope를 정상 응답으로 저장하지 않는다")
+    void rejectsApiErrorEnvelope() {
+        server.expect(requestTo("/leagues"))
+                .andExpect(method(GET))
+                .andRespond(withSuccess("""
+                        {
+                          "errors": {"token": "invalid api key"},
+                          "response": []
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        assertThrows(IllegalStateException.class,
+                () -> competitionImporter.importCompetitions());
+        verifyNoInteractions(competitionRepository);
+    }
+
+    @Test
+    @DisplayName("필수 ID·국가명·대회명 중 하나라도 없으면 저장하지 않는다")
+    void rejectsCompetitionWithMissingRequiredField() {
+        server.expect(requestTo("/leagues"))
+                .andExpect(method(GET))
+                .andRespond(withSuccess("""
+                        {
+                          "errors": [],
+                          "response": [
+                            {
+                              "league": {"id": 39, "name": ""},
+                              "country": {"name": "England"}
+                            }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        assertThrows(IllegalStateException.class,
+                () -> competitionImporter.importCompetitions());
+        verifyNoInteractions(competitionRepository);
     }
 }

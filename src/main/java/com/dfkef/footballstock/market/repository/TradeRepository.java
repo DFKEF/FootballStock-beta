@@ -4,6 +4,7 @@ import com.dfkef.footballstock.market.domain.Trade;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 
 public interface TradeRepository extends JpaRepository<Trade, Long> {
 
@@ -17,4 +18,15 @@ public interface TradeRepository extends JpaRepository<Trade, Long> {
     Optional<Trade> findTopByPlayerIdOrderByIdDesc(Long playerId);
 
     List<Trade> findTop50ByPlayerIdOrderByIdDesc(Long playerId);
+
+    @Query(value = """
+        SELECT t.* FROM trade AS t
+        WHERE t.player_id IN (:playerIdList)
+        AND t.id = (
+            SELECT MAX(m.id)  FROM trade AS m
+            WHERE t.player_id = m.player_id
+        )
+    """,
+    nativeQuery = true)
+    List<Trade> findLatestByPlayerIdIn(List<Long> playerIdList);
 }

@@ -15,17 +15,19 @@ class ListingRequestTest {
         ListingRequest request = new ListingRequest(
                 276L,
                 "Erling Haaland",
+                "https://media.api-sports.io/football/players/276.png",
                 "Manchester City",
                 "FW",
                 200);
 
         assertEquals(276L, request.externalPlayerId());
         assertEquals("Erling Haaland", request.name());
+        assertEquals("https://media.api-sports.io/football/players/276.png", request.photoUrl());
         assertEquals("Manchester City", request.team());
         assertEquals("FW", request.position());
         assertEquals(200, request.marketValueEurM());
         assertArrayEquals(
-                new String[]{"externalPlayerId", "name", "team", "position", "marketValueEurM"},
+                new String[]{"externalPlayerId", "name", "photoUrl", "team", "position", "marketValueEurM"},
                 Arrays.stream(ListingRequest.class.getRecordComponents())
                         .map(component -> component.getName())
                         .toArray(String[]::new));

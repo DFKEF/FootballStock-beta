@@ -25,6 +25,9 @@ public enum ErrorCode {
     ORDER_NOT_CANCELABLE(HttpStatus.CONFLICT, "Order is not cancelable (already FILLED or CANCELLED)"),
 
     PLAYER_NOT_FOUND(HttpStatus.NOT_FOUND, "Player not found"),
+    FIXTURE_NOT_FOUND(HttpStatus.NOT_FOUND, "Fixture not found"),
+    INVALID_FIXTURE(HttpStatus.BAD_REQUEST, "Fixture data is invalid or unsupported"),
+    ODDS_SNAPSHOT_NOT_ALLOWED(HttpStatus.CONFLICT, "Fixture odds cannot be snapshotted"),
     BONUS_NOT_ELIGIBLE(HttpStatus.CONFLICT, "Not eligible for daily bonus (total assets above threshold or already claimed, D25)");
 
     private final HttpStatus status;

@@ -654,6 +654,7 @@ class ListingServiceTest {
         return new ListingRequest(
                 EXTERNAL_PLAYER_ID,
                 "Erling Haaland",
+                "https://media.api-sports.io/football/players/276.png",
                 "Manchester City",
                 "FW",
                 200

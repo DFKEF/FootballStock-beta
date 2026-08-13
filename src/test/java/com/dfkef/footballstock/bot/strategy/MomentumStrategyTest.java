@@ -4,12 +4,10 @@ import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.bot.engine.BotContext;
+import com.dfkef.footballstock.bot.engine.BotVisibleEvent;
 import com.dfkef.footballstock.feed.domain.EventType;
-import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -41,14 +39,13 @@ class MomentumStrategyTest {
     private final MomentumStrategy strategy = new MomentumStrategy();
 
     /** BotContext에 필드가 추가되면 이 헬퍼만 고치면 된다. */
-    private static BotContext contextWith(List<PlayerMatchEvent> events) {
-        return new BotContext(BOT_MEMBER_ID, events);
+    private static BotContext contextWith(List<BotVisibleEvent> events) {
+        return new BotContext(BOT_MEMBER_ID, 0L, 0L, 0L, 0L, null,
+                null, null, events);
     }
 
-    private static PlayerMatchEvent eventOf(EventType type) {
-        PlayerMatchEvent event = mock(PlayerMatchEvent.class);
-        when(event.getEventType()).thenReturn(type);
-        return event;
+    private static BotVisibleEvent eventOf(EventType type) {
+        return new BotVisibleEvent(0L, type, null, null, null, null);
     }
 
     @Test

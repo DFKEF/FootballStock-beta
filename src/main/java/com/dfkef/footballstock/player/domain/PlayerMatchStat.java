@@ -8,6 +8,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.IdClass;
 import jakarta.persistence.Table;
 import lombok.AccessLevel;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
@@ -82,4 +83,18 @@ public class PlayerMatchStat {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private MatchSide teamSide;
+
+    @Builder
+    private PlayerMatchStat(Long fixtureId, Long playerId,
+                            int minutes, int goals, int assists,
+                            int ratingMilli, int redCards, MatchSide teamSide) {
+        this.fixtureId = fixtureId;
+        this.playerId = playerId;
+        this.minutes = minutes;
+        this.goals = goals;
+        this.assists = assists;
+        this.ratingMilli = ratingMilli;
+        this.redCards = redCards;
+        this.teamSide = teamSide;
+    }
 }

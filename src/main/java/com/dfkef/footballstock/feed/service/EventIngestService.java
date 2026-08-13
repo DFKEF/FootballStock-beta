@@ -1,21 +1,34 @@
 package com.dfkef.footballstock.feed.service;
 
+import com.dfkef.footballstock.economy.service.DividendService;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
+import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import com.dfkef.footballstock.feed.provider.NormalizedEvent;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.time.Clock;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /** 전 provider 공통 깔때기 — 멱등·정정 처리 후 저장하고, FT면 배당 스냅샷을 트리거한다. */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class EventIngestService {
 
     private final PlayerMatchEventRepository eventRepository;
     private final FixtureRepository fixtureRepository;
+    private final PlayerRepository playerRepository;
+    private final DividendService dividendService;
     private final Clock clock;
-    // TODO 5단계: DividendService 주입 (FT → onFullTime)
 
     /**
      * 정규화된 이벤트 하나를 수신·저장한다.
@@ -25,6 +38,10 @@ public class EventIngestService {
      *   <li>{@code UNIQUE(provider, external_event_id)} 중복이면 무시 (§5 멱등성)
      *   <li>{@code supersedesExternalEventId}를 내부 id로 해석해 체인을 연결한다
      *       (VAR 취소 등)
+     *   <li>{@code externalPlayerId}로 {@code Player.externalPlayerId}를 조회해
+     *       상장 종목과 연결한다 (D48). 조회에 실패해도 이벤트를 버리거나 수집을
+     *       실패시키지 않고 {@code player = null}로 저장한다 —
+     *       {@code externalPlayerId}·{@code playerName}은 경기 당시 스냅샷이라 그대로 남는다
      *   <li>INSERT ({@code receivedAt}은 주입된 {@link Clock}으로)
      * </ol>
      * FT 판정은 이 메서드가 하지 않는다 — {@link NormalizedEvent}는 선수 이벤트라
@@ -32,8 +49,59 @@ public class EventIngestService {
      *
      * @param event provider가 정규화해 넘긴 이벤트
      */
+    @Transactional
     public void ingest(NormalizedEvent event) {
-        throw new UnsupportedOperationException("TODO 5단계");
+
+        /*
+            1단계: 이미 저장되어 있다면 무시
+         */
+        if(eventRepository.existsByProviderAndExternalEventId(event.provider(), event.externalEventId())) {
+            return;
+        }
+
+        /*
+            2단계: supersedesExternalEventId를 내부 id로 해석해 체인을 연결한다
+         */
+        int version = 1;
+
+        PlayerMatchEvent superEvent = event.supersedesExternalEventId() == null
+                ? null
+                : eventRepository.findByProviderAndExternalEventId(
+                        event.provider(), event.supersedesExternalEventId()).orElse(null);
+
+        if(superEvent != null) {
+            version = superEvent.getVersion() + 1;
+        }
+
+        /*
+            3단계: externalPlayerId로 Player.externalPlayerId를 조회해 상장 종목과 연결한다
+         */
+        Fixture fixture = event.fixtureId() == null
+                ? null
+                : fixtureRepository.findById(event.fixtureId())
+                        .orElseThrow(() -> new BusinessException(ErrorCode.FIXTURE_NOT_FOUND));
+        Player player = event.externalPlayerId() == null
+                ? null
+                : playerRepository.findByExternalPlayerId(event.externalPlayerId()).orElse(null);
+
+        /*
+            4단계: INSERT
+         */
+
+        eventRepository.save(PlayerMatchEvent.builder()
+                .provider(event.provider())
+                .externalEventId(event.externalEventId())
+                .fixture(fixture)
+                .externalPlayerId(event.externalPlayerId())
+                .externalTeamId(event.externalTeamId())
+                .player(player)
+                .playerName(event.playerName())
+                .eventType(event.eventType())
+                .minute(event.minute())
+                .version(version)
+                .supersedesEvent(superEvent)
+                .receivedAt(clock.instant())
+                .build());
     }
 
     /**
@@ -61,7 +129,30 @@ public class EventIngestService {
      *
      * @param fixtureId 종료된 경기 ID
      */
+    @Transactional
     public void onFullTime(long fixtureId) {
-        throw new UnsupportedOperationException("TODO 5단계");
+
+        /*
+            1단계: 경기를 FINISHED로 바꾼다 (이미 FINISHED면 무시)
+         */
+        Fixture fixture = fixtureRepository.findById(fixtureId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.FIXTURE_NOT_FOUND));
+
+        if(fixture.getStatus() == FixtureStatus.FINISHED) {
+            return;
+        }
+
+        fixture.finish();
+
+        /*
+            2단계: 이 경기에 등장한 상장 선수를 id 오름차순으로 열거한다
+         */
+        List<Long> playerIdList = eventRepository.findListedPlayerIdsByFixtureId(fixtureId);
+
+        /*
+            3단계: 선수별로 보유 스냅샷을 만든다 (D23)
+                   선수 락을 순서대로 잡아야 해서 병렬로 돌리지 않는다
+         */
+        playerIdList.forEach(playerId -> dividendService.onFullTime(fixtureId, playerId));
     }
 }

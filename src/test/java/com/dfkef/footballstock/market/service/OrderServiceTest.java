@@ -1,6 +1,5 @@
 package com.dfkef.footballstock.market.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,65 +11,37 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.Order;
 import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.domain.OrderStatus;
 import com.dfkef.footballstock.market.dto.OrderRequest;
 import com.dfkef.footballstock.market.dto.OrderResponse;
+import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.OrderRepository;
+import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerStatus;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import com.dfkef.footballstock.user.domain.Member;
 import com.dfkef.footballstock.user.domain.Wallet;
+import com.dfkef.footballstock.user.repository.MemberRepository;
 import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
-/**
- * {@link OrderService} — 접수·매칭 단일 트랜잭션 (§6.2, D21), 예약 규칙 (§4.1), 취소.
- * <p>
- * <b>픽스처 제약:</b> 엔티티는 전부 mock(getter 스텁)이다. {@code Wallet}·{@code Holding}에
- * 상태 변경 메서드가 아직 없어(DOMAIN-MODEL-MAP §3.3) 예약의 <b>결과 상태</b>
- * (balance→lockedBalance 이동량)는 단언할 수 없고, 예약 가능/불가의 경계(잔액 검증)와
- * 절차 위임(검증·저장·매칭 호출)만 단언한다.
- * <p>
- * <b>기준가 가정:</b> 현재 OrderService에는 TradeRepository가 없어서 "직전 체결가"를
- * 조회할 수 없다 — 기준가는 상장가뿐이다. 직전 체결가 폴백을 구현하며 TradeRepository를
- * 주입하면 생성자가 바뀌므로 이 파일의 생성 코드도 함께 갱신할 것.
- * <p>
- * <b>수수료율 가정:</b> 예약액 = 가격 × 수량 × (1 + 수수료율) (§4.1). 수수료율 스냅샷의
- * 원천(MarketConfigService, D22)이 아직 미주입이라 §3.5 초기값 25bp(0.25%)를 가정했다.
- * MarketConfigService 주입 후에는 mock 스텁으로 25를 돌려주게 바꿀 것.
- *
- * <h2>의존성·엔티티 메서드 확정 후 추가할 케이스</h2>
- * <ol>
- *   <li><b>SELL 접수 — 보유 예약 (HoldingRepository 미주입):</b> 매도 수량만큼
- *       quantity→lockedQuantity 예약, 보유 부족(가용 quantity < 주문 수량)이면
- *       INSUFFICIENT_HOLDING 거절. 경계: 가용 10주에 매도 10주 접수는 허용, 11주는 거절.</li>
- *   <li><b>feeRateSnapshotBp 스냅샷 (D22):</b> MarketConfigService가 25를 주면 INSERT된
- *       주문의 feeRateSnapshotBp == 25. 접수 후 설정이 30으로 바뀌어도 기존 주문은 25 유지.</li>
- *   <li><b>기준가 = 직전 체결가 폴백:</b> 체결 이력이 있으면 validatePriceBand의 두 번째
- *       인자가 최근 Trade.price, 없으면 상장가 (D16).</li>
- *   <li><b>SUSPENDED 종목 신규 주문 거절 / 취소는 허용:</b> Player.status 검증은 프로덕션
- *       미구현("아직 미구현", DOMAIN-MODEL-MAP §4·§5.1)이고 전용 ErrorCode도 없다.</li>
- *   <li><b>취소 시 잔량만 예약 해제:</b> 10주 중 4주 체결된 BUY 취소 →
- *       잔량 6주 몫 예약만 해제(6 × 가격 × 1.0025 unit). 상태 확인은 Wallet 상태 변경
- *       메서드가 생겨야 단언 가능.</li>
- *   <li><b>자기교차 위임:</b> validateSelfCross 시그니처 확정 후, 접수 경로가 자기 활성
- *       반대 주문을 조회해 넘기는지 verify.</li>
- * </ol>
- */
-@Disabled("4단계: 주문 접수·취소·조회 서비스 구현 후 활성화")
+/** {@link OrderService}의 접수·예약·매칭·취소 조립을 검증한다. */
 class OrderServiceTest {
 
     private static final Instant FIXED_NOW = Instant.parse("2026-07-22T10:00:00Z");
@@ -79,13 +50,26 @@ class OrderServiceTest {
 
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
     private final OrderRepository orderRepository = mock(OrderRepository.class);
+    private final TradeRepository tradeRepository = mock(TradeRepository.class);
+    private final MemberRepository memberRepository = mock(MemberRepository.class);
     private final WalletRepository walletRepository = mock(WalletRepository.class);
+    private final HoldingRepository holdingRepository = mock(HoldingRepository.class);
+    private final MarketConfigService marketConfigService = mock(MarketConfigService.class);
     private final MatchingEngine matchingEngine = mock(MatchingEngine.class);
     private final OrderValidator orderValidator = mock(OrderValidator.class);
     private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
     private final OrderService service = new OrderService(
-            playerRepository, orderRepository, walletRepository, matchingEngine, orderValidator, clock);
+            playerRepository, orderRepository, tradeRepository, memberRepository, walletRepository, holdingRepository,
+            marketConfigService, matchingEngine, orderValidator, clock);
+
+    @BeforeEach
+    void setUp() {
+        Member member = mock(Member.class);
+        when(member.getId()).thenReturn(MEMBER_ID);
+        when(memberRepository.getReferenceById(MEMBER_ID)).thenReturn(member);
+        when(marketConfigService.getLong("fee_rate_bp")).thenReturn(25L);
+    }
 
     /** 상장가 1,000pt LISTED 종목을 락 조회 경로(findWithLockById, D21)로 스텁한다. */
     private Player listedPlayer() {
@@ -149,7 +133,9 @@ class OrderServiceTest {
             //          예약 필요액 = 11,000,000 × 1.0025(25bp) = 11,027,500 unit (§4.1)
             //          잔액을 딱 1 unit 모자라게: 11,027,499
             listedPlayer();
-            walletWithBalance(11_027_499L);
+            Wallet wallet = walletWithBalance(11_027_499L);
+            doThrow(new BusinessException(ErrorCode.INSUFFICIENT_BALANCE))
+                    .when(wallet).reserve(11_027_500L);
             OrderRequest request = new OrderRequest(PLAYER_ID, OrderSide.BUY, 1_100L, 10L);
 
             // when & then — 대금(11,000,000)만 검사하는 구현이면 여기서 초록이 나와버린다.
@@ -157,6 +143,7 @@ class OrderServiceTest {
             BusinessException ex = assertThrows(BusinessException.class,
                     () -> service.placeOrder(MEMBER_ID, request));
             assertEquals(ErrorCode.INSUFFICIENT_BALANCE, ex.getErrorCode());
+            verify(wallet).reserve(11_027_500L);
             verify(orderRepository, never()).save(any());
         }
 
@@ -165,7 +152,7 @@ class OrderServiceTest {
         void acceptsWhenBalanceExactlyCoversReservation() {
             // given — 예약 필요액과 정확히 같은 잔액 11,027,500 unit (경계의 통과 쪽)
             listedPlayer();
-            walletWithBalance(11_027_500L);
+            Wallet wallet = walletWithBalance(11_027_500L);
 
             // save는 id가 채워진 영속 인스턴스를 돌려준다(JPA 관례) — 서비스는 반환
             // 인스턴스를 써야 한다. 원본 인스턴스의 id는 null이라 응답을 못 만든다.
@@ -194,7 +181,12 @@ class OrderServiceTest {
             assertEquals(10L, inserted.getQuantity());
             assertEquals(10L, inserted.getRemainingQuantity());   // 접수 시점 잔량 = 전량
             assertEquals(OrderStatus.NEW, inserted.getStatus());
+            assertEquals(25, inserted.getFeeRateSnapshotBp());
             assertEquals(FIXED_NOW, inserted.getCreatedAt());
+            assertEquals(FIXED_NOW, inserted.getUpdatedAt());
+
+            verify(wallet).reserve(11_027_500L);
+            verify(orderValidator).validateSelfCross(OrderSide.BUY, 1_100L, null);
 
             // then ③ 접수와 매칭은 한 흐름 (D21) — 매칭이 반드시 호출된다
             verify(matchingEngine).match(any(Order.class));
@@ -204,6 +196,32 @@ class OrderServiceTest {
             assertEquals("NEW", response.status());
             assertEquals(0L, response.filledQuantity());
             assertEquals(10L, response.remainingQuantity());
+        }
+
+        @Test
+        @DisplayName("SELL 주문은 보유 수량을 예약하고 매칭을 시작한다")
+        void sellOrderReservesHolding() {
+            listedPlayer();
+            Holding holding = mock(Holding.class);
+            when(holdingRepository.findWithLockByMemberIdAndPlayerId(MEMBER_ID, PLAYER_ID))
+                    .thenReturn(Optional.of(holding));
+
+            Order persisted = mock(Order.class);
+            when(persisted.getId()).thenReturn(8L);
+            when(persisted.getStatus()).thenReturn(OrderStatus.NEW);
+            when(persisted.getQuantity()).thenReturn(10L);
+            when(persisted.getRemainingQuantity()).thenReturn(10L);
+            when(orderRepository.save(any(Order.class))).thenReturn(persisted);
+            when(matchingEngine.match(any(Order.class))).thenReturn(List.of());
+
+            OrderRequest request = new OrderRequest(PLAYER_ID, OrderSide.SELL, 1_100L, 10L);
+
+            OrderResponse response = service.placeOrder(MEMBER_ID, request);
+
+            verify(holding).reserve(10L);
+            verify(orderValidator).validateSelfCross(OrderSide.SELL, 1_100L, null);
+            verify(matchingEngine).match(any(Order.class));
+            assertEquals(new OrderResponse(8L, "NEW", 0L, 10L), response);
         }
     }
 
@@ -226,7 +244,13 @@ class OrderServiceTest {
             when(order.getQuantity()).thenReturn(10L);
             when(order.getRemainingQuantity()).thenReturn(remaining);
             when(order.getStatus()).thenReturn(status);
-            when(orderRepository.findById(7L)).thenReturn(Optional.of(order));
+            when(order.getFeeRateSnapshotBp()).thenReturn(25);
+            when(orderRepository.findPlayerIdByOrderId(7L)).thenReturn(Optional.of(PLAYER_ID));
+            when(orderRepository.findWithLockById(7L)).thenReturn(Optional.of(order));
+            if (status == OrderStatus.FILLED || status == OrderStatus.CANCELLED) {
+                doThrow(new BusinessException(ErrorCode.ORDER_NOT_CANCELABLE))
+                        .when(order).cancel(any());
+            }
             return order;
         }
 
@@ -274,10 +298,76 @@ class OrderServiceTest {
         void activeOrderCancels() {
             // given — 10주 중 4주 체결, 잔량 6주. 예약 해제량(6주 몫)의 상태 단언은
             // Wallet 상태 변경 메서드가 생긴 뒤 추가한다 (클래스 javadoc 5번 항목).
-            orderOwnedBy(MEMBER_ID, OrderStatus.PARTIALLY_FILLED, 6L);
-            walletWithBalance(0L);
+            Order order = orderOwnedBy(MEMBER_ID, OrderStatus.PARTIALLY_FILLED, 6L);
+            Wallet wallet = walletWithBalance(0L);
 
             assertDoesNotThrow(() -> service.cancelOrder(MEMBER_ID, 7L));
+            verify(order).cancel(FIXED_NOW);
+            verify(wallet).releaseReserved(6_616_500L);
+        }
+
+        @Test
+        @DisplayName("봇·선수의 활성 주문을 모두 취소하고 매수·매도 예약을 전액 해제한다")
+        void cancelsAllActiveOrdersForBotAndPlayer() {
+            Player assignedPlayer = listedPlayer();
+            Player otherPlayer = mock(Player.class);
+            when(otherPlayer.getId()).thenReturn(99L);
+
+            Order activeBuy = bulkOrder(
+                    11L, assignedPlayer, OrderSide.BUY, OrderStatus.NEW, 1_100L, 2L, 25);
+            Order activeSell = bulkOrder(
+                    12L, assignedPlayer, OrderSide.SELL, OrderStatus.PARTIALLY_FILLED, 900L, 4L, 25);
+            Order secondActiveBuy = bulkOrder(
+                    15L, assignedPlayer, OrderSide.BUY, OrderStatus.PARTIALLY_FILLED, 800L, 3L, 25);
+            Order secondActiveSell = bulkOrder(
+                    16L, assignedPlayer, OrderSide.SELL, OrderStatus.NEW, 950L, 6L, 25);
+            Order filled = bulkOrder(
+                    13L, assignedPlayer, OrderSide.BUY, OrderStatus.FILLED, 1_000L, 0L, 25);
+            Order otherPlayersOrder = bulkOrder(
+                    14L, otherPlayer, OrderSide.BUY, OrderStatus.NEW, 1_000L, 3L, 25);
+
+            when(orderRepository.findWithLockByMemberIdAndPlayerIdAndStatusInOrderByCreatedAtAscIdAsc(
+                    MEMBER_ID,
+                    PLAYER_ID,
+                    List.of(OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
+            )).thenReturn(List.of(activeBuy, activeSell, secondActiveBuy, secondActiveSell));
+
+            Wallet wallet = mock(Wallet.class);
+            Holding holding = mock(Holding.class);
+            when(walletRepository.findWithLockByMemberId(MEMBER_ID)).thenReturn(Optional.of(wallet));
+            when(holdingRepository.findWithLockByMemberIdAndPlayerId(MEMBER_ID, PLAYER_ID))
+                    .thenReturn(Optional.of(holding));
+
+            assertDoesNotThrow(() -> service.cancelActiveOrders(MEMBER_ID, PLAYER_ID));
+
+            verify(activeBuy).cancel(FIXED_NOW);
+            verify(activeSell).cancel(FIXED_NOW);
+            verify(secondActiveBuy).cancel(FIXED_NOW);
+            verify(secondActiveSell).cancel(FIXED_NOW);
+            verify(filled, never()).cancel(any());
+            verify(otherPlayersOrder, never()).cancel(any());
+            verify(wallet).releaseReserved(4_611_500L);
+            verify(holding).releaseReserved(10L);
+        }
+
+        private Order bulkOrder(
+                long orderId,
+                Player player,
+                OrderSide side,
+                OrderStatus status,
+                long price,
+                long remainingQuantity,
+                int feeRateSnapshotBp
+        ) {
+            Order order = mock(Order.class);
+            when(order.getId()).thenReturn(orderId);
+            when(order.getPlayer()).thenReturn(player);
+            when(order.getSide()).thenReturn(side);
+            when(order.getStatus()).thenReturn(status);
+            when(order.getPrice()).thenReturn(price);
+            when(order.getRemainingQuantity()).thenReturn(remainingQuantity);
+            when(order.getFeeRateSnapshotBp()).thenReturn(feeRateSnapshotBp);
+            return order;
         }
     }
 

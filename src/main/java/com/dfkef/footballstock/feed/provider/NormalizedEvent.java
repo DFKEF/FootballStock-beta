@@ -28,7 +28,9 @@ public record NormalizedEvent(
         String provider,
         String externalEventId,
         Long fixtureId,
-        long playerId,
+        Long externalPlayerId,
+        Long externalTeamId,
+        String playerName,
         EventType eventType,
         Integer minute,
         String supersedesExternalEventId

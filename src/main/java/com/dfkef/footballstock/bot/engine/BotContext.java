@@ -1,7 +1,7 @@
 package com.dfkef.footballstock.bot.engine;
 
-import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import java.util.List;
+import tools.jackson.databind.JsonNode;
 
 /**
  * 봇 하나가 보는 세계의 스냅샷.
@@ -12,20 +12,34 @@ import java.util.List;
  * <ul>
  *   <li>대상 선수 ID
  *   <li>기준가 = 최근 체결가, 없으면 상장가
- *   <li>가용 현금 ({@code balance} — 예약분 제외, 새 호가에 쓸 수 있는 돈)
- *   <li>가용 재고 ({@code quantity − lockedQuantity})
+ *   <li>취소 후 가용 현금과 같은 총 현금 ({@code balance + lockedBalance})
+ *   <li>취소 후 가용 재고와 같은 총 재고 ({@code quantity + lockedQuantity})
  *   <li>{@code bot_config.params} — halfSpread·quoteSize·targetInventory 등
  * </ul>
  * 가용 현금·재고가 필요한 이유는 수량 클램프다 — 자산을 넘는 호가를 내면
  * 체결 시점에 잔액 부족으로 실패하므로, 낼 수 있는 만큼만 낸다 (D44).
  *
  * @param botMemberId    이 컨텍스트를 받는 봇의 회원 ID
+ * @param playerId       이 봇이 담당하는 선수 ID
+ * @param referencePricePt 최근 체결가, 체결이 없으면 상장가(pt)
+ * @param availableBalanceUnit 예약되지 않아 새 매수 주문에 사용할 수 있는 잔액(unit)
+ * @param availableQuantity 예약되지 않아 새 매도 주문에 사용할 수 있는 수량
+ * @param params         {@code bot_config.params}를 파싱한 전략 파라미터
+ * @param externalTeamId 담당 선수의 경기 당시 외부 팀 ID. 경기 정보가 없으면 {@code null}
+ * @param ratingMilli    담당 선수의 라이브 평점 × 1,000. 아직 없으면 {@code null}
  * @param visibleEvents  이 봇에게 보이는 이벤트. D31의 핵심 — 이미
  *                       {@code receivedAt <= now - reactionLatency} 필터를 통과한
  *                       것만 담겨 있고, 봇 구현체는 이 필터의 존재 자체를 모른다
  */
 public record BotContext(
         long botMemberId,
-        List<PlayerMatchEvent> visibleEvents
+        long playerId,
+        long referencePricePt,
+        long availableBalanceUnit,
+        long availableQuantity,
+        JsonNode params,
+        Long externalTeamId,
+        Integer ratingMilli,
+        List<BotVisibleEvent> visibleEvents
 ) {
 }

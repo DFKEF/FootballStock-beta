@@ -1,12 +1,12 @@
 package com.dfkef.footballstock.market.service;
 
-import org.junit.jupiter.api.Disabled;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.any;
-import static org.mockito.Mockito.anyLong;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -17,81 +17,173 @@ import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Member;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
-/**
- * {@link MatchingEngine} — 체결 루프 (§6.2 LOOP, §4.2 체결 규칙, D21 우선순위 키).
- * <p>
- * <b>픽스처 제약:</b> {@code Order}·{@code Trade}는 protected 기본 생성자만 있고
- * 팩토리·세터가 없어 실체를 만들 수 없다. 주문 픽스처는 Mockito mock으로 getter만
- * 스텁했다. 또 반대편 최우선 호가를 가져오는 리포지토리 메서드
- * ({@code findBestCounterOrderForUpdate} — OrderRepository에 주석 TODO로만 존재)가
- * 아직 없어서, 호가장에 반대 주문을 "깔아두는" 스텁 자체가 불가능하다.
- * 그래서 지금 표현 가능한 것은 "빈 호가장" 케이스뿐이다.
- *
- * <h2>시그니처 확정 후 추가할 케이스 (반대편 호가 조회 메서드가 생기면)</h2>
- * 전부 손계산 오라클을 미리 적어둔다. 반대편 호가 스텁이 가능해지는 즉시 테스트로 승격할 것.
- * <ol>
- *   <li><b>체결가는 항상 maker 가격 (§4.2):</b> 매도 5,000pt 10주 대기 중 +
- *       매수 5,030pt 10주 진입 → 체결 1건, 가격 5,000pt(maker), 수량 10주.
- *       incoming(taker) 가격 5,030pt로 체결되면 안 된다.</li>
- *   <li><b>가격 우선:</b> 매도 5,000pt·5,020pt 대기 + 매수 5,030pt 진입 →
- *       5,000pt부터 체결 (매수는 낮은 매도호가부터). 반대로 매수 5,030·5,010 대기 +
- *       매도 5,000 진입 → 5,030pt부터 (매도는 높은 매수호가부터).</li>
- *   <li><b>시간 우선:</b> 같은 5,000pt 매도가 createdAt 10:00:00 / 10:00:01 두 건이면
- *       먼저 접수된 쪽부터.</li>
- *   <li><b>id tie-break (D21):</b> price·createdAt까지 같으면 id 작은 쪽부터 —
- *       (price, created_at, id) 3중 키.</li>
- *   <li><b>부분 체결과 잔량:</b> 매도 5,000pt 4주 대기 + 매수 5,030pt 10주 진입 →
- *       체결 4주(min(10, 4)), 매도 주문 FILLED(잔량 0), 매수 주문 잔량 6주로
- *       PARTIALLY_FILLED, 다음 최우선 호가로 루프 계속.</li>
- *   <li><b>교차하지 않으면 체결 없음:</b> 매도 최저가 5,100pt 대기 + 매수 5,030pt 진입 →
- *       5,030 &lt; 5,100 이므로 체결 0건, incoming은 잔량 그대로 호가장 대기.</li>
- *   <li><b>여러 건 연쇄 체결:</b> 매도 5,000pt 3주·5,010pt 3주 대기 + 매수 5,030pt 10주 →
- *       체결 2건(3주@5,000 + 3주@5,010), 잔량 4주 대기. 체결마다
- *       {@code tradeSettler.settle(...)} 호출 verify.</li>
- * </ol>
- * 체결 상태 갱신(remaining 감소, FILLED 전이)은 {@code Order}에 상태 변경 메서드가
- * 생겨야 mock verify 또는 실체 픽스처로 단언할 수 있다 — 현재는 공백.
- */
-@Disabled("4단계: 가격-시간 우선 매칭 엔진 구현 후 활성화")
+/** {@link MatchingEngine}의 최우선 호가 반복 체결과 주문 방향 매핑을 검증한다. */
 class MatchingEngineTest {
+
+    private static final long PLAYER_ID = 1L;
+    private static final Instant NOW = Instant.parse("2026-07-30T00:00:00Z");
 
     private final OrderRepository orderRepository = mock(OrderRepository.class);
     private final TradeRepository tradeRepository = mock(TradeRepository.class);
     private final TradeSettler tradeSettler = mock(TradeSettler.class);
-    private final MatchingEngine engine = new MatchingEngine(orderRepository, tradeRepository, tradeSettler);
+    private final MatchingEngine engine = new MatchingEngine(
+            orderRepository,
+            tradeRepository,
+            tradeSettler,
+            Clock.fixed(NOW, ZoneOffset.UTC)
+    );
 
     @Test
-    @Disabled("반대 주문 조회 API와 실제 체결 결과 테스트를 추가한 뒤 활성화")
-    @DisplayName("빈 호가장: 반대편 호가가 없으면 체결 0건 — 정산·체결 저장이 일어나지 않는다")
+    @DisplayName("반대편 주문이 없으면 체결 없이 빈 목록을 반환한다")
     void emptyBookProducesNoTrades() {
-        // given — 매수 주문 하나만 진입, 반대편(SELL) 호가는 아무것도 없음.
-        // 반대편 조회 쿼리 메서드가 아직 미확정이라 명시 스텁 대신 Mockito 기본값
-        // (빈 Optional/빈 List)에 의존한다. 쿼리 메서드 확정 후 명시 스텁으로 교체할 것.
-        Member buyer = mock(Member.class);
-        when(buyer.getId()).thenReturn(10L);
-        Player player = mock(Player.class);
-        when(player.getId()).thenReturn(1L);
-
-        Order incoming = mock(Order.class);
-        when(incoming.getId()).thenReturn(7L);
-        when(incoming.getMember()).thenReturn(buyer);
-        when(incoming.getPlayer()).thenReturn(player);
-        when(incoming.getSide()).thenReturn(OrderSide.BUY);
-        when(incoming.getPrice()).thenReturn(5_030L);
-        when(incoming.getQuantity()).thenReturn(10L);
+        Order incoming = order(10L, 100L, OrderSide.BUY, 5_030L, 10L);
         when(incoming.getRemainingQuantity()).thenReturn(10L);
+        when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, OrderSide.SELL.name(), 5_030L))
+                .thenReturn(Optional.empty());
 
-        // when
-        List<Trade> trades = engine.match(incoming);
+        List<Trade> result = engine.match(incoming);
 
-        // then — §6.2: best 없음 → 즉시 BREAK. 체결·정산 어느 쪽도 일어나면 안 된다.
-        assertNotNull(trades);
-        assertTrue(trades.isEmpty());
-        verify(tradeSettler, never()).settle(any(), any(), anyLong(), anyLong());
+        assertTrue(result.isEmpty());
+        verify(orderRepository).findBestCounterOrderForUpdate(
+                PLAYER_ID, OrderSide.SELL.name(), 5_030L);
         verify(tradeRepository, never()).save(any());
+        verify(tradeSettler, never()).settle(anyLong(), any(), any(), anyLong(), anyLong());
+    }
+
+    @Test
+    @DisplayName("BUY 주문은 maker인 SELL 가격으로 부분 체결하고 정확한 Trade를 저장한다")
+    void buyIncomingUsesSellMakerPrice() {
+        Order incoming = order(10L, 100L, OrderSide.BUY, 5_030L, 10L);
+        Order bestSell = order(20L, 200L, OrderSide.SELL, 5_000L, 4L);
+        when(incoming.getRemainingQuantity()).thenReturn(10L, 10L, 6L);
+        when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, OrderSide.SELL.name(), 5_030L))
+                .thenReturn(Optional.of(bestSell))
+                .thenReturn(Optional.empty());
+
+        Trade savedTrade = mock(Trade.class);
+        when(savedTrade.getId()).thenReturn(101L);
+        when(tradeRepository.save(any(Trade.class))).thenReturn(savedTrade);
+
+        List<Trade> result = engine.match(incoming);
+
+        assertEquals(List.of(savedTrade), result);
+        ArgumentCaptor<Trade> captor = ArgumentCaptor.forClass(Trade.class);
+        verify(tradeRepository).save(captor.capture());
+        Trade trade = captor.getValue();
+        assertEquals(PLAYER_ID, trade.getPlayerId());
+        assertEquals(10L, trade.getBuyOrderId());
+        assertEquals(20L, trade.getSellOrderId());
+        assertEquals(100L, trade.getBuyerId());
+        assertEquals(200L, trade.getSellerId());
+        assertEquals(5_000L, trade.getPrice());
+        assertEquals(4L, trade.getQuantity());
+        assertEquals(NOW, trade.getExecutedAt());
+        verify(tradeSettler).settle(101L, incoming, bestSell, 5_000L, 4L);
+        verify(incoming).fill(4L, NOW);
+        verify(bestSell).fill(4L, NOW);
+    }
+
+    @Test
+    @DisplayName("incoming 잔량이 maker보다 작으면 incoming 잔량만 체결하고 반복을 끝낸다")
+    void incomingQuantityCanBeSmallerThanMakerQuantity() {
+        Order incoming = order(10L, 100L, OrderSide.BUY, 5_030L, 4L);
+        Order bestSell = order(20L, 200L, OrderSide.SELL, 5_000L, 10L);
+        when(incoming.getRemainingQuantity()).thenReturn(4L, 4L, 0L);
+        when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, OrderSide.SELL.name(), 5_030L))
+                .thenReturn(Optional.of(bestSell));
+
+        Trade savedTrade = mock(Trade.class);
+        when(savedTrade.getId()).thenReturn(103L);
+        when(tradeRepository.save(any(Trade.class))).thenReturn(savedTrade);
+
+        List<Trade> result = engine.match(incoming);
+
+        assertEquals(List.of(savedTrade), result);
+        ArgumentCaptor<Trade> captor = ArgumentCaptor.forClass(Trade.class);
+        verify(tradeRepository).save(captor.capture());
+        assertEquals(4L, captor.getValue().getQuantity());
+        verify(tradeSettler).settle(103L, incoming, bestSell, 5_000L, 4L);
+        verify(incoming).fill(4L, NOW);
+        verify(bestSell).fill(4L, NOW);
+        verify(orderRepository).findBestCounterOrderForUpdate(
+                PLAYER_ID, OrderSide.SELL.name(), 5_030L);
+    }
+
+    @Test
+    @DisplayName("SELL 주문이 들어오면 대기 중인 BUY를 매수 주문으로 기록한다")
+    void sellIncomingMapsBuyAndSellCorrectly() {
+        Order incoming = order(30L, 300L, OrderSide.SELL, 4_900L, 10L);
+        Order bestBuy = order(40L, 400L, OrderSide.BUY, 5_000L, 10L);
+        when(incoming.getRemainingQuantity()).thenReturn(10L, 10L, 0L);
+        when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, OrderSide.BUY.name(), 4_900L))
+                .thenReturn(Optional.of(bestBuy));
+
+        Trade savedTrade = mock(Trade.class);
+        when(savedTrade.getId()).thenReturn(102L);
+        when(tradeRepository.save(any(Trade.class))).thenReturn(savedTrade);
+
+        engine.match(incoming);
+
+        ArgumentCaptor<Trade> captor = ArgumentCaptor.forClass(Trade.class);
+        verify(tradeRepository).save(captor.capture());
+        Trade trade = captor.getValue();
+        assertEquals(40L, trade.getBuyOrderId());
+        assertEquals(30L, trade.getSellOrderId());
+        assertEquals(400L, trade.getBuyerId());
+        assertEquals(300L, trade.getSellerId());
+        assertEquals(5_000L, trade.getPrice());
+        verify(tradeSettler).settle(102L, bestBuy, incoming, 5_000L, 10L);
+    }
+
+    @Test
+    @DisplayName("한 incoming 주문이 여러 maker 주문과 체결되면 Trade를 각각 저장한다")
+    void incomingCanMatchMultipleOrders() {
+        Order incoming = order(10L, 100L, OrderSide.BUY, 5_030L, 10L);
+        Order firstSell = order(20L, 200L, OrderSide.SELL, 5_000L, 4L);
+        Order secondSell = order(21L, 201L, OrderSide.SELL, 5_010L, 6L);
+        when(incoming.getRemainingQuantity()).thenReturn(10L, 10L, 6L, 6L, 0L);
+        when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, OrderSide.SELL.name(), 5_030L))
+                .thenReturn(Optional.of(firstSell))
+                .thenReturn(Optional.of(secondSell));
+
+        Trade firstTrade = mock(Trade.class);
+        Trade secondTrade = mock(Trade.class);
+        when(firstTrade.getId()).thenReturn(101L);
+        when(secondTrade.getId()).thenReturn(102L);
+        when(tradeRepository.save(any(Trade.class))).thenReturn(firstTrade, secondTrade);
+
+        List<Trade> result = engine.match(incoming);
+
+        assertEquals(List.of(firstTrade, secondTrade), result);
+        verify(tradeRepository, times(2)).save(any(Trade.class));
+        verify(tradeSettler).settle(101L, incoming, firstSell, 5_000L, 4L);
+        verify(tradeSettler).settle(102L, incoming, secondSell, 5_010L, 6L);
+        verify(incoming).fill(4L, NOW);
+        verify(incoming).fill(6L, NOW);
+    }
+
+    private Order order(long orderId, long memberId, OrderSide side, long price, long remainingQuantity) {
+        Player player = mock(Player.class);
+        when(player.getId()).thenReturn(PLAYER_ID);
+        Member member = mock(Member.class);
+        when(member.getId()).thenReturn(memberId);
+
+        Order order = mock(Order.class);
+        when(order.getId()).thenReturn(orderId);
+        when(order.getPlayer()).thenReturn(player);
+        when(order.getMember()).thenReturn(member);
+        when(order.getSide()).thenReturn(side);
+        when(order.getPrice()).thenReturn(price);
+        when(order.getRemainingQuantity()).thenReturn(remainingQuantity);
+        return order;
     }
 }

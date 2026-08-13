@@ -1,11 +1,11 @@
 package com.dfkef.footballstock.feed.domain;
 
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
 import jakarta.persistence.*;
-
 import java.time.Instant;
-import java.util.List;
-
 import lombok.AccessLevel;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
@@ -73,4 +73,75 @@ public class Fixture {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private FixtureStatus status;
+
+    @Builder
+    private Fixture(String provider, String externalFixtureId, String competition,
+                    String homeTeam, String awayTeam, Instant kickoffAt, FixtureStatus status) {
+        this.provider = provider;
+        this.externalFixtureId = externalFixtureId;
+        this.competition = competition;
+        this.homeTeam = homeTeam;
+        this.awayTeam = awayTeam;
+        this.kickoffAt = kickoffAt;
+        this.status = status;
+    }
+
+    /**
+     * FT 신호를 받아 경기를 종료 상태로 바꾼다.
+     * <p>
+     * 정상 종료가 아니라 끝난 경기({@code VOID})와 이미 정산된 경기({@code SETTLED})는
+     * 되돌리지 않는다 — 아무도 안 뛴 경기에 전원 0점 배당이 확정되는 것을 막는다.
+     */
+    public void finish() {
+        if (status == FixtureStatus.VOID || status == FixtureStatus.SETTLED) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        this.status = FixtureStatus.FINISHED;
+    }
+
+    /** 킥오프 신호를 받아 예정 경기를 라이브 상태로 바꾼다. */
+    public void markLive() {
+        if (status == FixtureStatus.LIVE) {
+            return;
+        }
+        if (status != FixtureStatus.SCHEDULED) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        this.status = FixtureStatus.LIVE;
+    }
+
+    /** 취소·연기·중단 신호를 받아 자동 배당하지 않는 종료 상태로 바꾼다. */
+    public void markVoid() {
+        if (status == FixtureStatus.VOID) {
+            return;
+        }
+        if (status == FixtureStatus.FINISHED || status == FixtureStatus.SETTLED) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        this.status = FixtureStatus.VOID;
+    }
+
+    /** 킥오프 전에 확정한 odds와 계산된 홈·원정 난이도 가중치를 한 번만 저장한다. */
+    public void snapshotOdds(long homeWinOddsMilli, long drawOddsMilli, long awayWinOddsMilli,
+                             long homeDifficultyWeightMilli, long awayDifficultyWeightMilli,
+                             String oddsSource, Instant snapshottedAt) {
+        if (homeWinOddsMilli <= 1_000 || drawOddsMilli <= 1_000 || awayWinOddsMilli <= 1_000
+                || oddsSource == null || oddsSource.isBlank()) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+        if (oddsSnapshottedAt != null || !snapshottedAt.isBefore(kickoffAt)) {
+            throw new BusinessException(ErrorCode.ODDS_SNAPSHOT_NOT_ALLOWED);
+        }
+
+        this.homeWinOddsMilli = homeWinOddsMilli;
+        this.drawOddsMilli = drawOddsMilli;
+        this.awayWinOddsMilli = awayWinOddsMilli;
+        this.homeDifficultyWeightMilli = homeDifficultyWeightMilli;
+        this.awayDifficultyWeightMilli = awayDifficultyWeightMilli;
+        this.oddsSource = oddsSource;
+        this.oddsSnapshottedAt = snapshottedAt;
+    }
 }

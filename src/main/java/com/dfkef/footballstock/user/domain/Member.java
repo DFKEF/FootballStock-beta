@@ -35,7 +35,7 @@ public class Member {
     @Column(nullable = false)
     private Role role;
 
-    @Column
+    @Column(name = "profile_img_url")
     private String profileImgURL;
 
     /**

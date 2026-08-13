@@ -23,6 +23,9 @@ public class ValueInvestorStrategy implements BotStrategy {
      */
     @Override
     public List<OrderIntent> evaluate(BotContext ctx) {
+
+
+
         throw new UnsupportedOperationException("TODO 5단계");
     }
 }

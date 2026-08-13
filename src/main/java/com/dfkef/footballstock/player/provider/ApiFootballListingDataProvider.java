@@ -69,7 +69,7 @@ public class ApiFootballListingDataProvider implements ListingDataProvider {
     public List<TransferRecord> fetchTransfers(long apiFootballPlayerId) {
         return fetch("/transfers?player={player}", apiFootballPlayerId)
                 .path("response").path(0).path("transfers")
-                .values().parallelStream()
+                .values().stream()
                 .map(node -> new TransferRecord(
                         LocalDate.parse(node.path("date").asString()),
                         node.path("teams").path("out").path("id").asLong(),

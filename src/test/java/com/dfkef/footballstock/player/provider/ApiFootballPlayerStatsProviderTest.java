@@ -2,6 +2,7 @@ package com.dfkef.footballstock.player.provider;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.http.HttpMethod.GET;
 import static org.springframework.test.web.client.ExpectedCount.once;
@@ -15,9 +16,7 @@ import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider.SeasonC
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -49,6 +48,21 @@ class ApiFootballPlayerStatsProviderTest {
     }
 
     @Test
+    @DisplayName("선수 ID로 시즌 목록을 요청하고 정수 배열을 그대로 반환한다")
+    void fetchesPlayerSeasons() {
+        server.expect(once(), requestTo("/players/seasons?player=276"))
+                .andExpect(method(GET))
+                .andRespond(withSuccess("""
+                        {
+                          "errors": [],
+                          "response": [2020, 2022, 2024, 2025]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        assertEquals(List.of(2020, 2022, 2024, 2025), provider.fetchSeasons(276L));
+    }
+
+    @Test
     @DisplayName("선수와 시즌으로 요청하고 현재 구현된 시즌 통계 필드를 매핑한다")
     void mapsImplementedSeasonStatsFields() {
         expectSuccessfulResponse(276L, 2024, responseWithStatistics(
@@ -73,9 +87,9 @@ class ApiFootballPlayerStatsProviderTest {
     }
 
     @ParameterizedTest(name = "season={0}")
-    @ValueSource(ints = {2022, 2024})
-    @DisplayName("무료 티어 시즌 범위의 양 끝값을 요청할 수 있다")
-    void acceptsSupportedSeasonBoundaries(int season) {
+    @ValueSource(ints = {2021, 2025})
+    @DisplayName("과거에 관찰한 무료 플랜 시즌 범위를 코드에 고정하지 않는다")
+    void forwardsRequestedSeasonWithoutHardcodedPlanWindow(int season) {
         expectSuccessfulResponse(276L, season, emptyResponse(276L, season));
 
         assertEquals(List.of(), provider.fetchSeasonStats(276L, season));
@@ -128,13 +142,49 @@ class ApiFootballPlayerStatsProviderTest {
     }
 
     @Test
-    @DisplayName("출전 기록이 있는데 평균 평점이 없으면 실패시킨다")
-    void rejectsMissingRatingForAppearedCompetition() {
+    @DisplayName("출전 기록이 있는데 평균 평점 필드가 없으면 null을 보존한다")
+    void preservesMissingRatingForListingPolicy() {
         expectSuccessfulResponse(276L, 2024, responseWithStatistics(
                 276L,
                 2024,
                 statisticsWithoutRating()
         ));
+
+        SeasonCompetitionStats result = provider.fetchSeasonStats(276L, 2024).getFirst();
+
+        assertEquals(31, result.appearances());
+        assertNull(result.avgRatingMilli());
+    }
+
+    @Test
+    @DisplayName("출전 기록이 있는데 평균 평점이 명시적 null이면 null을 보존한다")
+    void preservesExplicitNullRatingForListingPolicy() {
+        expectSuccessfulResponse(276L, 2024, responseWithStatistics(
+                276L,
+                2024,
+                statisticsWithoutRating()
+                        .replace("\"minutes\": 2556", "\"minutes\": 2556, \"rating\": null")
+        ));
+
+        SeasonCompetitionStats result = provider.fetchSeasonStats(276L, 2024).getFirst();
+
+        assertEquals(31, result.appearances());
+        assertNull(result.avgRatingMilli());
+    }
+
+    @Test
+    @DisplayName("HTTP 200 응답에 API 오류가 담겨 있으면 실패시킨다")
+    void rejectsApiErrorEnvelope() {
+        expectSuccessfulResponse(276L, 2024, """
+                {
+                  "get": "players",
+                  "parameters": {"id": "276", "season": "2024"},
+                  "errors": {"season": "Free plan access error"},
+                  "results": 0,
+                  "paging": {"current": 1, "total": 1},
+                  "response": []
+                }
+                """);
 
         assertThrows(
                 IllegalStateException.class,
@@ -143,55 +193,18 @@ class ApiFootballPlayerStatsProviderTest {
     }
 
     @Test
-    @DisplayName("출전 기록이 있는데 평균 평점이 null이면 실패시킨다")
-    void rejectsNullRatingForAppearedCompetition() {
+    @DisplayName("평점 문자열이 숫자가 아니면 0으로 대체하지 않고 실패시킨다")
+    void rejectsInvalidRating() {
         expectSuccessfulResponse(276L, 2024, responseWithStatistics(
                 276L,
                 2024,
-                statisticsWithoutRating()
-                        .replace("\"minutes\": 2556", "\"minutes\": 2556, \"rating\": null")
+                standardStatistics(39, "Premier League", "not-a-number")
         ));
 
         assertThrows(
                 IllegalStateException.class,
                 () -> provider.fetchSeasonStats(276L, 2024)
         );
-    }
-
-    @Nested
-    @Disabled("3단계: 남은 API-Football 응답 검증과 실패 정책 구현 후 활성화")
-    @DisplayName("3단계 미구현 계약")
-    class FutureFetchSeasonStatsSpec {
-
-        @ParameterizedTest(name = "season={0}")
-        @ValueSource(ints = {2021, 2025})
-        @DisplayName("무료 티어 시즌 범위를 벗어나면 HTTP 호출 전에 거부한다")
-        void rejectsUnsupportedSeasonBeforeRequest(int season) {
-            assertThrows(
-                    IllegalArgumentException.class,
-                    () -> provider.fetchSeasonStats(276L, season)
-            );
-        }
-
-        @Test
-        @DisplayName("HTTP 200 응답에 API 오류가 담겨 있으면 실패시킨다")
-        void rejectsApiErrorEnvelope() {
-            expectSuccessfulResponse(276L, 2024, """
-                    {
-                      "get": "players",
-                      "parameters": {"id": "276", "season": "2024"},
-                      "errors": {"season": "Free plan access error"},
-                      "results": 0,
-                      "paging": {"current": 1, "total": 1},
-                      "response": []
-                    }
-                    """);
-
-            assertThrows(
-                    IllegalStateException.class,
-                    () -> provider.fetchSeasonStats(276L, 2024)
-            );
-        }
     }
 
     private void expectSuccessfulResponse(long playerId, int season, String body) {

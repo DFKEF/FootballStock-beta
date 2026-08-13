@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.feed.api;
 
 import com.dfkef.footballstock.feed.provider.ReplayProvider;
+import com.dfkef.footballstock.feed.service.ReplayBasedSyncService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -13,6 +14,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminReplayController {
 
     private final ReplayProvider replayProvider;
+    private final ReplayBasedSyncService replayBasedSyncService;
+
+    @PostMapping("/api/admin/replay/prepare")
+    public long prepare(@RequestParam String fixtureFileName) {
+        return replayBasedSyncService.prepareFromFixtureFile(fixtureFileName);
+    }
 
     @PostMapping("/api/admin/replay/{fixtureId}/start")
     public void start(@PathVariable long fixtureId, @RequestParam(defaultValue = "30") int speed) {

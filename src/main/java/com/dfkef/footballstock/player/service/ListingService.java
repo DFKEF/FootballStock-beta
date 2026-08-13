@@ -180,7 +180,7 @@ public class ListingService {
         // 시즌별 ΣS* 계산 -> List에 저장
         // 더 최신 시즌을 앞으로 오게 설정
         List<SeasonAdjustedScoreSummary> adjustedStatScores = new ArrayList<>(
-                prevSeasons.parallelStream().map(seasonYear -> {
+                prevSeasons.stream().map(seasonYear -> {
                             Long adjustedSumScoreMilli = adjustedScoreSumMilliMap.get(seasonYear);
                             Integer teamGames = teamGamesMap.get(seasonYear);
 
@@ -209,6 +209,7 @@ public class ListingService {
         Player player = playerRepository.save(Player.builder()
                 .externalPlayerId(playerId)
                 .name(request.name())
+                .photoUrl(request.photoUrl())
                 .team(request.team())
                 .position(request.position())
                 .marketValueEurM(request.marketValueEurM())

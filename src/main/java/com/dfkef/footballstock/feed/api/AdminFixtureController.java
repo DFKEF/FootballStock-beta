@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.feed.api;
 
 import com.dfkef.footballstock.feed.provider.NormalizedEvent;
+import com.dfkef.footballstock.feed.provider.FixtureOddsProvider.OddsQuote;
 import com.dfkef.footballstock.feed.service.EventIngestService;
 import com.dfkef.footballstock.feed.service.FixtureSyncService.FixtureDraft;
 import com.dfkef.footballstock.feed.service.ManualSyncService;
@@ -23,8 +24,8 @@ public class AdminFixtureController {
     /**
      * 경기를 수기로 등록한다 — {@code ManualSyncService}의 REST 입구.
      * <p>
-     * TODO 5단계: {@link ManualSyncService#registerFixture}로 위임하고
-     * 생성된 fixture ID를 반환. 같은 정본 번호 재등록은 UNIQUE 위반으로
+     * {@link ManualSyncService#registerFixture}로 위임하고 생성된 fixture ID를 반환한다.
+     * 같은 정본 번호 재등록은 UNIQUE 위반으로
      * 실패한다 — 조용히 덮어쓰지 않는다 (§5).
      *
      * @param draft 등록할 경기 정보 (정본 번호·대회·팀·킥오프)
@@ -32,13 +33,13 @@ public class AdminFixtureController {
      */
     @PostMapping("/api/admin/fixtures")
     public long registerFixture(@RequestBody FixtureDraft draft) {
-        throw new UnsupportedOperationException("TODO 5단계");
+        return manualSyncService.registerFixture(draft);
     }
 
     /**
      * 이벤트를 수기로 입력한다.
      * <p>
-     * TODO 5단계: {@code provider = MANUAL}로 강제하고 {@code fixtureId = id}를
+     * TODO 23번: {@code provider = MANUAL}로 강제하고 {@code fixtureId = id}를
      * 주입한 사본으로 {@link EventIngestService#ingest} 호출.
      *
      * @param id    대상 경기 ID
@@ -46,33 +47,31 @@ public class AdminFixtureController {
      */
     @PostMapping("/api/admin/fixtures/{id}/events")
     public void postEvent(@PathVariable long id, @RequestBody NormalizedEvent event) {
-        throw new UnsupportedOperationException("TODO 5단계");
+        throw new UnsupportedOperationException("TODO 23번");
     }
 
     /**
      * 킥오프 전 1X2 odds를 스냅샷한다 (D36 — Manual odds 입력 경로).
      * <p>
-     * TODO 5단계: odds 3종을 받아 {@code FixtureWeightCalculator}로 홈·원정 {@code w}를
-     * 계산해 fixture에 스냅샷. 킥오프 이후 요청은 거절할 것 (소급 조작 차단 — 시간 판정은
-     * 주입된 Clock으로).
+     * odds 3종을 받아 홈·원정 {@code w}와 함께 fixture에 스냅샷한다.
      *
      * @param id 대상 경기 ID
      */
     @PostMapping("/api/admin/fixtures/{id}/odds")
-    public void snapshotOdds(@PathVariable long id /* TODO odds 3종 요청 DTO */) {
-        throw new UnsupportedOperationException("TODO 5단계");
+    public void snapshotOdds(@PathVariable long id, @RequestBody OddsQuote odds) {
+        manualSyncService.snapshotOdds(id, odds);
     }
 
     /**
      * 경기 종료(FT)를 수기로 선언한다 — Manual 경로의 FT 신호.
      * <p>
-     * TODO 5단계: {@link EventIngestService#onFullTime}으로 위임.
+     * TODO 23번: {@link EventIngestService#onFullTime}으로 위임.
      * 배당락 기준 시각이 이 호출의 커밋 시각이 된다 (onFullTime javadoc 참조).
      *
      * @param id 종료를 선언할 경기 ID
      */
     @PostMapping("/api/admin/fixtures/{id}/full-time")
     public void declareFullTime(@PathVariable long id) {
-        throw new UnsupportedOperationException("TODO 5단계");
+        throw new UnsupportedOperationException("TODO 23번");
     }
 }

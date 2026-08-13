@@ -1,34 +1,132 @@
 package com.dfkef.footballstock.feed.service;
 
+import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
+import com.dfkef.footballstock.feed.provider.ApiFootballEventProvider;
+import com.dfkef.footballstock.feed.provider.ApiFootballFixtureStatusProvider;
+import com.dfkef.footballstock.feed.provider.ApiFootballMatchStatProvider;
+import com.dfkef.footballstock.feed.provider.MatchStatProvider.StatLine;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/**
- * 라이브 폴링의 심장박동 — <b>스트레치 (D29)</b>. 인터페이스 없음: 외부 소스가
- * 아니라 우리 오케스트레이션이고, 끌 때는 교체가 아니라 프로필/설정으로 끈다.
- * <p>
- * 이게 필요한 건 API-Football뿐이다. Replay는 자기 타이머로, Manual은 관리자
- * REST로 이벤트를 <b>밀어넣지만</b>(push), API-Football은 물어봐야만 데이터가
- * 오는(pull) 소스라 주기적으로 깨워주는 쪽이 따로 있어야 한다.
- */
+/** API-Football 경기 상태·스탯·이벤트를 5분 주기로 수집한다. */
+@Slf4j
 @Component
+@RequiredArgsConstructor
 public class LiveEventPollingScheduler {
 
-    // TODO 5단계 이후 스트레치 (D29): FixtureRepository, ApiFootballEventProvider 주입
+    private static final long POLLING_INTERVAL_MILLIS = 300_000L;
+    private static final Duration KICKOFF_LOOK_BEHIND = Duration.ofHours(4);
+    private static final Duration KICKOFF_LOOK_AHEAD = Duration.ofHours(1);
+
+    private final FixtureRepository fixtureRepository;
+    private final ApiFootballFixtureStatusProvider fixtureStatusProvider;
+    private final ApiFootballMatchStatProvider matchStatProvider;
+    private final ApiFootballEventProvider eventProvider;
+    private final EventIngestService eventIngestService;
+    private final BotContextFactory botContextFactory;
+    private final Clock clock;
 
     /**
-     * LIVE 경기를 폴링한다.
-     * <p>
-     * TODO 5단계 이후 스트레치 (D29): {@code @Scheduled(fixedDelay = ...)} — 주기 3~5분,
-     * 값은 {@code market_config}로 외부화.
-     * <ol>
-     *   <li>{@code status = LIVE}인 fixture 조회 — 없으면 즉시 반환 (쿼터 절약)
-     *   <li>각 경기를 {@code ApiFootballEventProvider.pollFixture}로 폴링
-     *   <li>FT 판정도 이 루프에서 — 종료 감지 시 fixture를 {@code FINISHED}로
-     *       바꾸는 ingest 경로를 태운다
-     * </ol>
-     * 시간 판정은 주입된 Clock 경유 (§6.4).
-     */
+     * API 경기의 상태를 먼저 갱신한 뒤 LIVE 경기의 스탯과 이벤트를 차례로 수집한다.<br>
+     * 스탯 실패는 이벤트 수집을 막지 않고, 경기 하나의 실패도 다른 경기에 전파하지 않는다.
+    */
+    @Scheduled(fixedDelay = POLLING_INTERVAL_MILLIS)
     public void pollLiveFixtures() {
-        throw new UnsupportedOperationException("TODO 5단계 이후 스트레치 (D29)");
+        Instant now = clock.instant();
+        Instant kickoffFrom = now.minus(KICKOFF_LOOK_BEHIND);
+        Instant kickoffTo = now.plus(KICKOFF_LOOK_AHEAD);
+
+        // API 경기 중 폴링 상태와 킥오프 시간창에 든 후보만 DB에서 읽는다.
+        List<Fixture> fixtureList = fixtureRepository.findByProviderAndStatusInAndKickoffAtBetween(
+                "API_FOOTBALL",
+                List.of(FixtureStatus.SCHEDULED, FixtureStatus.LIVE),
+                kickoffFrom,
+                kickoffTo
+        );
+        if (fixtureList.isEmpty()) {
+            return;
+        }
+
+        // 이번 폴링 후보의 최신 상태를 API 한도에 맞춰 묶음 조회한다.
+        Map<String, FixtureStatus> statusMap = fixtureStatusProvider.fetchStatuses(
+                fixtureList.stream().map(Fixture::getExternalFixtureId).toList());
+
+        // 경기 하나의 실패가 나머지 경기 수집을 중단시키지 않도록 개별 처리한다.
+        fixtureList.forEach(fixture -> {
+            try {
+                pollFixture(fixture, statusMap.get(fixture.getExternalFixtureId()), now);
+            } catch (RuntimeException exception) {
+                log.warn("Live fixture poll failed. fixtureId={}", fixture.getId(), exception);
+            }
+        });
+    }
+
+    private void pollFixture(Fixture fixture, FixtureStatus polledStatus, Instant receivedAt) {
+        if (polledStatus == null) {
+            log.warn("API-Football fixture status missing. fixtureId={}", fixture.getId());
+            return;
+        }
+
+        // VOID는 배당 경로를 타지 않고 평점 스냅샷만 지운다.
+        if (polledStatus == FixtureStatus.VOID) {
+            fixture.markVoid();
+            fixtureRepository.save(fixture);
+            botContextFactory.clearFixture(fixture.getId());
+            return;
+        }
+
+        /*
+            경기 종료 상태
+                : 종료 직전 스탯과 이벤트까지 받은 뒤 FT 보유 스냅샷을 확정한다.
+        */
+        if (polledStatus == FixtureStatus.FINISHED) {
+            pollStats(fixture, receivedAt);
+            eventProvider.pollFixture(fixture.getId());
+            try {
+                eventIngestService.onFullTime(fixture.getId());
+            } finally {
+                botContextFactory.clearFixture(fixture.getId());
+            }
+            return;
+        }
+
+        // 예정 경기에는 라이브 데이터가 없으므로 상태 전이 없이 다음 후보로 넘어간다.
+        if (polledStatus != FixtureStatus.LIVE) {
+            return;
+        }
+
+        // API가 LIVE를 알린 경기를 내부 상태에도 반영해 다음 폴링 후보로 유지한다.
+        fixture.markLive();
+        fixtureRepository.save(fixture);
+
+        // 팀·평점을 이벤트보다 먼저 공급해 지연 0초 봇도 첫 이벤트를 올바른 팀으로 판단한다.
+        pollStats(fixture, receivedAt);
+        eventProvider.pollFixture(fixture.getId());
+    }
+
+    private void pollStats(Fixture fixture, Instant receivedAt) {
+        try {
+            // 선수별 최신 팀·평점을 읽어 봇이 공유하는 라이브 스냅샷으로 공급한다.
+            List<StatLine> statLineList = matchStatProvider.fetchLiveStats(fixture);
+            statLineList.forEach(statLine -> botContextFactory.updateRating(
+                    fixture.getId(),
+                    statLine.externalPlayerId(),
+                    statLine.externalTeamId(),
+                    statLine.ratingMilli(),
+                    receivedAt
+            ));
+        } catch (RuntimeException exception) {
+            log.warn("Live match stat poll failed. fixtureId={}", fixture.getId(), exception);
+        }
     }
 }

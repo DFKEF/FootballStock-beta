@@ -1,6 +1,5 @@
 package com.dfkef.footballstock.economy.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -57,7 +56,6 @@ import org.mockito.invocation.Invocation;
  *   <li>빈 lines 거부 여부 — 문서에 규정이 없어 명세하지 않았다
  * </ul>
  */
-//@Disabled("3단계: 거래 기록 서비스 구현 후 활성화")
 class AccountTransactionServiceTest {
 
     private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");

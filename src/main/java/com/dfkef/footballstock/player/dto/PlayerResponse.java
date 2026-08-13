@@ -5,6 +5,7 @@ package com.dfkef.footballstock.player.dto;
  *
  * @param id 선수 ID
  * @param name 선수 이름
+ * @param photoUrl 선수 사진 URL
  * @param team 현재 소속팀
  * @param position 표시용 포지션
  * @param listingPricePt 상장가(pt)
@@ -15,6 +16,7 @@ package com.dfkef.footballstock.player.dto;
 public record PlayerResponse(
         long id,
         String name,
+        String photoUrl,
         String team,
         String position,
         long listingPricePt,

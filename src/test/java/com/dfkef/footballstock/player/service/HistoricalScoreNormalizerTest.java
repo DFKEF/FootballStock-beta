@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.player.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.dfkef.footballstock.player.domain.CompetitionType;
 import com.dfkef.footballstock.player.service.StatScoreCalculator.StatScore;
@@ -65,5 +66,26 @@ class HistoricalScoreNormalizerTest {
 
         // 26,000 + floorDiv(173,000×797, 1000) = 26,000 + 137,881
         assertEquals(163_881L, normalizer.adjustedTotalMilli(raw, c));
+    }
+
+    @Test
+    @DisplayName("국내 컵은 국내 리그 강도와 대회 factor를 함께 적용하고 내림한다")
+    void domesticCupCombinesLeagueStrengthAndCompetitionFactor() {
+        assertEquals(677L, normalizer.coefficientFor(
+                CompetitionType.DOMESTIC_CUP_PRIMARY, 797L, 850L));
+    }
+
+    @Test
+    @DisplayName("UEFA 대회는 소속 국내 리그 강도를 무시하고 대회 factor만 사용한다")
+    void uefaCompetitionUsesOnlyCompetitionFactor() {
+        assertEquals(1_100L, normalizer.coefficientFor(
+                CompetitionType.UEFA_CHAMPIONS_LEAGUE, 500L, 1_100L));
+    }
+
+    @Test
+    @DisplayName("E[S]0 제외 대회가 계수 계산까지 들어오면 실패한다")
+    void excludedCompetitionMustBeFilteredBeforeNormalization() {
+        assertThrows(IllegalStateException.class, () -> normalizer.coefficientFor(
+                CompetitionType.EXCLUDED_FROM_ES0, 797L, 1_000L));
     }
 }

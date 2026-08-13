@@ -21,11 +21,25 @@ CREATE TABLE wallet
     FOREIGN KEY (member_id) REFERENCES member (id)
 );
 
+-- ERD에 추가해야함 (3)
+-- 일별 마감 총자산 (D18) — 일일 리더보드의 분모와 대시보드 자산 추이가 같이 쓴다.
+-- 마감은 UTC 00:00이고 snapshot_date는 그 직전 UTC 날짜다.
+-- 시장조성 봇도 적재한다 — 순위에서만 빼고, 유동성 공급 비용 시계열은 남긴다 (D44).
+CREATE TABLE member_daily_asset_snapshot
+(
+    member_id     BIGINT NOT NULL,
+    snapshot_date DATE   NOT NULL,
+    total_asset   BIGINT NOT NULL,
+    PRIMARY KEY (member_id, snapshot_date),
+    FOREIGN KEY (member_id) REFERENCES member (id)
+);
+
 CREATE TABLE player
 (
     id                 BIGINT       NOT NULL AUTO_INCREMENT,
     external_player_id BIGINT       UNIQUE,
     name               VARCHAR(255) NOT NULL,
+    photo_url          VARCHAR(255),
     team               VARCHAR(255) NOT NULL,
     position           VARCHAR(20)  NOT NULL,
     market_value_eur_m INT          NOT NULL,
@@ -72,10 +86,13 @@ CREATE TABLE orders
     quantity             BIGINT      NOT NULL,
     remaining_quantity   BIGINT      NOT NULL,
     status               VARCHAR(20) NOT NULL,
+    -- 아직 살아있는 주문이면 1 — 조회 조건에서만 쓰므로 엔티티에는 매핑하지 않는다
+    is_open              TINYINT(1) AS (status IN ('NEW', 'PARTIALLY_FILLED')) VIRTUAL,
     fee_rate_snapshot_bp INT         NOT NULL,
     created_at           DATETIME(6) NOT NULL,
     updated_at           DATETIME(6) NOT NULL,
     PRIMARY KEY (id),
+    KEY idx_orders_matching (player_id, side, is_open, price, created_at, id),
     FOREIGN KEY (member_id) REFERENCES member (id),
     FOREIGN KEY (player_id) REFERENCES player (id)
 );
@@ -125,7 +142,11 @@ CREATE TABLE account_transaction
     PRIMARY KEY (id),
     FOREIGN KEY (member_id) REFERENCES member (id),
     FOREIGN KEY (player_id) REFERENCES player (id),
-    CHECK (account_type = 'USER' = member_id IS NOT NULL)
+    CHECK (
+        (account_type = 'USER' AND member_id IS NOT NULL)
+            OR
+        (account_type <> 'USER' AND member_id IS NULL)
+        )
 );
 
 CREATE TABLE fixture
@@ -180,7 +201,13 @@ CREATE TABLE player_match_event
     provider            VARCHAR(30)  NOT NULL,
     external_event_id   VARCHAR(255) NOT NULL,
     fixture_id          BIGINT,
-    player_id           BIGINT       NOT NULL,
+    -- 상장된 선수와 연결될 때만 채운다. 미상장 선수의 이벤트도 버리지 않고 null로 저장한다
+    player_id           BIGINT,
+    -- 경기 당시 이벤트 대상의 스냅샷. 미상장 선수 식별·폴링 diff·정정 연결에 쓴다
+    external_player_id  BIGINT,
+    -- 경기 당시 소속 팀 스냅샷. 뉴스 이벤트는 팀이 없으므로 null이다
+    external_team_id    BIGINT,
+    player_name         VARCHAR(255),
     event_type          VARCHAR(20)  NOT NULL,
     minute              INT,
     version             INT          NOT NULL,

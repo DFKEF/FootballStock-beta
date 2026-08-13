@@ -1,14 +1,15 @@
 package com.dfkef.footballstock.market.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.market.domain.OrderSide;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -23,18 +24,8 @@ import org.junit.jupiter.params.provider.CsvSource;
  * 내림/올림 규칙이 문서에 없다. 그래서 여기서는 30%가 pt 정수로 정확히 떨어지는
  * 기준가(1,000 / 5,030)만 사용했다. 소수 경계 규칙이 확정되면 케이스를 추가할 것.
  *
- * <h2>시그니처 확정 후 추가할 케이스 — validateSelfCross</h2>
- * 현재 시그니처 {@code validateSelfCross(long memberId, long price)}에는 자기 활성
- * 반대 주문 정보가 없어 아무 판정도 표현할 수 없다 (프로덕션 TODO에도 "시그니처에
- * 활성 반대 주문 정보를 추가"라고 명시됨). 시그니처 확정 후 추가할 케이스:
- * <ul>
- *   <li>자기 매도 최저가 900pt 활성 상태에서 매수 900pt 접수 → SELF_CROSS_ORDER
- *       (경계: 매수가 == 자기 매도가도 교차, §4.1 "자기 매수가 ≥ 자기 매도가")</li>
- *   <li>같은 상황에서 매수 899pt → 허용 (경계 바로 아래)</li>
- *   <li>자기 매수 최고가 900pt 활성 상태에서 매도 900pt → 거절 / 901pt → 허용</li>
- *   <li>반대 주문이 전부 다른 회원 것이면 어떤 가격도 자기 교차 아님</li>
- *   <li>자기 반대 주문이 FILLED/CANCELLED(비활성)뿐이면 교차 아님</li>
- * </ul>
+ * 자기 교차 메서드는 호출부가 같은 회원·같은 종목의 활성 반대 주문 최우선가만
+ * 넘긴다는 계약을 전제로, 접수 가격이 그 가격에 닿거나 넘어서는 경계를 판정한다.
  *
  * <h2>이 클래스에 없는 검증 (다른 곳 담당)</h2>
  * <ul>
@@ -45,7 +36,6 @@ import org.junit.jupiter.params.provider.CsvSource;
  *       메서드·에러 코드가 생기면 테스트 추가할 것 (취소는 SUSPENDED여도 허용)</li>
  * </ul>
  */
-@Disabled("4단계: 주문 가격 밴드 검증 구현 후 활성화")
 class OrderValidatorTest {
 
     private final OrderValidator validator = new OrderValidator();
@@ -83,6 +73,48 @@ class OrderValidatorTest {
                     () -> validator.validatePriceBand(price, referencePrice));
 
             assertEquals(ErrorCode.PRICE_OUT_OF_BAND, ex.getErrorCode());
+        }
+    }
+
+    @Nested
+    @DisplayName("자기 교차 — validateSelfCross")
+    class SelfCross {
+
+        @Test
+        @DisplayName("활성 반대 주문이 없으면 매수·매도 모두 통과한다")
+        void noOwnOppositeOrderIsAccepted() {
+            assertDoesNotThrow(() -> validator.validateSelfCross(OrderSide.BUY, 900L, null));
+            assertDoesNotThrow(() -> validator.validateSelfCross(OrderSide.SELL, 900L, null));
+        }
+
+        @ParameterizedTest(name = "{0} {1}pt / 내 반대 최우선 {2}pt → 통과")
+        @CsvSource({
+                "BUY,  899, 900",
+                "SELL, 901, 900",
+        })
+        @DisplayName("반대 주문 가격에 닿지 않으면 통과한다")
+        void nonCrossingPriceIsAccepted(
+                OrderSide side, long price, long bestOwnOppositePrice) {
+            assertDoesNotThrow(
+                    () -> validator.validateSelfCross(side, price, bestOwnOppositePrice));
+        }
+
+        @ParameterizedTest(name = "{0} {1}pt / 내 반대 최우선 {2}pt → 거절")
+        @CsvSource({
+                "BUY,  900, 900",
+                "BUY,  901, 900",
+                "SELL, 900, 900",
+                "SELL, 899, 900",
+        })
+        @DisplayName("반대 주문 가격에 닿거나 넘으면 SELF_CROSS_ORDER로 거절한다")
+        void crossingOrTouchingPriceIsRejected(
+                OrderSide side, long price, long bestOwnOppositePrice) {
+            BusinessException exception = assertThrows(
+                    BusinessException.class,
+                    () -> validator.validateSelfCross(side, price, bestOwnOppositePrice)
+            );
+
+            assertEquals(ErrorCode.SELF_CROSS_ORDER, exception.getErrorCode());
         }
     }
 }

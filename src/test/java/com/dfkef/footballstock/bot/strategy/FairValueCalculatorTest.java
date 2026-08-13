@@ -1,6 +1,5 @@
 package com.dfkef.footballstock.bot.strategy;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.DisplayName;
@@ -15,7 +14,6 @@ import org.junit.jupiter.params.provider.CsvSource;
  * 문서가 공정가의 나눗셈 반올림 방향은 정하지 않았으므로, 정확히 나누어떨어지는
  * 예시와 비례 관계만 명세한다.
  */
-@Disabled("5단계: 봇 공정가 계산 구현 후 활성화")
 class FairValueCalculatorTest {
 
     private final FairValueCalculator calculator = new FairValueCalculator();

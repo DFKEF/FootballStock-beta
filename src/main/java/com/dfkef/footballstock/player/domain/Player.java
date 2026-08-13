@@ -47,6 +47,10 @@ public class Player {
     @Column(nullable = false)
     private String name;
 
+    /** API-Football {@code player.photo} — 선수 목록·상세 표시용. */
+    @Column(length = 255)
+    private String photoUrl;
+
     @Column(nullable = false)
     private String team;
 
@@ -54,7 +58,7 @@ public class Player {
     @Column(nullable = false, length = 20)
     private String position;
 
-    @Column(nullable = false)
+    @Column(name = "market_value_eur_m", nullable = false)
     private int marketValueEurM;
 
     /** 상장가(pt, 호가 단위) — {@code 몸값(€M) × 100} (§3.2). */
@@ -84,12 +88,13 @@ public class Player {
     private Instant listedAt;
 
     @Builder
-    private Player(Long externalPlayerId, String name, String team, String position,
+    private Player(Long externalPlayerId, String name, String photoUrl, String team, String position,
                    int marketValueEurM, long listingPrice, long totalShares,
                    long es0BaselineMilli, long dividendUnit,
                    BotIntensity botIntensity, PlayerStatus status, Instant listedAt) {
         this.externalPlayerId = externalPlayerId;
         this.name = name;
+        this.photoUrl = photoUrl;
         this.team = team;
         this.position = position;
         this.marketValueEurM = marketValueEurM;

@@ -5,6 +5,7 @@ import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Member;
 import jakarta.persistence.*;
 import lombok.AccessLevel;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
@@ -28,16 +29,10 @@ public class DividendEntitlement {
     @JoinColumn(name = "fixture_id", nullable = false)
     private Fixture fixture;
 
-//    @Id
-//    private Long playerId;
-
     @Id
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "player_id", nullable = false)
     private Player player;
-
-//    @Id
-//    private Long memberId;
 
     @Id
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
@@ -46,4 +41,12 @@ public class DividendEntitlement {
 
     @Column(nullable = false)
     private long quantityAtFt;
+
+    @Builder
+    private DividendEntitlement(Fixture fixture, Player player, Member member, long quantityAtFt) {
+        this.fixture = fixture;
+        this.player = player;
+        this.member = member;
+        this.quantityAtFt = quantityAtFt;
+    }
 }

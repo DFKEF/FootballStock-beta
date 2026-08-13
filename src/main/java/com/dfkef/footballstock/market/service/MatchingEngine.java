@@ -1,9 +1,14 @@
 package com.dfkef.footballstock.market.service;
 
 import com.dfkef.footballstock.market.domain.Order;
+import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -21,6 +26,7 @@ public class MatchingEngine {
     private final OrderRepository orderRepository;
     private final TradeRepository tradeRepository;
     private final TradeSettler tradeSettler;
+    private final Clock clock;
 
     /**
      * 들어온 주문을 반대편 호가와 매칭한다.
@@ -33,7 +39,8 @@ public class MatchingEngine {
      *   IF best 없음 OR 가격 미충족 → BREAK
      *   체결 가격 = best(maker)의 가격                    (§4.2 — incoming 가격이 아니다!)
      *   체결 수량 = min(양쪽 remaining)
-     *   tradeSettler.settle(...)                        // 돈·주식·수수료·거래 기록
+     *   trade ← TradeRepository.save(...)               // ID 발급
+     *   tradeSettler.settle(trade.id, ...)              // 돈·주식·수수료·원장 기록
      *   양쪽 주문 remaining/status 갱신 (0이면 FILLED)
      * }</pre>
      *
@@ -41,6 +48,74 @@ public class MatchingEngine {
      * @return 이번 매칭에서 발생한 체결 목록
      */
     public List<Trade> match(Order incoming) {
-        throw new UnsupportedOperationException("TODO 4단계 (§6.2 LOOP)");
+
+        List<Trade> executedTradeList = new ArrayList<>();
+
+        while(incoming.getRemainingQuantity() > 0) {
+
+            OrderSide counterSide = incoming.getSide() == OrderSide.BUY
+                    ? OrderSide.SELL
+                    : OrderSide.BUY;
+
+            /*
+                반대편 최우선 호가 불러오기
+             */
+            Order bestOrder =
+                    orderRepository.findBestCounterOrderForUpdate(
+                            incoming.getPlayer().getId(),
+                            counterSide.name(),
+                            incoming.getPrice()
+                    ).orElse(null);
+
+            if (bestOrder == null) {
+                break;
+            }
+
+            long price = bestOrder.getPrice();
+            long tradeQuantity = Math.min(bestOrder.getRemainingQuantity(), incoming.getRemainingQuantity());
+            Instant now = clock.instant();
+
+            /*
+                주문 종류 구분
+             */
+
+            Order buyOrder = incoming.getSide() == OrderSide.BUY
+                    ? incoming
+                    : bestOrder;
+
+            Order sellOrder = incoming.getSide() == OrderSide.SELL
+                    ? incoming
+                    : bestOrder;
+
+            /*
+                체결 실행
+             */
+            Trade trade = tradeRepository.save(Trade.builder()
+                    .playerId(incoming.getPlayer().getId())
+                    .buyOrderId(buyOrder.getId())
+                    .sellOrderId(sellOrder.getId())
+                    .price(price)
+                    .quantity(tradeQuantity)
+                    .buyerId(buyOrder.getMember().getId())
+                    .sellerId(sellOrder.getMember().getId())
+                    .executedAt(now)
+                    .build());
+
+            tradeSettler.settle(trade.getId(), buyOrder, sellOrder, price, tradeQuantity);
+
+            /*
+               Order 정보 업데이트
+             */
+            incoming.fill(tradeQuantity, now);
+            bestOrder.fill(tradeQuantity, now);
+
+
+            /*
+                체결 정보 리스트에 저장
+             */
+            executedTradeList.add(trade);
+        }
+
+        return executedTradeList;
     }
 }

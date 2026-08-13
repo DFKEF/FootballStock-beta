@@ -11,8 +11,13 @@ import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.economy.repository.DividendEntitlementRepository;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.market.repository.HoldingRepository;
+import com.dfkef.footballstock.player.repository.PlayerMatchStatRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import com.dfkef.footballstock.player.service.StatScoreCalculator;
+import com.dfkef.footballstock.user.repository.MemberRepository;
+import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -22,10 +27,8 @@ import org.junit.jupiter.api.Test;
 /**
  * {@link DividendService} — 5단계 배당 스냅샷·정산의 TDD 명세.
  * <p>
- * 지금 컴파일 가능한 스펙은 <b>이중 정산 방지(멱등, §5·S8)</b>뿐이다. 나머지 핵심
- * 규칙은 클래스 TODO의 의존성(HoldingRepository·AccountTransactionService·
- * MarketConfigService)과 스탯·경기 조회 경로가 주입되어야 mock으로 명세할 수 있어,
- * 아래 "추가할 케이스"로 남긴다.
+ * 구현에 필요한 저장소와 원장 기록 서비스는 생성자에 준비되어 있다. 아래 핵심 규칙은
+ * {@link DividendService} 구현과 함께 테스트로 고정한다.
  * <p>
  * <b>추가할 케이스 (시그니처 확정 후 — 오라클 손계산까지 준비된 상태):</b>
  * <ul>
@@ -52,9 +55,8 @@ import org.junit.jupiter.api.Test;
  *   <li><b>DividendPayout 저장 필드:</b> statScoreMilli·perShareAmount·
  *       settledAt(주입된 Clock 시각) 검증
  * </ul>
- * <b>픽스처 제약:</b> {@code Player}·{@code Fixture}·{@code DividendEntitlement}는
- * 공개 생성자와 setter가 없어 지금은 정상 지급 경로의 given을 만들 수 없다. 구현 시
- * 리플렉션 헬퍼(TransactionReplayVerifierTest 참고)나 테스트 전용 팩토리가 필요하다.
+ * {@code DividendEntitlement}와 {@code DividendPayout}은 도메인 builder로 생성하고,
+ * 저장소에서 읽는 {@code Fixture}는 필요한 getter만 mock으로 준비한다.
  */
 @Disabled("5단계: 경기 배당 정산 구현 후 활성화")
 class DividendServiceTest {
@@ -62,13 +64,25 @@ class DividendServiceTest {
     private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");
 
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
+    private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+    private final PlayerMatchStatRepository playerMatchStatRepository = mock(PlayerMatchStatRepository.class);
+    private final HoldingRepository holdingRepository = mock(HoldingRepository.class);
+    private final MemberRepository memberRepository = mock(MemberRepository.class);
+    private final WalletRepository walletRepository = mock(WalletRepository.class);
     private final DividendEntitlementRepository entitlementRepository = mock(DividendEntitlementRepository.class);
     private final DividendPayoutRepository payoutRepository = mock(DividendPayoutRepository.class);
+    private final AccountTransactionService accountTransactionService = mock(AccountTransactionService.class);
 
     private final DividendService service = new DividendService(
             playerRepository,
+            fixtureRepository,
+            playerMatchStatRepository,
+            holdingRepository,
+            memberRepository,
+            walletRepository,
             entitlementRepository,
             payoutRepository,
+            accountTransactionService,
             new StatScoreCalculator(),   // 순수 계산기 — mock 불필요
             Clock.fixed(FIXED_NOW, ZoneOffset.UTC));
 

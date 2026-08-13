@@ -12,6 +12,7 @@ import jakarta.validation.constraints.Positive;
  *
  * @param externalPlayerId API-Football {@code player.id}
  * @param name 선수 이름
+ * @param photoUrl API-Football {@code player.photo}
  * @param team 현재 소속팀
  * @param position 표시용 포지션
  * @param marketValueEurM 몸값(백만 유로 단위)
@@ -19,6 +20,7 @@ import jakarta.validation.constraints.Positive;
 public record ListingRequest(
         @Positive long externalPlayerId,
         @NotBlank String name,
+        @NotBlank String photoUrl,
         @NotBlank String team,
         @NotBlank String position,
         @Positive int marketValueEurM

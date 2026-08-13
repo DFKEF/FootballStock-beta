@@ -1,0 +1,126 @@
+package com.dfkef.footballstock.feed.provider;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.dfkef.footballstock.bot.domain.BotConfig;
+import com.dfkef.footballstock.bot.engine.BotContext;
+import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.economy.service.DividendService;
+import com.dfkef.footballstock.feed.domain.EventType;
+import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
+import com.dfkef.footballstock.feed.service.EventIngestService;
+import com.dfkef.footballstock.market.domain.HoldingId;
+import com.dfkef.footballstock.market.repository.HoldingRepository;
+import com.dfkef.footballstock.market.repository.TradeRepository;
+import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.player.repository.PlayerRepository;
+import com.dfkef.footballstock.user.domain.Wallet;
+import com.dfkef.footballstock.user.repository.WalletRepository;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.ObjectMapper;
+
+class ManualProviderNewsTest {
+
+    @Test
+    @DisplayName("수기 뉴스는 MANUAL 출처이며 경기와 팀 없이 수집 경로로 전달한다")
+    void submitsManualNewsWithoutFixtureOrTeam() {
+        EventIngestService eventIngestService = mock(EventIngestService.class);
+        ManualProvider provider = new ManualProvider(eventIngestService);
+        NormalizedEvent request = new NormalizedEvent(
+                "UNTRUSTED", "news-1", 99L, 999L, 50L,
+                "E. Haaland", EventType.INJURY, 10, null);
+
+        provider.submitNews(276L, request);
+
+        ArgumentCaptor<NormalizedEvent> captor = ArgumentCaptor.forClass(NormalizedEvent.class);
+        verify(eventIngestService).ingest(captor.capture());
+        NormalizedEvent news = captor.getValue();
+        assertEquals("MANUAL", news.provider());
+        assertEquals(276L, news.externalPlayerId());
+        assertNull(news.fixtureId());
+        assertNull(news.externalTeamId());
+        assertNull(news.minute());
+    }
+
+    @Test
+    @DisplayName("저장된 수기 뉴스는 담당 선수 봇에게 한 번만 노출한다")
+    void exposesStoredNewsOnlyOnce() {
+        Instant startedAt = Instant.parse("2026-08-13T12:00:00Z");
+        Clock clock = Clock.fixed(startedAt, java.time.ZoneOffset.UTC);
+
+        PlayerMatchEventRepository eventRepository = mock(PlayerMatchEventRepository.class);
+        FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+        PlayerRepository playerRepository = mock(PlayerRepository.class);
+        DividendService dividendService = mock(DividendService.class);
+        TradeRepository tradeRepository = mock(TradeRepository.class);
+        HoldingRepository holdingRepository = mock(HoldingRepository.class);
+        WalletRepository walletRepository = mock(WalletRepository.class);
+        Player player = mock(Player.class);
+        Wallet wallet = mock(Wallet.class);
+        BotConfig botConfig = mock(BotConfig.class);
+
+        when(player.getId()).thenReturn(7L);
+        when(player.getExternalPlayerId()).thenReturn(276L);
+        when(player.getListingPrice()).thenReturn(10_000L);
+        when(playerRepository.findByExternalPlayerId(276L)).thenReturn(Optional.of(player));
+        when(botConfig.getBotId()).thenReturn(44L);
+        when(botConfig.getPlayer()).thenReturn(player);
+        when(botConfig.getParams()).thenReturn("{\"latencySec\":0}");
+        when(botConfig.getStatusChangedAt()).thenReturn(startedAt);
+        when(wallet.getMemberId()).thenReturn(44L);
+        when(wallet.getBalance()).thenReturn(100_000L);
+        when(walletRepository.findAllById(List.of(44L))).thenReturn(List.of(wallet));
+        when(holdingRepository.findAllById(List.of(new HoldingId(44L, 7L))))
+                .thenReturn(List.of());
+        when(tradeRepository.findAll()).thenReturn(List.of());
+
+        EventIngestService eventIngestService = new EventIngestService(
+                eventRepository, fixtureRepository, playerRepository, dividendService, clock);
+        BotContextFactory contextFactory = new BotContextFactory(
+                eventRepository,
+                tradeRepository,
+                holdingRepository,
+                walletRepository,
+                new ObjectMapper(),
+                clock
+        );
+        ManualProvider provider = new ManualProvider(eventIngestService);
+
+        provider.submitNews(276L, new NormalizedEvent(
+                "IGNORED", "news-1", null, null, null,
+                "E. Haaland", EventType.INJURY, null, null));
+
+        ArgumentCaptor<PlayerMatchEvent> savedCaptor = ArgumentCaptor.forClass(PlayerMatchEvent.class);
+        verify(eventRepository).save(savedCaptor.capture());
+        PlayerMatchEvent savedNews = savedCaptor.getValue();
+        assertEquals("MANUAL", savedNews.getProvider());
+        assertNull(savedNews.getFixture());
+        assertNull(savedNews.getExternalTeamId());
+        // hash(botId=44, eventId=75)의 지터는 0초라 실제 대기 없이 즉시 노출된다.
+        ReflectionTestUtils.setField(savedNews, "id", 75L);
+        when(eventRepository.findAll()).thenReturn(List.of(savedNews));
+
+        BotContextFactory.TickSnapshot firstSnapshot = contextFactory.loadTickSnapshot(List.of(botConfig));
+        BotContext firstContext = contextFactory.create(botConfig, firstSnapshot);
+        BotContextFactory.TickSnapshot secondSnapshot = contextFactory.loadTickSnapshot(List.of(botConfig));
+        BotContext secondContext = contextFactory.create(botConfig, secondSnapshot);
+
+        assertEquals(1, firstContext.visibleEvents().size());
+        assertEquals(EventType.INJURY, firstContext.visibleEvents().getFirst().eventType());
+        assertTrue(secondContext.visibleEvents().isEmpty());
+    }
+}

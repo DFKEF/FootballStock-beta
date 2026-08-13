@@ -148,6 +148,59 @@ class TransactionReplayVerifierTest {
     }
 
     @Test
+    @DisplayName("주식 증감 행에 선수가 없으면 구조가 잘못된 거래로 보고한다")
+    void detectsShareDeltaWithoutPlayer() {
+        when(repository.findAll()).thenReturn(List.of(
+                tx("G-NO-PLAYER", AccountType.SHARE_ISSUER, null, null,
+                        0L, -1L, TransactionReason.SHARE_ISSUE, null),
+                tx("G-NO-PLAYER", AccountType.TREASURY, null, null,
+                        0L, 1L, TransactionReason.SHARE_ISSUE, null)));
+
+        IntegrityReport report = verifier.verify();
+
+        assertFalse(report.consistent());
+        assertTrue(report.mismatches().stream()
+                        .anyMatch(mismatch -> mismatch.contains("shareDelta without player")),
+                "missing structural mismatch: " + report.mismatches());
+    }
+
+    @Test
+    @DisplayName("USER 거래 행에 회원이 없으면 구조가 잘못된 거래로 보고한다")
+    void detectsUserTransactionWithoutMember() {
+        when(repository.findAll()).thenReturn(List.of(
+                tx("G-NO-MEMBER", AccountType.BONUS_POOL, null, null,
+                        -100L, 0L, TransactionReason.DAILY_BONUS, null),
+                tx("G-NO-MEMBER", AccountType.USER, null, null,
+                        100L, 0L, TransactionReason.DAILY_BONUS, null)));
+
+        IntegrityReport report = verifier.verify();
+
+        assertFalse(report.consistent());
+        assertTrue(report.mismatches().stream()
+                        .anyMatch(mismatch -> mismatch.contains("USER transaction")
+                                && mismatch.contains("has no member")),
+                "missing structural mismatch: " + report.mismatches());
+    }
+
+    @Test
+    @DisplayName("그룹 합계가 0이어도 회원별 재생 보유량이 음수면 불일치다")
+    void detectsNegativeReplayedHolding() {
+        when(repository.findAll()).thenReturn(List.of(
+                tx("G-NEG-HOLDING", AccountType.USER, m1, p1,
+                        0L, -5L, TransactionReason.TRADE, 504L),
+                tx("G-NEG-HOLDING", AccountType.TREASURY, null, p1,
+                        0L, 5L, TransactionReason.TRADE, 504L)));
+
+        IntegrityReport report = verifier.verify();
+
+        assertFalse(report.consistent());
+        assertTrue(report.mismatches().stream()
+                        .anyMatch(mismatch -> mismatch.contains(
+                                "negative replayed holding memberId=1 playerId=10 quantity=-5")),
+                "negative holding mismatch missing: " + report.mismatches());
+    }
+
+    @Test
     @DisplayName("현재 상태 대조: 예약분을 포함한 Wallet·Holding 합계가 재생 결과와 같으면 일치")
     void reservedAmountsAreIncludedWhenComparingCurrentState() {
         when(repository.findAll()).thenReturn(stateComparisonHistory());

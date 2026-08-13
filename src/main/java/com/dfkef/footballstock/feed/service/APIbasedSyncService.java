@@ -1,16 +1,27 @@
 package com.dfkef.footballstock.feed.service;
 
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import java.time.Clock;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
- * API-Football 기반 경기 등록 — <b>스트레치 (D29)</b>.
+ * API-Football 기반 경기 등록 — 라이브 봇 반응에 필요한 최소 경기를 등록한다.
  * <p>
- * 다가오는 경기 목록을 주기적으로 당겨와 등록하고, 킥오프가 가까워지면
- * {@code ApiFootballFixtureOddsProvider}로 odds를 스냅샷한다. MVP에서는
- * 이 경로 없이 Replay·Manual 등록으로 완결한다.
+ * 자동 경기 발견과 odds 수집은 D29 후속 범위로 남기고, 알고 있는 경기의
+ * {@link #registerFixture}만 5단계에서 제공한다.
  */
 @Service
+@RequiredArgsConstructor
 public class APIbasedSyncService implements FixtureSyncService {
+
+    private final FixtureRepository fixtureRepository;
+    private final Clock clock;
 
     @Override
     public String sourceKey() {
@@ -20,11 +31,29 @@ public class APIbasedSyncService implements FixtureSyncService {
     /**
      * {@inheritDoc}
      * <p>
-     * TODO 5단계 이후 스트레치 (D29): 공통 검증 후 INSERT — {@code provider = API_FOOTBALL}.
+     * 공통 검증 후 {@code provider = API_FOOTBALL}인 예정 경기로 등록한다.
      */
     @Override
+    @Transactional
     public long registerFixture(FixtureDraft draft) {
-        throw new UnsupportedOperationException("TODO 5단계 이후 스트레치 (D29)");
+        // 공통 경기 계약과 API 폴링 대상이 될 미래 킥오프를 검증한다.
+        validateDraft(draft);
+        if (!draft.kickoffAt().isAfter(clock.instant())) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        // 알려진 API 경기를 폴링 전 상태인 SCHEDULED로 등록한다.
+        Fixture fixture = fixtureRepository.save(Fixture.builder()
+                .provider(sourceKey())
+                .externalFixtureId(draft.externalFixtureId())
+                .competition(draft.competition())
+                .homeTeam(draft.homeTeam())
+                .awayTeam(draft.awayTeam())
+                .kickoffAt(draft.kickoffAt())
+                .status(FixtureStatus.SCHEDULED)
+                .build());
+
+        return fixture.getId();
     }
 
     /**

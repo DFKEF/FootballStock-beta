@@ -7,6 +7,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import java.time.Instant;
 import lombok.AccessLevel;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
@@ -43,4 +44,20 @@ public class Trade {
 
     @Column(nullable = false)
     private Instant executedAt;
+
+    @Builder
+    private Trade(
+            Long playerId, Long buyOrderId, Long sellOrderId,
+            long price, long quantity,
+            Long buyerId, Long sellerId,
+            Instant executedAt) {
+        this.playerId = playerId;
+        this.buyOrderId = buyOrderId;
+        this.sellOrderId = sellOrderId;
+        this.price = price;
+        this.quantity = quantity;
+        this.buyerId = buyerId;
+        this.sellerId = sellerId;
+        this.executedAt = executedAt;
+    }
 }

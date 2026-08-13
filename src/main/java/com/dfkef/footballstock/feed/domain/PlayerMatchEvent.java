@@ -5,6 +5,7 @@ import jakarta.persistence.*;
 
 import java.time.Instant;
 import lombok.AccessLevel;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
@@ -43,8 +44,19 @@ public class PlayerMatchEvent {
 //    @Column(nullable = false)
 //    private Long playerId;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "player_id", nullable = false)
+    // provider가 보낸 선수 정보이며, player는 상장 종목과 연결될 때만 채운다.
+    @Column
+    private Long externalPlayerId;
+
+    // provider가 보낸 경기 당시 팀 번호다. 경기와 무관한 뉴스에는 없다.
+    @Column
+    private Long externalTeamId;
+
+    @Column
+    private String playerName;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "player_id")
     private Player player;
 
     @Enumerated(EnumType.STRING)
@@ -74,4 +86,27 @@ public class PlayerMatchEvent {
      */
     @Column(nullable = false)
     private Instant receivedAt;
+
+    @Builder
+    private PlayerMatchEvent(
+            String provider, String externalEventId,
+            Fixture fixture, Long externalPlayerId, Long externalTeamId,
+            Player player, String playerName,
+            EventType eventType, Integer minute,
+            int version, PlayerMatchEvent supersedesEvent,
+            Instant receivedAt
+    ){
+        this.provider = provider;
+        this.externalEventId = externalEventId;
+        this.fixture = fixture;
+        this.externalPlayerId = externalPlayerId;
+        this.externalTeamId = externalTeamId;
+        this.player = player;
+        this.playerName = playerName;
+        this.eventType = eventType;
+        this.minute = minute;
+        this.version = version;
+        this.supersedesEvent = supersedesEvent;
+        this.receivedAt = receivedAt;
+    }
 }

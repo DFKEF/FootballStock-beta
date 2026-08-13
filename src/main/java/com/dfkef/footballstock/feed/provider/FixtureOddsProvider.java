@@ -1,5 +1,8 @@
 package com.dfkef.footballstock.feed.provider;
 
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+
 /**
  * 킥오프 전 1X2 odds 소스 추상화 (D36) — {@link MatchEventProvider}의 odds판.
  * <p>
@@ -32,5 +35,11 @@ public interface FixtureOddsProvider {
      * @param awayWinOddsMilli 원정 승 odds × 1,000
      */
     record OddsQuote(long homeWinOddsMilli, long drawOddsMilli, long awayWinOddsMilli) {
+
+        public OddsQuote {
+            if (homeWinOddsMilli <= 1_000 || drawOddsMilli <= 1_000 || awayWinOddsMilli <= 1_000) {
+                throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+            }
+        }
     }
 }

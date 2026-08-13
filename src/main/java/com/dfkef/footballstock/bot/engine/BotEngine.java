@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.bot.engine;
 
+import com.dfkef.footballstock.bot.repository.BotConfigRepository;
 import com.dfkef.footballstock.market.service.OrderService;
 import java.time.Clock;
 import lombok.RequiredArgsConstructor;
@@ -20,10 +21,10 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class BotEngine {
 
+    private final BotConfigRepository botConfigRepository;
     private final BotContextFactory botContextFactory;
     private final OrderService orderService;
     private final Clock clock;
-    // TODO 5단계: 봇 목록(member role=BOT + 파라미터) 로딩
 
     /**
      * 활성 봇을 한 바퀴 순회하며 각자 주문을 재평가한다.
@@ -31,11 +32,12 @@ public class BotEngine {
      * TODO 5단계: {@code @Scheduled(fixedDelay = ...)} + {@code @EnableScheduling}으로
      * 등록하고, 틱 위상 지터 2~5초를 적용할 것 (D31). 절차:
      * <pre>{@code
+     * sharedSnapshot = botContextFactory.loadTickSnapshot(activeBots);
      * for (bot : activeBots) {           // bot_intensity=OFF 선수는 스킵 (D10)
      *     // ① 취소가 먼저다 — 순서가 뒤집히면 호가가 깜빡인다 (아래 설명)
      *     이 봇·이 선수의 활성 주문 전부 cancel → 예약 자산 해제
-     *     // ② 해제된 자산이 반영된 스냅샷을 뜬다
-     *     ctx = botContextFactory.create(bot);          // bot.playerId로 종목 결정
+     *     // ② 취소 후 가용 자산과 같은 총자산이 담긴 공통 스냅샷에서 컨텍스트를 만든다
+     *     ctx = botContextFactory.create(bot, sharedSnapshot);
      *     intents = bot.strategy.evaluate(ctx);
      *     // ③ 유저와 같은 경로를 탄다 (D9)
      *     orderService.placeOrder(bot.memberId, ...);

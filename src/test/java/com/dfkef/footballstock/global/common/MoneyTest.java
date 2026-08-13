@@ -3,6 +3,7 @@ package com.dfkef.footballstock.global.common;
 // assertEquals 등 단언(assertion) 메서드를 이름만으로 쓰기 위한 static import.
 // 이게 없으면 매번 Assertions.assertEquals(...)로 써야 한다.
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -47,6 +48,13 @@ class MoneyTest {
         @DisplayName("금액이 0이면 수수료도 0")
         void zeroAmount() {
             assertEquals(0L, Money.feeCeilUnit(0L, 25));
+        }
+
+        @Test
+        @DisplayName("수수료 부과 금액은 음수일 수 없다")
+        void negativeAmountIsRejected() {
+            assertThrows(IllegalArgumentException.class,
+                    () -> Money.feeCeilUnit(-1L, 25));
         }
     }
 

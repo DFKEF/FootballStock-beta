@@ -25,6 +25,6 @@ public class FairValueCalculator {
      * @return 공정가(pt)
      */
     public long fairPricePt(long listingPricePt, long esRelativeMilli) {
-        throw new UnsupportedOperationException("TODO 5단계");
+        return Math.floorDiv(Math.multiplyExact(listingPricePt, esRelativeMilli), 1_000L);
     }
 }

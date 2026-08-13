@@ -78,7 +78,7 @@ public class AccountTransactionService {
         String groupId = UUID.randomUUID().toString();
         Instant now = clock.instant();
 
-        List<AccountTransaction> transactionList = lines.parallelStream()
+        List<AccountTransaction> transactionList = lines.stream()
                 .map(entry -> AccountTransaction.builder()
                         .groupId(groupId)
                         .accountType(entry.accountType())

@@ -1,25 +1,36 @@
 package com.dfkef.footballstock.feed.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
+import com.dfkef.footballstock.economy.service.FixtureWeightCalculator.WeightPair;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.provider.ReplayFixtureFileReader;
+import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.service.FixtureSyncService.FixtureDraft;
 import com.dfkef.footballstock.global.error.BusinessException;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 /**
- * {@link ReplayBasedSyncService} — 리플레이 픽스처 경기 등록 경로의 스펙 (TDD RED).
- * 골격이 {@code UnsupportedOperationException}을 던지는 동안은 빨간불이 정상이다.
+ * {@link ReplayBasedSyncService} — 리플레이 픽스처 경기 등록과 odds 스냅샷 스펙.
  * <p>
  * 핵심 검증 의도: <b>Manual과 같은 공통 검증(대상 대회 필터, D36)이 이 경로에도
- * 그대로 적용되는가.</b> {@link FixtureSyncService}가 인터페이스뿐이라 공통 로직의
- * 자리가 아직 없으므로, 같은 규칙을 두 구현체 테스트에 나란히 두어 스펙으로 삼는다
- * (FixtureSyncService javadoc: "중복이 보이면 그때 공통 컴포넌트로 뽑는다").
+ * 그대로 적용되는가.</b> 두 구현체는 {@link FixtureSyncService#validateDraft}를 공유한다.
  * <p>
  * 검증 근거 문서:
  * <ul>
@@ -30,33 +41,22 @@ import org.junit.jupiter.params.provider.CsvSource;
  *   <li>ReplayBasedSyncService javadoc — 리플레이는 과거 실경기라 "킥오프가 미래"
  *       검증 대신 재생용 가상 킥오프(주입 Clock 기준)를 쓴다</li>
  * </ul>
- * <p>
- * <b>추가할 케이스 — 현재 시그니처로는 컴파일이 안 돼 보류한 것들:</b>
- * <ul>
- *   <li>의존성(FixtureRepository·Clock·ReplayFixtureOddsProvider·FixtureWeightCalculator 등)
- *       주입이 생기면 — {@code new ReplayBasedSyncService()}를 mock 주입으로 교체하고:
- *       <ul>
- *         <li>유효 draft가 {@code provider = "REPLAY"}로 저장되는지 ArgumentCaptor 단언</li>
- *         <li>과거 실경기 킥오프를 <b>거부하지 않고</b> 재생용 가상 킥오프
- *             (주입 Clock 기준)로 등록하는지 — Manual의 "미래 킥오프" 검증과 다른 지점</li>
- *       </ul></li>
- *   <li>{@code prepareFromFixtureFile} — 파일 파싱·odds 협력자가 주입돼야 mock 검증 가능:
- *       <ul>
- *         <li>odds 블록이 있으면 {@code FixtureWeightCalculator.calculate}로 홈·원정
- *             {@code w} 계산을 위임하고 {@code oddsSource = "REPLAY"}로 스냅샷</li>
- *         <li>odds 블록이 없으면({@code ReplayFixtureOddsProvider}가 empty) 스냅샷을
- *             생략하고 등록만 한다 — 수기·Elo 폴백으로 넘기는 분기 (D36 소스 우선순위)</li>
- *         <li>스냅샷 시각은 (가상) 킥오프 전이어야 한다 — {@code oddsSnapshottedAt < kickoffAt}
- *             (D36 소급 조작 차단, SCENARIOS S5)</li>
- *       </ul></li>
- *   <li>같은 픽스처 재등록의 명시적 실패는 DB UNIQUE 담당 (§5) — 통합 층에서 검증</li>
- * </ul>
  */
-@Disabled("5단계: 리플레이 경기 등록과 odds 스냅샷 구현 후 활성화")
 class ReplayBasedSyncServiceTest {
 
-    // 아직 주입할 의존성이 없어 기본 생성 — 필드가 생기면 mock 주입으로 교체 (클래스 javadoc)
-    private final ReplayBasedSyncService service = new ReplayBasedSyncService();
+    private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");
+
+    private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+    private final FixtureWeightCalculator fixtureWeightCalculator = mock(FixtureWeightCalculator.class);
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ReplayFixtureFileReader fixtureFileReader = new ReplayFixtureFileReader(objectMapper);
+    private final ReplayBasedSyncService service = new ReplayBasedSyncService(
+            fixtureRepository,
+            new ReplayFixtureOddsProvider(fixtureFileReader),
+            fixtureWeightCalculator,
+            fixtureFileReader,
+            Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
+    );
 
     @Test
     @DisplayName("sourceKey는 REPLAY — Fixture.provider에 기록될 등록 경로 식별자")
@@ -67,7 +67,6 @@ class ReplayBasedSyncServiceTest {
     }
 
     @ParameterizedTest(name = "{1}: \"{0}\" 거부")
-    @Disabled("유효한 리플레이 경기 등록·odds 스냅샷 테스트와 함께 활성화")
     @CsvSource({
             "Club Friendlies,      친선전 (D36 제외)",
             "UEFA Nations League,  국가대표 경기 (D36 제외)",
@@ -82,5 +81,35 @@ class ReplayBasedSyncServiceTest {
                 Instant.parse("2024-03-01T15:00:00Z"));
 
         assertThrows(BusinessException.class, () -> service.registerFixture(draft));
+    }
+
+    @Test
+    @DisplayName("리플레이 파일에 odds가 있으면 경기 등록 후 w까지 스냅샷한다")
+    void preparesFixtureWithOdds() {
+        Fixture fixture = mock(Fixture.class);
+        when(fixture.getId()).thenReturn(1L);
+        when(fixtureRepository.save(any(Fixture.class))).thenReturn(fixture);
+        when(fixtureWeightCalculator.calculate(1_500L, 4_500L, 7_000L))
+                .thenReturn(new WeightPair(500L, 1_400L));
+
+        assertEquals(1L, service.prepareFromFixtureFile("fixture-with-odds.json"));
+
+        verify(fixture).snapshotOdds(
+                1_500L, 4_500L, 7_000L,
+                500L, 1_400L,
+                "REPLAY", FIXED_NOW
+        );
+    }
+
+    @Test
+    @DisplayName("리플레이 파일에 odds가 없으면 경기만 등록한다")
+    void preparesFixtureWithoutOdds() {
+        Fixture fixture = mock(Fixture.class);
+        when(fixture.getId()).thenReturn(2L);
+        when(fixtureRepository.save(any(Fixture.class))).thenReturn(fixture);
+
+        assertEquals(2L, service.prepareFromFixtureFile("fixture-without-odds.json"));
+
+        verify(fixtureWeightCalculator, never()).calculate(anyLong(), anyLong(), anyLong());
     }
 }

@@ -1,6 +1,9 @@
 package com.dfkef.footballstock.feed.service;
 
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
 import java.time.Instant;
+import java.util.Set;
 
 /**
  * 경기 등록 경로의 공통 계약 — 소스(리플레이 JSON·관리자 입력·API 폴링)가 무엇이든
@@ -15,6 +18,15 @@ import java.time.Instant;
  * 지금 미리 계층을 만들지 않는다.
  */
 public interface FixtureSyncService {
+
+    Set<String> SUPPORTED_COMPETITIONS = Set.of(
+            "Premier League",
+            "FA Cup",
+            "League Cup",
+            "UEFA Champions League",
+            "UEFA Europa League",
+            "UEFA Europa Conference League"
+    );
 
     /**
      * @return 이 등록 경로의 소스 키 — {@code Fixture.provider}에 기록
@@ -34,6 +46,28 @@ public interface FixtureSyncService {
      * @return 생성된 fixture ID
      */
     long registerFixture(FixtureDraft draft);
+
+    /** 등록 경로가 공통으로 지키는 필수값과 MVP 공식 대회 범위를 검증한다. */
+    default void validateDraft(FixtureDraft draft) {
+        if (draft == null
+                || draft.externalFixtureId() == null || draft.externalFixtureId().isBlank()
+                || draft.competition() == null || !SUPPORTED_COMPETITIONS.contains(draft.competition())
+                || draft.homeTeam() == null || draft.homeTeam().isBlank()
+                || draft.awayTeam() == null || draft.awayTeam().isBlank()
+                || draft.kickoffAt() == null) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        if (!draft.externalFixtureId().startsWith("SYN-")) {
+            try {
+                if (Long.parseLong(draft.externalFixtureId()) <= 0) {
+                    throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+                }
+            } catch (NumberFormatException exception) {
+                throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+            }
+        }
+    }
 
     /**
      * 소스가 무엇이든 경기는 이 모양으로 정규화된다.

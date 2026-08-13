@@ -1,6 +1,5 @@
 package com.dfkef.footballstock.feed.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -12,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.dfkef.footballstock.economy.service.DividendService;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
@@ -19,18 +19,21 @@ import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import com.dfkef.footballstock.feed.provider.NormalizedEvent;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
+import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 /**
- * {@link EventIngestService} — 전 provider 공통 깔때기의 수신 규칙 스펙 (TDD RED).
- * 골격이 {@code UnsupportedOperationException}을 던지는 동안은 전부 빨간불이 정상이다.
+ * {@link EventIngestService} — 전 provider 공통 깔때기의 수신 규칙 스펙.
  * <p>
  * 검증 근거 문서:
  * <ul>
@@ -41,29 +44,7 @@ import org.mockito.ArgumentCaptor;
  *   <li>PLAYER-EXCHANGE-DESIGN D31 — {@code receivedAt}은 봇 반응 지연의 기준 시각,
  *       주입된 Clock으로 찍는다 (ClockConfig — {@code Instant.now()} 직접 호출 금지)</li>
  * </ul>
- * <p>
- * <b>추가할 케이스 — 현재 시그니처로는 컴파일이 안 돼 보류한 것들.</b>
- * 구현하면서 아래 시그니처가 생기면 이 파일에 테스트를 추가할 것:
- * <ul>
- *   <li>{@code DividendService} 생성자 주입 후 — FT 시
- *       {@code DividendService.onFullTime(fixtureId, playerId)} 위임 verify.
- *       한 경기에 상장 선수가 여럿이면 <b>선수 id 오름차순</b> 순차 호출 (데드락 방지,
- *       EventIngestService javadoc). 생성자가 바뀌면 이 파일의 서비스 생성부도 갱신</li>
- *   <li>{@code PlayerMatchEventRepository.findByProviderAndExternalEventId} 추가 후 —
- *       정정 이벤트의 {@code supersedesEvent}가 이전 이벤트를 가리키고
- *       {@code version}이 이전 +1 인지 단언 (정정 체인, DOMAIN-MODEL-MAP §2 F)</li>
- *   <li>{@code Fixture}에 상태 전이 수단(예: {@code finish()})이 생기면 —
- *       {@code onFullTime}이 LIVE → FINISHED로 바꾸는지 단언</li>
- *   <li>player 참조 해석 수단(PlayerRepository 주입 등)이 생기면 — 저장된 이벤트의
- *       {@code player}가 {@code NormalizedEvent.playerId}로 해석됐는지 단언</li>
- *   <li>{@code ErrorCode}에 경기 없음 상수가 생기면 — 모르는 fixtureId로
- *       {@code onFullTime} 호출 시 {@code BusinessException} 단언</li>
- * </ul>
- * 픽스처 제약: {@code PlayerMatchEvent}·{@code Fixture}는 공개 생성 수단(빌더·팩토리)이
- * 없어 테스트에서 직접 만들 수 없다 — 저장 결과는 ArgumentCaptor + getter로,
- * 조회 결과는 Mockito mock으로 대신한다.
  */
-@Disabled("5단계: 정규화 이벤트 수집과 경기 종료 처리 구현 후 활성화")
 class EventIngestServiceTest {
 
     /** 주입 Clock의 고정 시각 — receivedAt 단언의 기준 (ClockConfig 규칙). */
@@ -71,15 +52,18 @@ class EventIngestServiceTest {
 
     private final PlayerMatchEventRepository eventRepository = mock(PlayerMatchEventRepository.class);
     private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+    private final PlayerRepository playerRepository = mock(PlayerRepository.class);
+    private final DividendService dividendService = mock(DividendService.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
-    private final EventIngestService service =
-            new EventIngestService(eventRepository, fixtureRepository, clock);
+    private final EventIngestService service = new EventIngestService(
+            eventRepository, fixtureRepository, playerRepository, dividendService, clock);
 
     /** 경기 이벤트 골격 — S6 시나리오의 67분 골. */
     private NormalizedEvent goalEvent(String externalEventId) {
         return new NormalizedEvent(
-                "REPLAY", externalEventId, 10L, 7L, EventType.GOAL, 67, null);
+                "REPLAY", externalEventId, 10L, 7L, null,
+                "Player 7", EventType.GOAL, 67, null);
     }
 
     @Nested
@@ -134,11 +118,16 @@ class EventIngestServiceTest {
             // given — 74분 VAR 취소가 67분 골(ev-1)을 정정한다 (SCENARIOS S6)
             when(eventRepository.existsByProviderAndExternalEventId("REPLAY", "ev-2"))
                     .thenReturn(false);
+            PlayerMatchEvent original = mock(PlayerMatchEvent.class);
+            when(original.getVersion()).thenReturn(1);
+            when(eventRepository.findByProviderAndExternalEventId("REPLAY", "ev-1"))
+                    .thenReturn(Optional.of(original));
             Fixture fixture = mock(Fixture.class);
             when(fixtureRepository.findById(10L)).thenReturn(Optional.of(fixture));
             when(fixtureRepository.getReferenceById(10L)).thenReturn(fixture);
             NormalizedEvent varCancel = new NormalizedEvent(
-                    "REPLAY", "ev-2", 10L, 7L, EventType.VAR_CANCEL, 74, "ev-1");
+                    "REPLAY", "ev-2", 10L, 7L, null, "Player 7",
+                    EventType.VAR_CANCEL, 74, "ev-1");
 
             // when
             service.ingest(varCancel);
@@ -146,11 +135,13 @@ class EventIngestServiceTest {
             // then — 과거를 지우면 그 과거를 참조한 기록(봇 주문·거래)이 설명 불가능해진다 (S6)
             verify(eventRepository, never()).delete(any());
             verify(eventRepository, never()).deleteById(any());
-            // 정정은 새 이벤트 저장으로 표현한다. supersedesEvent 연결·version 증가 단언은
-            // findByProviderAndExternalEventId가 생기면 추가 (클래스 javadoc 참조)
+            // 정정은 새 이벤트 저장과 원본을 가리키는 다음 버전으로 표현한다.
             ArgumentCaptor<PlayerMatchEvent> captor = ArgumentCaptor.forClass(PlayerMatchEvent.class);
             verify(eventRepository).save(captor.capture());
-            assertEquals(EventType.VAR_CANCEL, captor.getValue().getEventType());
+            PlayerMatchEvent saved = captor.getValue();
+            assertEquals(EventType.VAR_CANCEL, saved.getEventType());
+            assertSame(original, saved.getSupersedesEvent());
+            assertEquals(2, saved.getVersion());
         }
 
         @Test
@@ -160,7 +151,8 @@ class EventIngestServiceTest {
             when(eventRepository.existsByProviderAndExternalEventId("MANUAL", "news-1"))
                     .thenReturn(false);
             NormalizedEvent injuryNews = new NormalizedEvent(
-                    "MANUAL", "news-1", null, 7L, EventType.INJURY, null, null);
+                    "MANUAL", "news-1", null, 7L, null, "Player 7",
+                    EventType.INJURY, null, null);
 
             // when
             service.ingest(injuryNews);
@@ -175,6 +167,45 @@ class EventIngestServiceTest {
             assertNull(saved.getMinute());
             // fixtureId가 null이므로 경기 조회 자체가 없어야 한다 — 채널 분리의 증거
             verifyNoInteractions(fixtureRepository);
+        }
+
+        @Test
+        @DisplayName("선수 번호가 없는 이벤트는 Player 조회 없이 저장한다")
+        void eventWithoutExternalPlayerIdSkipsPlayerLookup() {
+            Fixture fixture = mock(Fixture.class);
+            when(fixtureRepository.findById(10L)).thenReturn(Optional.of(fixture));
+            NormalizedEvent teamEvent = new NormalizedEvent(
+                    "API_FOOTBALL", "ev-team", 10L, null, 50L, null,
+                    EventType.VAR, 20, null);
+
+            service.ingest(teamEvent);
+
+            ArgumentCaptor<PlayerMatchEvent> captor = ArgumentCaptor.forClass(PlayerMatchEvent.class);
+            verify(eventRepository).save(captor.capture());
+            assertNull(captor.getValue().getExternalPlayerId());
+            assertEquals(50L, captor.getValue().getExternalTeamId());
+            verifyNoInteractions(playerRepository);
+        }
+
+        @Test
+        @DisplayName("외부 선수·팀 번호와 해석된 상장 선수 참조를 저장한다")
+        void savesExternalPlayerAndTeamIds() {
+            Fixture fixture = mock(Fixture.class);
+            Player player = mock(Player.class);
+            when(fixtureRepository.findById(10L)).thenReturn(Optional.of(fixture));
+            when(playerRepository.findByExternalPlayerId(276L)).thenReturn(Optional.of(player));
+            NormalizedEvent event = new NormalizedEvent(
+                    "API_FOOTBALL", "ev-ids", 10L, 276L, 50L,
+                    "E. Haaland", EventType.GOAL, 12, null);
+
+            service.ingest(event);
+
+            ArgumentCaptor<PlayerMatchEvent> captor = ArgumentCaptor.forClass(PlayerMatchEvent.class);
+            verify(eventRepository).save(captor.capture());
+            PlayerMatchEvent saved = captor.getValue();
+            assertEquals(276L, saved.getExternalPlayerId());
+            assertEquals(50L, saved.getExternalTeamId());
+            assertSame(player, saved.getPlayer());
         }
     }
 
@@ -199,19 +230,23 @@ class EventIngestServiceTest {
         }
 
         @Test
-        @Disabled("Fixture LIVE→FINISHED 전이를 관찰할 수 있는 API를 추가한 뒤 활성화")
-        @DisplayName("LIVE 경기의 FT 수신은 정상 처리된다 (전이·위임 단언은 시그니처 추가 후)")
+        @DisplayName("LIVE 경기의 FT 수신은 경기를 종료 상태로 전환한다")
         void fullTimeOnLiveFixtureSucceeds() {
             // given — 진행 중이던 경기
             Fixture live = mock(Fixture.class);
             when(live.getStatus()).thenReturn(FixtureStatus.LIVE);
             when(fixtureRepository.findById(1L)).thenReturn(Optional.of(live));
+            when(eventRepository.findListedPlayerIdsByFixtureId(1L))
+                    .thenReturn(List.of(7L, 8L));
 
-            // when·then — 우선은 "거부하지 않는다"까지만.
-            // LIVE → FINISHED 전이 단언은 Fixture에 전이 수단이 생기면,
-            // DividendService.onFullTime(fixtureId, playerId) 위임 verify는 주입이 생기면
-            // 추가한다 (클래스 javadoc의 추가할 케이스)
+            // when
             assertDoesNotThrow(() -> service.onFullTime(1L));
+
+            // then
+            verify(live).finish();
+            InOrder order = org.mockito.Mockito.inOrder(dividendService);
+            order.verify(dividendService).onFullTime(1L, 7L);
+            order.verify(dividendService).onFullTime(1L, 8L);
         }
     }
 }

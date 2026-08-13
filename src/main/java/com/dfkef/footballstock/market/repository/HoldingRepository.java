@@ -25,13 +25,27 @@ public interface HoldingRepository extends JpaRepository<Holding, HoldingId> {
     List<Holding> findByMemberId(Long memberId);
 
     /**
-     * 배당 FT 스냅샷(D23)의 입력 — 그 시점에 보유량이 있는 회원 전원을 반환한다.
-     * 국고(TREASURY) 제외는 이 쿼리가 아니라 호출부 서비스에서 처리한다.
-     * <p>
-     * 기준은 <b>{@code quantity + lockedQuantity}</b>다. 예약(lockedQuantity)은
-     * 소유권 이전이 아니라 매도 주문에 잠근 것뿐이므로, FT 시점의 주인은 여전히
-     * 그 회원이다 — {@code quantity}만 세면 전량을 매도 호가에 올려둔 보유자가
-     * 배당에서 통째로 빠지는 버그가 된다. 스냅샷 수량도 두 값의 합으로 기록한다.
+     * 여러 봇의 담당 선수 보유량을 한 번에 조회한다.
+     *
+     * @param memberIdList 봇 회원 ID 목록
+     * @param playerIdList 담당 선수 ID 목록
+     * @return 두 ID 목록에 포함되는 보유 행
+     */
+    List<Holding> findByMemberIdInAndPlayerIdIn(
+            List<Long> memberIdList,
+            List<Long> playerIdList
+    );
+
+    /**
+     * 경기 종료 순간의 보유 수량을 저장할 때만 사용하는 조회다.
+     *
+     * <p>반환된 각 보유 행에서 {@code quantity + lockedQuantity}를 계산해
+     * {@code DividendEntitlement.quantityAtFt}로 저장한다. 매도 주문에 예약된 수량도
+     * 아직 판매자의 소유이므로 배당 대상에 포함한다.</p>
+     *
+     * <p>배당금을 지급하는 {@code DividendService.settle()}에서는 이 메서드를 사용하지
+     * 않는다. 경기 종료 후 보유량이 달라질 수 있으므로, 이미 저장한
+     * {@code quantityAtFt}를 사용한다.</p>
      *
      * @param playerId 대상 선수 ID
      * @return 총보유량({@code quantity + lockedQuantity})이 양수인 보유 행 목록

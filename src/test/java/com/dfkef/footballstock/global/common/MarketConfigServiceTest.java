@@ -1,6 +1,5 @@
 package com.dfkef.footballstock.global.common;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -13,7 +12,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link MarketConfigService} 스펙 테스트 (TDD RED).
+ * {@link MarketConfigService} 스펙 테스트.
  * <p>
  * 검증 규칙 (§3.5/§5, DOMAIN-MODEL-MAP §2 G): market_config는 튜닝 파라미터를 전부
  * 문자열로 저장하고, 서비스가 읽을 때 타입 변환한다. 시드 데이터가 §3.5 초기값을
@@ -22,14 +21,7 @@ import org.junit.jupiter.api.Test;
  * <p>
  * 키 이름은 시드 데이터 작성 시 확정된다. 이 테스트는 특정 키 이름이 아니라
  * "저장소의 값을 그대로 파싱해 돌려준다"는 규약만 검증한다.
- * <p>
- * <b>추가할 케이스 (스펙 미확정):</b>
- * <ul>
- *   <li>숫자가 아닌 값이 저장된 경우의 예외 정책</li>
- *   <li>키 없음 예외의 구체 타입 확정 후 타입 단언 강화</li>
- * </ul>
  */
-@Disabled("3단계: 시장 설정 저장소와 조회 서비스 구현 후 활성화")
 class MarketConfigServiceTest {
 
     private final MarketConfigRepository marketConfigRepository = mock(MarketConfigRepository.class);

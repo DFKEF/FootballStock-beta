@@ -1,10 +1,20 @@
 package com.dfkef.footballstock.market.service;
 
+import com.dfkef.footballstock.economy.domain.AccountType;
+import com.dfkef.footballstock.economy.domain.TransactionReason;
+import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import com.dfkef.footballstock.global.common.Money;
+import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.Order;
+import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
+import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+
+import java.util.*;
+import java.util.stream.Stream;
 
 /**
  * 체결 1건의 정산 — 4단계 체결 경로의 핵심 서비스.
@@ -16,7 +26,7 @@ public class TradeSettler {
 
     private final WalletRepository walletRepository;
     private final HoldingRepository holdingRepository;
-    // TODO 4단계: AccountTransactionService 주입
+    private final AccountTransactionService accountTransactionService;
 
     /**
      * 체결 1건에 대해 양측의 지갑·보유량을 정산한다.
@@ -24,21 +34,161 @@ public class TradeSettler {
      * 명세:
      * <ol>
      *   <li>양쪽 wallet/holding 잠금 — 반드시 {@code member_id} 오름차순 (§6.1 데드락 방지)
-     *   <li>매수자: 예약 해제(주문 가격 기준) → 체결 대금 차감(maker 가격 기준 —
-     *       차액은 환불) → 주식 증가
-     *   <li>매도자: 보유 예약 해제 → 주식 감소 → 대금 증가
+     *   <li>매수자: 주문가 기준 예약금에서 체결 대금 소모(maker 가격 기준)
+     *       → 가격 개선으로 남은 차액만 가용 잔액으로 반환 → 주식 증가
+     *   <li>매도자: 예약된 보유량에서 체결 수량을 직접 소모 → 대금 증가
      *   <li>수수료를 양측 각각 부과 — 주문의 {@code feeRateSnapshotBp}(D22)로 unit
      *       올림 계산해 {@code FEE_SINK}로
      *   <li>{@code AccountTransactionService.record(...)}로 하나의 {@code 거래 그룹}에 기록
      *       (TRADE + FEE 행들, 합계 0)
      * </ol>
      *
+     * @param tradeId   장부 기록의 원본 체결 ID
      * @param buyOrder  매수 주문
      * @param sellOrder 매도 주문
      * @param price     체결 가격(maker 가격)
      * @param quantity  체결 수량
      */
-    public void settle(Order buyOrder, Order sellOrder, long price, long quantity) {
-        throw new UnsupportedOperationException("TODO 4단계");
+    public void settle(long tradeId, Order buyOrder, Order sellOrder, long price, long quantity) {
+        Map<OrderSide, Wallet> walletBySide = new EnumMap<>(OrderSide.class);
+        Map<OrderSide, Holding> holdingBySide = new EnumMap<>(OrderSide.class);
+        List<AccountTransactionService.EntryLine> transactionList = new ArrayList<>();
+
+        Stream.of(buyOrder, sellOrder)
+                .sorted(Comparator.comparingLong(order -> order.getMember().getId()))
+                .forEachOrdered(order -> {
+                    long memberId = order.getMember().getId();
+                    long playerId = order.getPlayer().getId();
+
+                    walletBySide.put(order.getSide(),
+                            walletRepository.findWithLockByMemberId(memberId)
+                                    .orElseThrow(() -> new IllegalStateException(
+                                            "wallet not found. memberId=" + memberId
+                                    )));
+
+                    Holding holding = holdingRepository
+                            .findWithLockByMemberIdAndPlayerId(memberId, playerId)
+                            .orElseGet(() -> {
+                                if (order.getSide() == OrderSide.SELL) {
+                                    throw new IllegalStateException(
+                                            "holding not found. memberId=" + memberId
+                                                    + " playerId=" + playerId
+                                    );
+                                }
+
+                                return holdingRepository.save(Holding.createEmpty(memberId, playerId));
+                            });
+                    holdingBySide.put(order.getSide(), holding);
+                });
+
+        Wallet buyerWallet = walletBySide.get(OrderSide.BUY);
+        Wallet sellerWallet = walletBySide.get(OrderSide.SELL);
+        Holding buyerHolding = holdingBySide.get(OrderSide.BUY);
+        Holding sellerHolding = holdingBySide.get(OrderSide.SELL);
+
+        long reservedTradeAmountUnit =
+                Money.ptToUnit(Math.multiplyExact(buyOrder.getPrice(), quantity));
+
+        long tradeAmountUnit =
+                Money.ptToUnit(Math.multiplyExact(price, quantity));
+
+        long reservedBuyerFeeUnit = Money.feeCeilUnit(
+                reservedTradeAmountUnit,
+                buyOrder.getFeeRateSnapshotBp()
+        );
+
+        long buyerFeeUnit = Money.feeCeilUnit(
+                tradeAmountUnit,
+                buyOrder.getFeeRateSnapshotBp()
+        );
+
+        long refundUnit = (reservedTradeAmountUnit + reservedBuyerFeeUnit)
+                - (tradeAmountUnit + buyerFeeUnit);
+
+        /*
+            대금 거래 부분
+         */
+
+        // 실제 체결대금은 매도자에게 넘어가므로 예약금에서 소모하고 가용 잔액으로 돌리지 않는다.
+        buyerWallet.settleReserved(tradeAmountUnit);
+        buyerWallet.settleReserved(buyerFeeUnit);
+
+        // 매수 지정가보다 싸게 체결된 경우, 대금과 수수료의 예약 차액을 함께 반환한다.
+        if (refundUnit > 0) {
+            buyerWallet.releaseReserved(refundUnit);
+        }
+        sellerWallet.deposit(tradeAmountUnit);
+
+        /*
+            주식 거래
+         */
+        buyerHolding.addBought(quantity, tradeAmountUnit);
+        sellerHolding.removeSold(quantity);
+
+        AccountTransactionService.EntryLine buyerTradeTransaction = new AccountTransactionService.EntryLine(
+                TransactionReason.TRADE,
+                AccountType.USER,
+                buyOrder.getMember(),
+                buyOrder.getPlayer(),
+                -tradeAmountUnit,
+                quantity
+        );
+        transactionList.add(buyerTradeTransaction);
+
+        AccountTransactionService.EntryLine sellerTradeTransaction = new AccountTransactionService.EntryLine(
+                TransactionReason.TRADE,
+                AccountType.USER,
+                sellOrder.getMember(),
+                sellOrder.getPlayer(),
+                tradeAmountUnit,
+                -quantity
+        );
+        transactionList.add(sellerTradeTransaction);
+
+        /*
+            수수료 부과
+         */
+        long sellerFeeUnit = Money.feeCeilUnit(
+                tradeAmountUnit,
+                sellOrder.getFeeRateSnapshotBp()
+        );
+
+        AccountTransactionService.EntryLine buyerFeeTransaction = new AccountTransactionService.EntryLine(
+                TransactionReason.FEE,
+                AccountType.USER,
+                buyOrder.getMember(),
+                buyOrder.getPlayer(),
+                -buyerFeeUnit,
+                0
+        );
+        transactionList.add(buyerFeeTransaction);
+
+        sellerWallet.withdraw(sellerFeeUnit);
+        AccountTransactionService.EntryLine sellerFeeTransaction = new AccountTransactionService.EntryLine(
+                TransactionReason.FEE,
+                AccountType.USER,
+                sellOrder.getMember(),
+                sellOrder.getPlayer(),
+                -sellerFeeUnit,
+                0
+        );
+        transactionList.add(sellerFeeTransaction);
+
+        AccountTransactionService.EntryLine feeSinkTransaction = new AccountTransactionService.EntryLine(
+                TransactionReason.FEE,
+                AccountType.FEE_SINK,
+                null,
+                buyOrder.getPlayer(),
+                buyerFeeUnit + sellerFeeUnit,
+                0
+        );
+        transactionList.add(feeSinkTransaction);
+
+
+        /*
+            장부에 전체 기록
+         */
+
+        accountTransactionService.record(tradeId, transactionList);
     }
 }
