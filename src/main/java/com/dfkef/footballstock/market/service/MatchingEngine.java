@@ -10,7 +10,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 
 /**
@@ -20,13 +21,54 @@ import org.springframework.stereotype.Component;
  * {@code @Transactional}을 붙이지 않는다. 트랜잭션의 주인은 항상 {@code OrderService}다.
  */
 @Component
-@RequiredArgsConstructor
 public class MatchingEngine {
 
     private final OrderRepository orderRepository;
     private final TradeRepository tradeRepository;
     private final TradeSettler tradeSettler;
     private final Clock clock;
+    private final ApplicationEventPublisher eventPublisher;
+
+    /**
+     * 체결 의존성과 커밋 후 처리할 이벤트 발행기를 연결한다.
+     *
+     * @param orderRepository 매칭할 반대편 주문 조회 저장소
+     * @param tradeRepository 체결 저장소
+     * @param tradeSettler 체결 정산기
+     * @param clock 체결 시각 기준
+     * @param eventPublisher 체결 이벤트 발행기
+     */
+    @Autowired
+    public MatchingEngine(
+            OrderRepository orderRepository,
+            TradeRepository tradeRepository,
+            TradeSettler tradeSettler,
+            Clock clock,
+            ApplicationEventPublisher eventPublisher
+    ) {
+        this.orderRepository = orderRepository;
+        this.tradeRepository = tradeRepository;
+        this.tradeSettler = tradeSettler;
+        this.clock = clock;
+        this.eventPublisher = eventPublisher;
+    }
+
+    /**
+     * 이벤트 연결이 필요하지 않은 독립 매칭 실행에 사용한다.
+     *
+     * @param orderRepository 매칭할 반대편 주문 조회 저장소
+     * @param tradeRepository 체결 저장소
+     * @param tradeSettler 체결 정산기
+     * @param clock 체결 시각 기준
+     */
+    public MatchingEngine(
+            OrderRepository orderRepository,
+            TradeRepository tradeRepository,
+            TradeSettler tradeSettler,
+            Clock clock
+    ) {
+        this(orderRepository, tradeRepository, tradeSettler, clock, event -> { });
+    }
 
     /**
      * 들어온 주문을 반대편 호가와 매칭한다.
@@ -40,7 +82,7 @@ public class MatchingEngine {
      *   체결 가격 = best(maker)의 가격                    (§4.2 — incoming 가격이 아니다!)
      *   체결 수량 = min(양쪽 remaining)
      *   trade ← TradeRepository.save(...)               // ID 발급
-     *   tradeSettler.settle(trade.id, ...)              // 돈·주식·수수료·원장 기록
+     *   tradeSettler.settle(trade, ...)                 // 돈·주식·수수료·원장 기록
      *   양쪽 주문 remaining/status 갱신 (0이면 FILLED)
      * }</pre>
      *
@@ -101,7 +143,7 @@ public class MatchingEngine {
                     .executedAt(now)
                     .build());
 
-            tradeSettler.settle(trade.getId(), buyOrder, sellOrder, price, tradeQuantity);
+            tradeSettler.settle(trade, buyOrder, sellOrder, price, tradeQuantity);
 
             /*
                Order 정보 업데이트
@@ -114,6 +156,13 @@ public class MatchingEngine {
                 체결 정보 리스트에 저장
              */
             executedTradeList.add(trade);
+
+            // 주문 트랜잭션이 커밋된 체결만 후속 실시간 집계로 전달한다.
+            eventPublisher.publishEvent(new TradeExecutedEvent(
+                    incoming.getPlayer().getId(),
+                    price,
+                    tradeQuantity,
+                    now));
         }
 
         return executedTradeList;

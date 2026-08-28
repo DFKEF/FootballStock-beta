@@ -230,6 +230,19 @@ class EventIngestServiceTest {
         }
 
         @Test
+        @DisplayName("정산 보류 중인 경기의 FT 재수신은 보류 상태를 유지한다")
+        void fullTimeWhileSettlementHeldIsIgnored() {
+            Fixture held = mock(Fixture.class);
+            when(held.getStatus()).thenReturn(FixtureStatus.SETTLEMENT_HELD);
+            when(fixtureRepository.findById(1L)).thenReturn(Optional.of(held));
+
+            assertDoesNotThrow(() -> service.onFullTime(1L));
+
+            verify(held, never()).finish(any());
+            verifyNoInteractions(eventRepository);
+        }
+
+        @Test
         @DisplayName("LIVE 경기의 FT 수신은 경기를 종료 상태로 전환한다")
         void fullTimeOnLiveFixtureSucceeds() {
             // given — 진행 중이던 경기
@@ -243,7 +256,7 @@ class EventIngestServiceTest {
             assertDoesNotThrow(() -> service.onFullTime(1L));
 
             // then
-            verify(live).finish();
+            verify(live).finish(NOW);
             InOrder order = org.mockito.Mockito.inOrder(dividendService);
             order.verify(dividendService).onFullTime(1L, 7L);
             order.verify(dividendService).onFullTime(1L, 8L);

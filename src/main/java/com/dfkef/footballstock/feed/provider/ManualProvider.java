@@ -19,7 +19,7 @@ public class ManualProvider implements MatchEventProvider {
     }
 
     /**
-     * 관리자가 입력한 이벤트 한 건을 수신한다 — {@code AdminFixtureController}의 위임 대상.
+     * 관리자가 입력한 이벤트 한 건을 수신한다 — {@code AdminManualFeedController}의 위임 대상.
      * <p>
      * 다른 두 provider와 달리 이쪽은 push다: 관리자가 REST로 밀어넣는 순간이 곧 수신 시각이라
      * 폴링도 타이머도 없다. {@code externalEventId}는 사람이 붙인다 (NormalizedEvent javadoc) —

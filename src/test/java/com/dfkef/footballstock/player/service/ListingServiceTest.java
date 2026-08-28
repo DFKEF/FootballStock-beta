@@ -10,7 +10,6 @@ import static com.dfkef.footballstock.economy.domain.TransactionReason.SHARE_ISS
 import static com.dfkef.footballstock.player.domain.CompetitionType.DOMESTIC_CUP_PRIMARY;
 import static com.dfkef.footballstock.player.domain.CompetitionType.DOMESTIC_LEAGUE;
 import static com.dfkef.footballstock.player.domain.CompetitionType.EXCLUDED_FROM_ES0;
-import static com.dfkef.footballstock.player.domain.CompetitionType.UEFA_CHAMPIONS_LEAGUE;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -20,19 +19,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.economy.service.AccountTransactionService;
 import com.dfkef.footballstock.economy.service.AccountTransactionService.EntryLine;
+import com.dfkef.footballstock.bot.service.BotProvisioningService;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.market.service.OrderService;
 import com.dfkef.footballstock.player.domain.BotIntensity;
 import com.dfkef.footballstock.player.domain.CompetitionClassification;
 import com.dfkef.footballstock.player.domain.CompetitionType;
@@ -66,11 +70,14 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import org.springframework.http.HttpStatus;
 
 /**
  * 현재 자동 상장 조립 계약 테스트.
@@ -89,12 +96,14 @@ class ListingServiceTest {
     private static final Instant NOW = Instant.parse("2026-07-29T09:00:00Z");
 
     private PlayerRepository playerRepository;
+    private OrderService orderService;
     private TeamRepository teamRepository;
     private CompetitionClassificationRepository classificationRepository;
     private LeagueStrengthSnapshotRepository strengthRepository;
     private Es0SeasonInputSnapshotRepository seasonInputRepository;
     private MarketConfigService marketConfigService;
     private AccountTransactionService accountTransactionService;
+    private BotProvisioningService botProvisioningService;
     private PlayerSeasonStatsProvider seasonStatsProvider;
     private ListingDataProvider listingDataProvider;
     private Player persistedPlayer;
@@ -103,12 +112,14 @@ class ListingServiceTest {
     @BeforeEach
     void setUp() {
         playerRepository = mock(PlayerRepository.class);
+        orderService = mock(OrderService.class);
         teamRepository = mock(TeamRepository.class);
         classificationRepository = mock(CompetitionClassificationRepository.class);
         strengthRepository = mock(LeagueStrengthSnapshotRepository.class);
         seasonInputRepository = mock(Es0SeasonInputSnapshotRepository.class);
         marketConfigService = mock(MarketConfigService.class);
         accountTransactionService = mock(AccountTransactionService.class);
+        botProvisioningService = mock(BotProvisioningService.class);
         seasonStatsProvider = mock(PlayerSeasonStatsProvider.class);
         listingDataProvider = mock(ListingDataProvider.class);
         persistedPlayer = mock(Player.class);
@@ -118,12 +129,14 @@ class ListingServiceTest {
 
         service = new ListingService(
                 playerRepository,
+                orderService,
                 teamRepository,
                 classificationRepository,
                 strengthRepository,
                 seasonInputRepository,
                 marketConfigService,
                 accountTransactionService,
+                botProvisioningService,
                 new StatScoreCalculator(),
                 new HistoricalScoreNormalizer(),
                 new Es0Calculator(),
@@ -136,6 +149,40 @@ class ListingServiceTest {
     @Nested
     @DisplayName("현재 구현된 자동 상장")
     class AutomaticListing {
+
+        @Test
+        @DisplayName("이미 상장된 외부 선수 ID면 외부 조회와 저장·원장·봇 생성을 하지 않고 중복 상장을 거부한다")
+        void rejectsDuplicateListingBeforeAnySideEffect() {
+            when(playerRepository.existsByExternalPlayerId(EXTERNAL_PLAYER_ID)).thenReturn(true);
+
+            BusinessException exception = assertThrows(
+                    BusinessException.class,
+                    () -> service.listPlayer(haalandRequest())
+            );
+
+            assertEquals(ErrorCode.DUPLICATE_LISTING, exception.getErrorCode());
+            assertEquals(HttpStatus.CONFLICT, ErrorCode.DUPLICATE_LISTING.getStatus());
+            verifyNoInteractions(seasonStatsProvider, listingDataProvider);
+            verify(playerRepository, never()).save(any(Player.class));
+            verify(accountTransactionService, never()).record(any(), any());
+            verify(botProvisioningService, never()).provision(any(Player.class));
+        }
+
+        @Test
+        @DisplayName("선수 저장과 주식 발행 기록 뒤 저장된 선수로 봇 초기 자산을 배정한다")
+        void provisionsBotsWithTheSavedPlayer() {
+            givenStandardListing(2023, 2024);
+
+            service.listPlayer(haalandRequest());
+
+            InOrder inOrder = inOrder(accountTransactionService, botProvisioningService);
+            inOrder.verify(accountTransactionService).record(
+                    isNull(),
+                    argThat(lines -> lines.size() == 2
+                            && lines.stream().allMatch(line -> line.reason() == SHARE_ISSUE))
+            );
+            inOrder.verify(botProvisioningService).provision(persistedPlayer);
+        }
 
         @Test
         @DisplayName("두 시즌 통계로 E[S]₀와 D를 계산해 Player에 동결하고 저장된 ID를 반환한다")
@@ -261,12 +308,25 @@ class ListingServiceTest {
                             "OPTA", STRENGTH_DATE, DOMESTIC_LEAGUE_ID);
         }
 
-        @Test
-        @DisplayName("UEFA 대회는 리그 강도 행을 조회하지 않고 대회 factor만 사용한다")
-        void uefaCompetitionUsesOnlyItsFactor() {
+        @ParameterizedTest
+        @EnumSource(
+                value = CompetitionType.class,
+                names = {
+                        "UEFA_CHAMPIONS_LEAGUE",
+                        "UEFA_EUROPA_LEAGUE",
+                        "UEFA_CONFERENCE_LEAGUE",
+                        "CONMEBOL_LIBERTADORES",
+                        "AFC_CHAMPIONS_LEAGUE",
+                        "CAF_CHAMPIONS_LEAGUE",
+                        "CONCACAF_CHAMPIONS_CUP",
+                        "OFC_CHAMPIONS_LEAGUE"
+                }
+        )
+        @DisplayName("대륙 클럽대항전은 리그 강도 행을 조회하지 않고 대회 factor만 사용한다")
+        void continentalCompetitionUsesOnlyItsFactor(CompetitionType competitionType) {
             givenStandardListing(2023, 2024);
-            givenClassification(2L, UEFA_CHAMPIONS_LEAGUE);
-            when(marketConfigService.getLong(UEFA_CHAMPIONS_LEAGUE.name())).thenReturn(1_100L);
+            givenClassification(2L, competitionType);
+            when(marketConfigService.getLong(competitionType.name())).thenReturn(1_100L);
             when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2023))
                     .thenReturn(List.of(scorelessStat(CLUB_TEAM_ID, 2L)));
             when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
@@ -513,7 +573,75 @@ class ListingServiceTest {
     }
 
     @Nested
-    @Disabled("봇 초기 자산 배정과 강도 변경 구현 후 활성화")
+    @DisplayName("봇 강도 변경")
+    class ChangeBotIntensity {
+
+        @Test
+        @DisplayName("대문자 HIGH·LOW·OFF 외 강도는 INVALID_BOT_INTENSITY로 거절한다")
+        void rejectsInvalidIntensity() {
+            BusinessException exception = assertThrows(
+                    BusinessException.class,
+                    () -> service.changeBotIntensity(PLAYER_ID, "low")
+            );
+
+            assertEquals(ErrorCode.INVALID_BOT_INTENSITY, exception.getErrorCode());
+            verify(playerRepository, never()).findWithLockById(anyLong());
+        }
+
+        @Test
+        @DisplayName("봇 강도를 바꿀 선수가 없으면 PLAYER_NOT_FOUND를 반환한다")
+        void rejectsMissingPlayer() {
+            when(playerRepository.findWithLockById(99L)).thenReturn(Optional.empty());
+
+            BusinessException exception = assertThrows(
+                    BusinessException.class,
+                    () -> service.changeBotIntensity(99L, "OFF")
+            );
+
+            assertEquals(ErrorCode.PLAYER_NOT_FOUND, exception.getErrorCode());
+        }
+
+        @Test
+        @DisplayName("HIGH에서 LOW로 낮추면 기존 봇 활성 주문을 한 번 취소한다")
+        void cancelsBotOrdersWhenLoweringFromHighToLow() {
+            Player player = mock(Player.class);
+            when(player.getBotIntensity()).thenReturn(BotIntensity.HIGH);
+            when(playerRepository.findWithLockById(PLAYER_ID)).thenReturn(Optional.of(player));
+
+            service.changeBotIntensity(PLAYER_ID, "LOW");
+
+            verify(player).changeBotIntensity(BotIntensity.LOW);
+            verify(orderService).cancelActiveBotOrders(PLAYER_ID);
+        }
+
+        @Test
+        @DisplayName("이미 OFF인 종목에도 OFF를 요청하면 기존 봇 활성 주문을 한 번 취소한다")
+        void cancelsBotOrdersWhenTargetIsAlreadyOff() {
+            Player player = mock(Player.class);
+            when(player.getBotIntensity()).thenReturn(BotIntensity.OFF);
+            when(playerRepository.findWithLockById(PLAYER_ID)).thenReturn(Optional.of(player));
+
+            service.changeBotIntensity(PLAYER_ID, "OFF");
+
+            verify(player).changeBotIntensity(BotIntensity.OFF);
+            verify(orderService).cancelActiveBotOrders(PLAYER_ID);
+        }
+
+        @Test
+        @DisplayName("LOW에서 HIGH로 높일 때는 기존 봇 주문을 취소하지 않는다")
+        void keepsBotOrdersWhenRaisingFromLowToHigh() {
+            Player player = mock(Player.class);
+            when(player.getBotIntensity()).thenReturn(BotIntensity.LOW);
+            when(playerRepository.findWithLockById(PLAYER_ID)).thenReturn(Optional.of(player));
+
+            service.changeBotIntensity(PLAYER_ID, "HIGH");
+
+            verify(player).changeBotIntensity(BotIntensity.HIGH);
+            verify(orderService, never()).cancelActiveBotOrders(anyLong());
+        }
+    }
+
+    @Nested
     @DisplayName("미래 봇 상장 명세")
     class FutureBotListingSpec {
 

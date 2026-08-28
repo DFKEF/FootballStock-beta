@@ -14,15 +14,21 @@ import com.dfkef.footballstock.market.dto.OrderResponse;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
+import com.dfkef.footballstock.player.domain.BotIntensity;
 import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.player.domain.PlayerStatus;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import com.dfkef.footballstock.user.domain.Member;
+import com.dfkef.footballstock.user.domain.Role;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.MemberRepository;
 import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,6 +63,7 @@ public class OrderService {
      * <ol>
      *   <li>{@code @Transactional}
      *   <li>player 행 {@code FOR UPDATE} — 종목 직렬화 (D21/D39)
+     *   <li>{@link PlayerStatus#LISTED} 검사 — 중단 종목은 신규 주문만 거절하고 취소는 허용
      *   <li>검증: 가격 밴드 ±30%(기준가 = 직전 체결가 또는 상장가), 자기교차, 수량
      *   <li>본인 wallet(BUY: 가격×수량×(1+수수료율) 예약) / holding(SELL: 수량 예약) 잠금
      *       — 부족하면 예외를 던져 롤백
@@ -75,6 +82,14 @@ public class OrderService {
     public OrderResponse placeOrder(long memberId, OrderRequest request) {
         Player player = playerRepository.findWithLockById(request.playerId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
+        if (player.getStatus() != PlayerStatus.LISTED) {
+            throw new BusinessException(ErrorCode.PLAYER_NOT_LISTED);
+        }
+
+        Member member = memberRepository.getReferenceById(memberId);
+        if (member.getRole() == Role.BOT && player.getBotIntensity() == BotIntensity.OFF) {
+            throw new BusinessException(ErrorCode.BOT_TRADING_DISABLED);
+        }
 
         long referencePrice = tradeRepository.findTopByPlayerIdOrderByIdDesc(request.playerId())
                 .map(Trade::getPrice)
@@ -113,7 +128,6 @@ public class OrderService {
             holding.reserve(request.quantity());
         }
 
-        Member member = memberRepository.getReferenceById(memberId);
         Instant now = clock.instant();
         Order order = orderRepository.save(Order.builder()
                 .member(member)
@@ -134,6 +148,24 @@ public class OrderService {
                 order.getId(), order.getStatus().toString(),
                 order.getQuantity() - order.getRemainingQuantity(), order.getRemainingQuantity()
         );
+    }
+
+    /**
+     * 기존 주문을 취소하고 요청 내용으로 새 주문을 접수한다.
+     * <p>
+     * 가격·수량을 제자리에서 바꾸면 기존 주문의 가격-시간 우선순위를 유지하게 되므로
+     * 수정은 취소 후 재접수로 처리한다. 두 작업은 한 트랜잭션에서 실행되어 새 주문 접수가
+     * 실패하면 기존 주문 취소와 예약 해제도 함께 롤백된다.
+     *
+     * @param memberId 수정을 요청한 회원 ID
+     * @param orderId 취소할 기존 주문 ID
+     * @param request 새로 접수할 주문 내용
+     * @return 새 주문의 접수 결과
+     */
+    @Transactional
+    public OrderResponse modifyOrder(long memberId, long orderId, OrderRequest request) {
+        cancelOrder(memberId, orderId);
+        return placeOrder(memberId, request);
     }
 
     /**
@@ -271,6 +303,76 @@ public class OrderService {
         }
     }
 
+    /** 종목의 모든 봇 활성 주문을 취소하고 회원별 예약 자산을 해제한다. */
+    @Transactional
+    public void cancelActiveBotOrders(long playerId) {
+        // 체결·신규 주문과 같은 선수 락으로 취소 대상을 고정한다.
+        playerRepository.findWithLockById(playerId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
+
+        List<Order> activeOrderList = orderRepository
+                .findWithLockByPlayerIdAndBotRoleAndStatusInOrderByMemberIdAscCreatedAtAscIdAsc(
+                        playerId,
+                        List.of(OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
+                );
+
+        // 모든 주문에 같은 시각으로 취소를 반영하고, 회원별 예약 해제량을 합산한다.
+        Instant now = clock.instant();
+        Map<Long, Long> buyReservationByMemberId = new TreeMap<>();
+        Map<Long, Long> sellReservationByMemberId = new TreeMap<>();
+
+        for (Order order : activeOrderList) {
+            long memberId = order.getMember().getId();
+            order.cancel(now);
+
+            if (order.getSide() == OrderSide.BUY) {
+                long remainingAmountUnit = Money.ptToUnit(
+                        Math.multiplyExact(order.getPrice(), order.getRemainingQuantity())
+                );
+                long remainingFeeUnit = Money.feeCeilUnit(
+                        remainingAmountUnit,
+                        order.getFeeRateSnapshotBp()
+                );
+                buyReservationByMemberId.merge(
+                        memberId,
+                        Math.addExact(remainingAmountUnit, remainingFeeUnit),
+                        Math::addExact
+                );
+            } else {
+                sellReservationByMemberId.merge(
+                        memberId,
+                        order.getRemainingQuantity(),
+                        Math::addExact
+                );
+            }
+        }
+
+        // 회원 ID 오름차순으로 지갑·보유 행을 잠그고 합산한 예약을 한 번씩 해제한다.
+        TreeSet<Long> memberIdSet = new TreeSet<>();
+        memberIdSet.addAll(buyReservationByMemberId.keySet());
+        memberIdSet.addAll(sellReservationByMemberId.keySet());
+        for (long memberId : memberIdSet) {
+            long buyReservationUnit = buyReservationByMemberId.getOrDefault(memberId, 0L);
+            long sellReservationQuantity = sellReservationByMemberId.getOrDefault(memberId, 0L);
+
+            if (buyReservationUnit > 0L) {
+                Wallet wallet = walletRepository.findWithLockByMemberId(memberId)
+                        .orElseThrow(() -> new IllegalStateException(
+                                "wallet not found. memberId=" + memberId
+                        ));
+                wallet.releaseReserved(buyReservationUnit);
+            }
+
+            if (sellReservationQuantity > 0L) {
+                Holding holding = holdingRepository.findWithLockByMemberIdAndPlayerId(memberId, playerId)
+                        .orElseThrow(() -> new IllegalStateException(
+                                "holding not found. memberId=" + memberId + " playerId=" + playerId
+                        ));
+                holding.releaseReserved(sellReservationQuantity);
+            }
+        }
+    }
+
     /**
      * 내 주문 목록을 조회한다. 조회 전용이라 락이 불필요하다.
      *
@@ -278,7 +380,79 @@ public class OrderService {
      * @return 해당 회원의 주문 목록
      */
     public List<OrderResponse> getMyOrders(long memberId) {
-        List<Order> orderList = orderRepository.findByMemberIdOrderByCreatedAtDesc(memberId);
+        return getMyOrders(memberId, List.of());
+    }
+
+    /**
+     * 내 주문 중 지정한 상태에 해당하는 주문을 최근 생성 순으로 조회한다.
+     * <p>
+     * 상태 목록이 비어 있으면 모든 주문을 조회한다. 미체결 주문은
+     * {@code NEW}와 {@code PARTIALLY_FILLED}를 함께 넘겨 조회한다.
+     *
+     * @param memberId 조회할 회원 ID
+     * @param statusList 조회할 상태 목록. {@code null} 또는 빈 목록이면 전체 조회
+     * @return 조건에 해당하는 회원 주문 목록
+     */
+    public List<OrderResponse> getMyOrders(long memberId, List<OrderStatus> statusList) {
+        List<Order> orderList = statusList == null || statusList.isEmpty()
+                ? orderRepository.findByMemberIdOrderByCreatedAtDesc(memberId)
+                : orderRepository.findByMemberIdAndStatusInOrderByCreatedAtDesc(
+                        memberId,
+                        statusList
+                );
+
+        return orderList.parallelStream().map(order -> new OrderResponse(
+                order.getId(), order.getStatus().toString(),
+                order.getQuantity() - order.getRemainingQuantity(), order.getRemainingQuantity()
+        )).toList();
+    }
+
+    /**
+     * 내 주문 한 건을 조회한다.
+     *
+     * @param memberId 조회할 회원 ID
+     * @param orderId 조회할 주문 ID
+     * @return 체결 수량과 잔량을 포함한 주문 정보
+     * @throws BusinessException 주문이 없거나 다른 회원의 주문이면 {@code ORDER_NOT_FOUND}
+     */
+    public OrderResponse getMyOrderById(long memberId, long orderId) {
+        Order order = orderRepository.findByMemberIdAndId(memberId, orderId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
+
+        return new OrderResponse(
+                order.getId(), order.getStatus().toString(),
+                order.getQuantity() - order.getRemainingQuantity(), order.getRemainingQuantity()
+        );
+    }
+
+    /*
+        관리자
+     */
+
+    /**
+     * 관리자가 주문 한 건을 조회한다.
+     *
+     * @param orderId 조회할 주문 ID
+     * @return 체결 수량과 잔량을 포함한 주문 정보
+     * @throws BusinessException 주문이 없으면 {@code ORDER_NOT_FOUND}
+     */
+    public OrderResponse getOrderById(long orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
+
+        return new OrderResponse(
+                order.getId(), order.getStatus().toString(),
+                order.getQuantity() - order.getRemainingQuantity(), order.getRemainingQuantity()
+        );
+    }
+
+    /**
+     * 관리자가 모든 주문을 조회한다.
+     *
+     * @return 전체 주문 목록
+     */
+    public List<OrderResponse> getAllOrders() {
+        List<Order> orderList = orderRepository.findAll();
 
         return orderList.parallelStream().map(order -> new OrderResponse(
                 order.getId(), order.getStatus().toString(),

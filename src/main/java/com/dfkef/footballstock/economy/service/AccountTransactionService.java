@@ -3,7 +3,9 @@ package com.dfkef.footballstock.economy.service;
 import com.dfkef.footballstock.economy.domain.AccountTransaction;
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
+import com.dfkef.footballstock.economy.dto.AccountTransactionResponse;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
+import com.dfkef.footballstock.global.common.Money;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Member;
 import java.time.Clock;
@@ -13,6 +15,7 @@ import java.util.UUID;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 돈·주식이 움직이는 모든 곳의 유일한 기록 창구.
@@ -27,6 +30,12 @@ public class AccountTransactionService {
 
     private final AccountTransactionRepository accountTransactionRepository;
     private final Clock clock;
+
+    /** 내 계좌 원장 조회 범위. */
+    public enum TransactionFilter {
+        ALL,
+        DIVIDEND
+    }
 
     /**
      * 거래 기록 한 행의 명세.
@@ -44,6 +53,37 @@ public class AccountTransactionService {
      */
     public record EntryLine(TransactionReason reason, AccountType accountType, Member member, Player player,
                             long cashDelta, long shareDelta) {
+    }
+
+    /**
+     * 회원 한 명의 계좌 원장을 최신순으로 조회한다.
+     *
+     * @param memberId 조회할 회원 ID
+     * @param filter 전체 원장 또는 배당 원장 필터
+     * @return 화면에 표시할 계좌 원장 목록
+     */
+    @Transactional(readOnly = true)
+    public List<AccountTransactionResponse> getMyTransactions(
+            long memberId,
+            TransactionFilter filter
+    ) {
+        List<AccountTransaction> transactionList = switch (filter) {
+            case ALL -> accountTransactionRepository.findByMemberIdOrderByIdDesc(memberId);
+            case DIVIDEND -> accountTransactionRepository.findByMemberIdAndReasonOrderByIdDesc(
+                    memberId,
+                    TransactionReason.DIVIDEND);
+        };
+
+        // JPA 관리 엔티티와 선수 참조는 현재 트랜잭션 스레드에서 응답으로 변환한다.
+        return transactionList.stream()
+                .map(transaction -> new AccountTransactionResponse(
+                        transaction.getGroupId(),
+                        transaction.getReason().name(),
+                        Money.unitToPtFloor(transaction.getCashDelta()),
+                        transaction.getShareDelta(),
+                        transaction.getPlayer() == null ? null : transaction.getPlayer().getId(),
+                        transaction.getCreatedAt()))
+                .toList();
     }
 
     /**

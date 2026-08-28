@@ -1,0 +1,87 @@
+{
+  "externalFixtureId": "1208039",
+  "competition": "Premier League",
+  "homeTeam": "Manchester City",
+  "awayTeam": "Arsenal",
+  "kickoffAt": "2026-08-23T14:00:00Z",
+  "odds": {
+    "homeWinOddsMilli": 1500,
+    "drawOddsMilli": 4500,
+    "awayWinOddsMilli": 7000
+  },
+  "ratingSnapshots": [
+    {
+      "ratingSnapshotId": "1208039-rs1",
+      "minute": 1,
+      "stats": [
+        {
+          "externalPlayerId": 276,
+          "externalTeamId": 50,
+          "minutes": 1,
+          "goals": 0,
+          "assists": 0,
+          "ratingMilli": 7000,
+          "redCards": 0,
+          "teamSide": "HOME"
+        }
+      ]
+    },
+    {
+      "ratingSnapshotId": "1208039-rs2",
+      "minute": 40,
+      "stats": [
+        {
+          "externalPlayerId": 276,
+          "externalTeamId": 50,
+          "minutes": 40,
+          "goals": 1,
+          "assists": 0,
+          "ratingMilli": 8600,
+          "redCards": 0,
+          "teamSide": "HOME"
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "externalEventId": "1208039|1|GOAL",
+      "externalPlayerId": 276,
+      "externalTeamId": 50,
+      "playerName": "E. Haaland",
+      "eventType": "GOAL",
+      "minute": 1,
+      "supersedesExternalEventId": null
+    },
+    {
+      "externalEventId": "1208039|55|VAR_CANCEL",
+      "externalPlayerId": 276,
+      "externalTeamId": 50,
+      "playerName": "E. Haaland",
+      "eventType": "VAR_CANCEL",
+      "minute": 55,
+      "supersedesExternalEventId": "1208039|1|GOAL"
+    },
+    {
+      "externalEventId": "1208039|90|SUB_OUT",
+      "externalPlayerId": 276,
+      "externalTeamId": 50,
+      "playerName": "E. Haaland",
+      "eventType": "SUB_OUT",
+      "minute": 90,
+      "supersedesExternalEventId": null
+    }
+  ],
+  "stats": [
+    {
+      "externalPlayerId": 276,
+      "externalTeamId": 50,
+      "minutes": 90,
+      "goals": 0,
+      "assists": 1,
+      "ratingMilli": 7800,
+      "redCards": 0,
+      "teamSide": "HOME"
+    }
+  ]
+}

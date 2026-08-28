@@ -62,10 +62,11 @@ class DomainMutationInvariantTest {
         assertEquals(6L, holding.getQuantity());
         assertEquals(4L, holding.getLockedQuantity());
 
-        holding.removeSold(2L);
+        long removedCost = holding.removeSold(2L);
         assertEquals(6L, holding.getQuantity());
         assertEquals(2L, holding.getLockedQuantity());
         assertEquals(800L, holding.getTotalCost());
+        assertEquals(200L, removedCost);
 
         holding.releaseReserved(2L);
         holding.addBought(2L, 300L);
@@ -79,11 +80,12 @@ class DomainMutationInvariantTest {
     void sellingTheEntireReservedHoldingRemovesAllCost() {
         Holding holding = holding(0L, 10L, 1_001L);
 
-        holding.removeSold(10L);
+        long removedCost = holding.removeSold(10L);
 
         assertEquals(0L, holding.getQuantity());
         assertEquals(0L, holding.getLockedQuantity());
         assertEquals(0L, holding.getTotalCost());
+        assertEquals(1_001L, removedCost);
     }
 
     @Test

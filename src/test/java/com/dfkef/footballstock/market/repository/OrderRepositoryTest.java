@@ -5,10 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.dfkef.footballstock.market.domain.Order;
 import com.dfkef.footballstock.market.domain.OrderSide;
+import com.dfkef.footballstock.market.repository.OrderRepository.OrderBookLevel;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,7 +25,6 @@ import org.testcontainers.utility.DockerImageName;
 @DataJpaTest
 @Testcontainers
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Disabled("2단계: Testcontainers MySQL 기본 저장·조회 테스트를 활성화한 뒤 실행")
 class OrderRepositoryTest {
 
     private static final long PLAYER_ID = 1L;
@@ -139,6 +139,34 @@ class OrderRepositoryTest {
         assertTrue(orderRepository.findBestCounterOrderForUpdate(
                 PLAYER_ID, OrderSide.BUY.name(), 5_000L
         ).isEmpty());
+    }
+
+    @Test
+    @DisplayName("활성 주문을 가격별로 합산하고 매수·매도에서 각각 상위 N개만 반환한다")
+    void aggregatesAndLimitsOrderbookLevelsBySide() {
+        insertOrder(1L, 1L, OrderSide.BUY, 5_100L, "NEW", BASE_TIME);
+        insertOrder(2L, 2L, OrderSide.BUY, 5_100L, "PARTIALLY_FILLED", BASE_TIME);
+        insertOrder(3L, 3L, OrderSide.BUY, 5_000L, "NEW", BASE_TIME);
+        insertOrder(4L, 4L, OrderSide.BUY, 4_900L, "NEW", BASE_TIME);
+        insertOrder(5L, 5L, OrderSide.SELL, 5_200L, "NEW", BASE_TIME);
+        insertOrder(6L, 6L, OrderSide.SELL, 5_300L, "NEW", BASE_TIME);
+        insertOrder(7L, 7L, OrderSide.SELL, 5_400L, "NEW", BASE_TIME);
+        insertOrder(8L, 8L, OrderSide.SELL, 5_100L, "CANCELLED", BASE_TIME);
+        insertOrder(9L, 1L, OrderSide.BUY, 5_200L, "FILLED", BASE_TIME);
+
+        List<OrderBookLevel> levelList = orderRepository.findTopNByPlayerId(PLAYER_ID, 2L);
+
+        assertEquals(4, levelList.size());
+        assertLevel(levelList.get(0), OrderSide.BUY, 5_100L, 20L);
+        assertLevel(levelList.get(1), OrderSide.BUY, 5_000L, 10L);
+        assertLevel(levelList.get(2), OrderSide.SELL, 5_200L, 10L);
+        assertLevel(levelList.get(3), OrderSide.SELL, 5_300L, 10L);
+    }
+
+    private void assertLevel(OrderBookLevel level, OrderSide side, long price, long quantity) {
+        assertEquals(side.name(), level.getSide());
+        assertEquals(price, level.getPrice());
+        assertEquals(quantity, level.getQuantity());
     }
 
     private void insertOrder(

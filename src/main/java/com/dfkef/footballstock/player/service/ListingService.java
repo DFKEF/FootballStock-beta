@@ -1,9 +1,13 @@
 package com.dfkef.footballstock.player.service;
 
+import com.dfkef.footballstock.bot.service.BotProvisioningService;
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
 import com.dfkef.footballstock.economy.service.AccountTransactionService;
 import com.dfkef.footballstock.global.common.MarketConfigService;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.market.service.OrderService;
 import com.dfkef.footballstock.player.domain.BotIntensity;
 import com.dfkef.footballstock.player.domain.CompetitionType;
 import com.dfkef.footballstock.player.domain.Es0SeasonInputSnapshot;
@@ -27,6 +31,7 @@ import java.util.stream.Stream;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,6 +42,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class ListingService {
 
     private final PlayerRepository playerRepository;
+    private final OrderService orderService;
     private final TeamRepository teamRepository;
     private final CompetitionClassificationRepository classificationRepository;
     private final LeagueStrengthSnapshotRepository leagueStrengthSnapshotRepository;
@@ -44,6 +50,7 @@ public class ListingService {
 
     private final MarketConfigService marketConfigService;
     private final AccountTransactionService accountTransactionService;
+    private final BotProvisioningService botProvisioningService;
 
     private final StatScoreCalculator statScoreCalculator;
     private final HistoricalScoreNormalizer historicalScoreNormalizer;
@@ -111,6 +118,11 @@ public class ListingService {
     @Transactional
     public long listPlayer(ListingRequest request) {
         long playerId = request.externalPlayerId();
+
+        // 중복 상장은 외부 데이터 조회와 자산 변동 전에 막는다.
+        if (playerRepository.existsByExternalPlayerId(playerId)) {
+            throw new BusinessException(ErrorCode.DUPLICATE_LISTING);
+        }
 
         /*
              기준 시즌은 7월 1일 컷오프로 정하고, 실제 시즌은 그 선수가 뛴 시즌 목록에서 고른다.
@@ -231,14 +243,8 @@ public class ListingService {
                         TransactionReason.SHARE_ISSUE, AccountType.TREASURY,
                         null, player, 0L, totalShares)));
 
-        /*
-            TODO 3단계: 시장조성 봇 배정.
-            주식 TREASURY -> 봇 30% (IPO_ALLOC), 현금 LIQUIDITY_POOL -> 봇 (MM_FUNDING).
-            국고에서 현금을 빼면 국고 잔고가 "매도 대금 - 지원액"으로 뭉개진다 (D44).
-            막혀 있는 것 둘:
-                - 봇 계좌는 AccountType.USER + Member 참조인데 이 서비스에 MemberRepository가 없다
-                - 봇에 넣을 현금 금액의 market_config 키가 정해지지 않았다
-         */
+        // 상장 직후 시장조성 봇의 주식과 운영 현금을 같은 트랜잭션으로 배정한다.
+        botProvisioningService.provision(player);
 
         // 동결된 값의 근거를 남긴다 (D46)
         es0SeasonInputSnapshotRepository.saveAll(adjustedStatScores.stream()
@@ -264,8 +270,55 @@ public class ListingService {
      * @param playerId  대상 선수 ID
      * @param intensity {@code HIGH}/{@code LOW}/{@code OFF} 중 하나
      */
+    @Transactional
     public void changeBotIntensity(long playerId, String intensity) {
-        throw new UnsupportedOperationException("TODO 3단계");
+        BotIntensity targetIntensity;
+        try {
+            targetIntensity = BotIntensity.valueOf(intensity);
+        } catch (IllegalArgumentException | NullPointerException exception) {
+            throw new BusinessException(ErrorCode.INVALID_BOT_INTENSITY);
+        }
+
+        Player player = playerRepository.findWithLockById(playerId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
+
+        BotIntensity previousIntensity = player.getBotIntensity();
+        player.changeBotIntensity(targetIntensity);
+
+        if (targetIntensity == BotIntensity.OFF
+                || (previousIntensity == BotIntensity.HIGH && targetIntensity == BotIntensity.LOW)) {
+            orderService.cancelActiveBotOrders(playerId);
+        }
+    }
+
+    /**
+     * API-Football 선수 정보를 상장 확인용 요청으로 만든다.
+     * <p>
+     * 이름·사진·최근 시즌의 팀·포지션은 API 응답에서 채우고, 몸값은 관리자가 입력한 값을
+     * 사용한다. 관리자가 선수 정보를 확인한 뒤 같은 {@link ListingRequest}를
+     * {@link #listPlayer(ListingRequest)}에 전달한다.
+     *
+     * @param externalPlayerId API-Football {@code player.id}
+     * @param marketValueEurM 관리자 입력 몸값(백만 유로 단위)
+     * @return 관리자 확인 화면에 표시할 상장 요청
+     */
+    @Transactional(readOnly = true)
+    public ListingRequest getListingRequest(
+            @Positive long externalPlayerId,
+            @Positive int marketValueEurM
+    ) {
+
+        // api에서 관리자가 알아온 playerId로 GET요청 날려서 받아와야함
+        ListingDataProvider.PlayerListingInfo playerInfo =
+                listingDataProvider.fetchPlayerListingInfo(externalPlayerId);
+
+        return new ListingRequest(
+                playerInfo.externalPlayerId(),
+                playerInfo.name(),
+                playerInfo.photoUrl(),
+                playerInfo.team(),
+                playerInfo.position(),
+                marketValueEurM);
     }
     
     /**
@@ -353,8 +406,10 @@ public class ListingService {
                             yield strengthMultiplierMilli(domesticLeagueId, strengthAsOfDate);
                         }
 
-                        // 챔스는 어느 나라 팀이 나오든 챔스다 — 계수가 이 값을 안 쓴다
-                        case UEFA_CHAMPIONS_LEAGUE, UEFA_EUROPA_LEAGUE, UEFA_CONFERENCE_LEAGUE -> 0L;
+                        // 챔스는 어느 나라 팀이 나오든 챔스다 — 비UEFA 대륙 대항전도 같은 논리로 계수가 이 값을 안 쓴다
+                        case UEFA_CHAMPIONS_LEAGUE, UEFA_EUROPA_LEAGUE, UEFA_CONFERENCE_LEAGUE,
+                                CONMEBOL_LIBERTADORES, AFC_CHAMPIONS_LEAGUE, CAF_CHAMPIONS_LEAGUE,
+                                CONCACAF_CHAMPIONS_CUP, OFC_CHAMPIONS_LEAGUE -> 0L;
 
                         case EXCLUDED_FROM_ES0 -> throw new IllegalStateException(
                                 "EXCLUDED_FROM_ES0 must be filtered out before coefficient lookup.");

@@ -1,0 +1,53 @@
+package com.dfkef.footballstock.market.service;
+
+import com.dfkef.footballstock.market.domain.MemberDailyAssetSnapshot;
+import com.dfkef.footballstock.market.repository.MemberDailyAssetSnapshotRepository;
+import com.dfkef.footballstock.user.domain.Member;
+import com.dfkef.footballstock.user.repository.MemberRepository;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Set;
+import lombok.RequiredArgsConstructor;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 회원별 예약 포함 총자산을 UTC 하루 마감 값으로 적재한다. */
+@Service
+@RequiredArgsConstructor
+public class DailyAssetSnapshotService {
+
+    private final MemberRepository memberRepository;
+    private final PortfolioValuationService portfolioValuationService;
+    private final MemberDailyAssetSnapshotRepository memberDailyAssetSnapshotRepository;
+    private final Clock clock;
+
+    /**
+     * 직전 UTC 날짜의 회원별 총자산을 한 행씩 추가한다.
+     * 사람과 봇을 모두 적재하고, 같은 날짜에 이미 적재된 회원의 값은 갱신하지 않는다.
+     */
+    @Scheduled(cron = "0 0 0 * * *", zone = "UTC")
+    @Transactional
+    public void snapshotPreviousDay() {
+        LocalDate snapshotDate = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC)
+                .minusDays(1);
+
+        // 재실행되어도 이미 마감한 회원의 과거 값은 바꾸지 않는다.
+        Set<Long> snapshottedMemberIdSet =
+                memberDailyAssetSnapshotRepository.findMemberIdSetBySnapshotDate(snapshotDate);
+        List<Member> memberList = memberRepository.findAll();
+
+        // 총자산 평가는 회원마다 DB 조회가 필요하므로 현재 트랜잭션 스레드에서 순차 처리한다.
+        List<MemberDailyAssetSnapshot> snapshotList = memberList.stream()
+                .filter(member -> !snapshottedMemberIdSet.contains(member.getId()))
+                .map(member -> MemberDailyAssetSnapshot.create(
+                        member.getId(),
+                        snapshotDate,
+                        portfolioValuationService.totalAssetUnit(member.getId())))
+                .toList();
+
+        memberDailyAssetSnapshotRepository.saveAll(snapshotList);
+    }
+}

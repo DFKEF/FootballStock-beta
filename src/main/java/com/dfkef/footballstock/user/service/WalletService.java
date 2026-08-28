@@ -1,29 +1,105 @@
 package com.dfkef.footballstock.user.service;
 
+import com.dfkef.footballstock.global.common.Money;
+import com.dfkef.footballstock.market.domain.MemberDailyAssetSnapshot;
+import com.dfkef.footballstock.market.repository.MemberDailyAssetSnapshotRepository;
+import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.dto.WalletResponse;
 import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
-import lombok.RequiredArgsConstructor;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-/** 지갑 조회와 저자산 충전 보너스를 담당한다. */
+/** 지갑 잔액·일별 총자산 추이 조회와 저자산 충전 보너스를 담당한다. */
 @Service
-@RequiredArgsConstructor
 public class WalletService {
 
     private final WalletRepository walletRepository;
+    private final MemberDailyAssetSnapshotRepository memberDailyAssetSnapshotRepository;
     private final Clock clock;
+
+    @Autowired
+    public WalletService(
+            WalletRepository walletRepository,
+            MemberDailyAssetSnapshotRepository memberDailyAssetSnapshotRepository,
+            Clock clock
+    ) {
+        this.walletRepository = walletRepository;
+        this.memberDailyAssetSnapshotRepository = memberDailyAssetSnapshotRepository;
+        this.clock = clock;
+    }
+
+    WalletService(WalletRepository walletRepository, Clock clock) {
+        this(walletRepository, null, clock);
+    }
 
     /**
      * 내 지갑 잔액을 조회한다.
      * <p>
-     * TODO 6단계: 조회 후 unit을 pt로 변환해 응답한다 ({@link com.dfkef.footballstock.global.common.Money}).
+     * 저장 단위인 unit을 표시 단위인 pt로 내림 변환한다. 조회 경로이므로 지갑 행에
+     * 비관적 락을 걸지 않는다.
      *
      * @param memberId 조회할 회원 ID
      * @return 잔액·예약액(pt)
      */
+    @Transactional(readOnly = true)
     public WalletResponse getWallet(long memberId) {
-        throw new UnsupportedOperationException("TODO 6단계");
+        Wallet wallet = walletRepository.findById(memberId)
+                .orElseThrow(() -> new IllegalStateException(
+                        "wallet not found. memberId=" + memberId));
+
+        return new WalletResponse(
+                Money.unitToPtFloor(wallet.getBalance()),
+                Money.unitToPtFloor(wallet.getLockedBalance())
+        );
+    }
+
+    /**
+     * 예약 현금과 예약 주식을 포함한 일별 총자산 추이를 조회한다.
+     * 조회 종료점은 오늘 UTC 자정 전까지 마감된 스냅샷이다.
+     *
+     * @param memberId 조회할 회원 ID
+     * @param range 1주·1개월·전체 조회 범위
+     * @return 날짜 오름차순 총자산 추이
+     */
+    @Transactional(readOnly = true)
+    public List<WalletResponse.AssetHistoryPoint> getAssetHistory(
+            long memberId,
+            WalletResponse.AssetHistoryRange range
+    ) {
+        LocalDate today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        LocalDate lastSnapshotDate = today.minusDays(1);
+
+        List<MemberDailyAssetSnapshot> snapshotList = switch (range) {
+            case WEEK_1 ->
+                    memberDailyAssetSnapshotRepository
+                            .findByMemberIdAndSnapshotDateBetweenOrderBySnapshotDateAsc(
+                                    memberId,
+                                    today.minusWeeks(1),
+                                    lastSnapshotDate);
+            case MONTH_1 ->
+                    memberDailyAssetSnapshotRepository
+                            .findByMemberIdAndSnapshotDateBetweenOrderBySnapshotDateAsc(
+                                    memberId,
+                                    today.minusMonths(1),
+                                    lastSnapshotDate);
+            case ALL ->
+                    memberDailyAssetSnapshotRepository
+                            .findByMemberIdAndSnapshotDateLessThanOrderBySnapshotDateAsc(
+                                    memberId,
+                                    today);
+        };
+
+        // JPA 관리 엔티티는 현재 트랜잭션 스레드에서 조회 응답으로 변환한다.
+        return snapshotList.stream()
+                .map(snapshot -> new WalletResponse.AssetHistoryPoint(
+                        snapshot.getSnapshotDate(),
+                        snapshot.getTotalAsset()))
+                .toList();
     }
 
     /**

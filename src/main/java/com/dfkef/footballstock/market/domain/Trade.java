@@ -43,6 +43,9 @@ public class Trade {
     private Long sellerId;
 
     @Column(nullable = false)
+    private long sellerCostBasisUnit;
+
+    @Column(nullable = false)
     private Instant executedAt;
 
     @Builder
@@ -59,5 +62,14 @@ public class Trade {
         this.buyerId = buyerId;
         this.sellerId = sellerId;
         this.executedAt = executedAt;
+    }
+
+    /** 매도 체결로 보유량에서 차감된 평균 원가(unit)를 기록한다. */
+    public void recordSellerCostBasis(long sellerCostBasisUnit) {
+        if (sellerCostBasisUnit < 0) {
+            throw new IllegalArgumentException("seller cost basis must not be negative");
+        }
+
+        this.sellerCostBasisUnit = sellerCostBasisUnit;
     }
 }

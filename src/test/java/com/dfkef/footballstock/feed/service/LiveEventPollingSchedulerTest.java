@@ -35,6 +35,7 @@ class LiveEventPollingSchedulerTest {
     private ApiFootballMatchStatProvider matchStatProvider;
     private ApiFootballEventProvider eventProvider;
     private EventIngestService eventIngestService;
+    private StatIngestService statIngestService;
     private BotContextFactory botContextFactory;
     private LiveEventPollingScheduler scheduler;
 
@@ -45,6 +46,7 @@ class LiveEventPollingSchedulerTest {
         matchStatProvider = mock(ApiFootballMatchStatProvider.class);
         eventProvider = mock(ApiFootballEventProvider.class);
         eventIngestService = mock(EventIngestService.class);
+        statIngestService = mock(StatIngestService.class);
         botContextFactory = mock(BotContextFactory.class);
         scheduler = new LiveEventPollingScheduler(
                 fixtureRepository,
@@ -52,6 +54,7 @@ class LiveEventPollingSchedulerTest {
                 matchStatProvider,
                 eventProvider,
                 eventIngestService,
+                statIngestService,
                 botContextFactory,
                 Clock.fixed(NOW, ZoneOffset.UTC)
         );
@@ -112,8 +115,8 @@ class LiveEventPollingSchedulerTest {
     }
 
     @Test
-    @DisplayName("FT를 감지하면 마지막 스탯과 이벤트를 받은 뒤 종료 처리하고 메모리를 비운다")
-    void performsFinalDiffAndClearsFixtureOnFullTime() {
+    @DisplayName("FT를 감지하면 마지막 스탯을 저장하고 종료 뒤 55초 정리 대상으로 표시한다")
+    void performsFinalDiffAndMarksFixtureClosingOnFullTime() {
         Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
         stubPollingCandidates(fixture);
         when(fixtureStatusProvider.fetchStatuses(List.of("1001")))
@@ -127,7 +130,7 @@ class LiveEventPollingSchedulerTest {
         order.verify(matchStatProvider).fetchLiveStats(fixture);
         order.verify(eventProvider).pollFixture(1L);
         order.verify(eventIngestService).onFullTime(1L);
-        order.verify(botContextFactory).clearFixture(1L);
+        order.verify(botContextFactory).markFixtureClosing(1L, NOW);
     }
 
     @Test
@@ -149,8 +152,8 @@ class LiveEventPollingSchedulerTest {
     }
 
     @Test
-    @DisplayName("FT 처리가 실패해도 경기별 봇 메모리는 정리한다")
-    void clearsFixtureEvenWhenFullTimeFails() {
+    @DisplayName("FT 처리가 실패해도 마지막 평점은 55초 정리 대상으로 남긴다")
+    void marksFixtureClosingEvenWhenFullTimeFails() {
         Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
         stubPollingCandidates(fixture);
         when(fixtureStatusProvider.fetchStatuses(List.of("1001")))
@@ -161,7 +164,7 @@ class LiveEventPollingSchedulerTest {
 
         scheduler.pollLiveFixtures();
 
-        verify(botContextFactory).clearFixture(1L);
+        verify(botContextFactory).markFixtureClosing(1L, NOW);
     }
 
     private Fixture pollingCandidate(long fixtureId, String externalFixtureId, FixtureStatus status) {

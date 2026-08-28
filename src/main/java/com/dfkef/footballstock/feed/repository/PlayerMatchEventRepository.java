@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.feed.repository;
 
 import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -79,4 +80,31 @@ public interface PlayerMatchEventRepository extends JpaRepository<PlayerMatchEve
     """,
     nativeQuery = true)
     List<PlayerMatchEvent> findActiveNewsByPlayerIdIn(List<Long> playerIdList);
+
+    /** E[s] fold에 쓸 supersede 체인 말단 뉴스의 값 객체 투영이다. */
+    @Query(value = """
+        SELECT e.id AS eventId,
+               e.player_id AS playerId,
+               e.event_type AS eventType,
+               e.received_at AS receivedAt
+        FROM player_match_event AS e
+        WHERE e.player_id IN (:playerIdList)
+          AND e.fixture_id IS NULL
+          AND e.event_type IN ('INJURY', 'SUSPENSION', 'RETURN')
+          AND NOT EXISTS(SELECT 1 FROM player_match_event AS s
+                         WHERE s.supersedes_event_id = e.id)
+        ORDER BY e.player_id, e.received_at, e.id
+    """,
+    nativeQuery = true)
+    List<ExpectationNewsHistory> findActiveExpectationNewsHistoryByPlayerIdIn(List<Long> playerIdList);
+
+    interface ExpectationNewsHistory {
+        Long getEventId();
+
+        Long getPlayerId();
+
+        String getEventType();
+
+        Instant getReceivedAt();
+    }
 }

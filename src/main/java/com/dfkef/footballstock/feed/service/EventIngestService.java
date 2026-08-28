@@ -113,8 +113,8 @@ public class EventIngestService {
      * <p>
      * TODO 5단계:
      * <ol>
-     *   <li>{@code fixture.status = FINISHED} (이미 FINISHED면 무시 — FT 신호도
-     *       중복 수신될 수 있다)
+     *   <li>{@code fixture.status = FINISHED} (이미 FINISHED이거나 정산 보류 중이면 무시 —
+     *       FT 신호도 중복 수신될 수 있다)
      *   <li>대상 선수 열거 — 이 경기의 {@code player_match_event}에 등장한
      *       상장 선수들 (한 경기에 여러 명일 수 있다)
      *   <li>선수 <b>id 오름차순</b>으로 각 선수 락을 잡고
@@ -133,16 +133,17 @@ public class EventIngestService {
     public void onFullTime(long fixtureId) {
 
         /*
-            1단계: 경기를 FINISHED로 바꾼다 (이미 FINISHED면 무시)
+            1단계: 경기를 FINISHED로 바꾼다 (이미 FINISHED이거나 정산 보류 중이면 무시)
          */
         Fixture fixture = fixtureRepository.findById(fixtureId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.FIXTURE_NOT_FOUND));
 
-        if(fixture.getStatus() == FixtureStatus.FINISHED) {
+        if (fixture.getStatus() == FixtureStatus.FINISHED
+                || fixture.getStatus() == FixtureStatus.SETTLEMENT_HELD) {
             return;
         }
 
-        fixture.finish();
+        fixture.finish(clock.instant());
 
         /*
             2단계: 이 경기에 등장한 상장 선수를 id 오름차순으로 열거한다

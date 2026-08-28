@@ -30,17 +30,17 @@ public class ManualMatchStatProvider implements MatchStatProvider {
     }
 
     /**
-     * 관리자가 입력한 경기 하나의 스탯 라인을 수신한다.
-     * <p>
-     * 결장자까지 포함한 그 경기 전원을 한 번에 받는다 — 일부만 보내면 빠진 선수의 행이
-     * 남지 않아 배당에서 통째로 빠진다 (D26 — 결장은 0점으로 포함).
-     * 재수집도 이 경로로 다시 보내면 같은 행이 최종본으로 덮인다.
+     * 관리자가 입력한 경기 하나의 스탯·평점 스냅샷을 수신한다.
      *
-     * @param fixtureId    대상 경기 ID (내부 ID)
-     * @param statLineList 관리자가 입력한 선수별 스탯 라인
+     * @param fixtureId 대상 경기 ID (내부 ID)
+     * @param snapshot  명시적 평점 자연키와 결장자를 포함한 선수별 스탯
      */
-    public void submitStats(long fixtureId, List<StatLine> statLineList) {
-        // 경기 전체 스탯이 비어 있으면 결장자를 포함한 최종 행을 만들 수 없으므로 거절한다.
+    public void submitStats(long fixtureId, ManualStatSnapshot snapshot) {
+        if (snapshot == null || snapshot.ratingSnapshotId() == null
+                || snapshot.ratingSnapshotId().isBlank()) {
+            throw new IllegalArgumentException("ratingSnapshotId is required for manual stats");
+        }
+        List<StatLine> statLineList = snapshot.statLineList();
         if (statLineList == null || statLineList.isEmpty()) {
             throw new IllegalArgumentException("statLineList is required for manual stats");
         }
@@ -48,14 +48,24 @@ public class ManualMatchStatProvider implements MatchStatProvider {
         // 관리자가 보낸 경기 스탯을 배당 계산용 최종 입력으로 먼저 저장한다.
         statIngestService.ingest(fixtureId, statLineList);
 
-        // 수기 입력 시점의 팀과 평점을 봇용 라이브 스냅샷에도 공급한다.
+        // 수기 입력 시점의 팀과 평점을 명시한 자연키 스냅샷으로 공급한다.
         Instant receivedAt = clock.instant();
         statLineList.forEach(statLine -> botContextFactory.updateRating(
                 fixtureId,
                 statLine.externalPlayerId(),
                 statLine.externalTeamId(),
                 statLine.ratingMilli(),
+                snapshot.ratingSnapshotId(),
                 receivedAt
         ));
+    }
+
+    /** 수기 FT 선언 뒤에도 마지막 스냅샷은 지연 노출될 수 있으므로 55초 보존한다. */
+    public void markFixtureClosing(long fixtureId) {
+        botContextFactory.markFixtureClosing(fixtureId, clock.instant());
+    }
+
+    /** 수기 스탯 요청은 평점 자연키와 경기 전원 StatLine을 함께 보낸다. */
+    public record ManualStatSnapshot(String ratingSnapshotId, List<StatLine> statLineList) {
     }
 }

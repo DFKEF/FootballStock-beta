@@ -66,13 +66,23 @@ CREATE TABLE holding
     FOREIGN KEY (player_id) REFERENCES player (id)
 );
 
-CREATE TABLE watchlist
+CREATE TABLE watchlist_folder
 (
-    member_id BIGINT NOT NULL,
-    player_id BIGINT NOT NULL,
+    id         BIGINT      NOT NULL AUTO_INCREMENT,
+    member_id  BIGINT      NOT NULL,
+    name       VARCHAR(50) NOT NULL,
+    sort_order INT         NOT NULL,
+    PRIMARY KEY (id),
+    FOREIGN KEY (member_id) REFERENCES member (id)
+);
+
+CREATE TABLE watchlist_folder_item
+(
+    folder_id  BIGINT      NOT NULL,
+    player_id  BIGINT      NOT NULL,
     created_at DATETIME(6) NOT NULL,
-    PRIMARY KEY (member_id, player_id),
-    FOREIGN KEY (member_id) REFERENCES member (id),
+    PRIMARY KEY (folder_id, player_id),
+    FOREIGN KEY (folder_id) REFERENCES watchlist_folder (id),
     FOREIGN KEY (player_id) REFERENCES player (id)
 );
 
@@ -107,11 +117,15 @@ CREATE TABLE trade
     price         BIGINT NOT NULL,
     quantity      BIGINT NOT NULL,
     buyer_id      BIGINT NOT NULL,
-    seller_id     BIGINT NOT NULL,
-    executed_at   DATETIME(6) NOT NULL,
+    seller_id              BIGINT NOT NULL,
+    seller_cost_basis_unit BIGINT NOT NULL,
+    executed_at            DATETIME(6) NOT NULL,
     PRIMARY KEY (id),
+    FOREIGN KEY (player_id) REFERENCES player (id),
     FOREIGN KEY (buy_order_id) REFERENCES orders (id),
-    FOREIGN KEY (sell_order_id) REFERENCES orders (id)
+    FOREIGN KEY (sell_order_id) REFERENCES orders (id),
+    FOREIGN KEY (buyer_id) REFERENCES member (id),
+    FOREIGN KEY (seller_id) REFERENCES member (id)
 );
 
 CREATE TABLE bot_config
@@ -149,6 +163,18 @@ CREATE TABLE account_transaction
         )
 );
 
+-- 거래 기록은 추가만 한다 (D24). 정정은 반대 방향 항목을 새로 넣는 방식이라
+-- UPDATE·DELETE가 필요 없고, 코드가 실수로 부르면 여기서 막힌다.
+CREATE TRIGGER trg_account_transaction_no_update
+    BEFORE UPDATE ON account_transaction
+    FOR EACH ROW
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'account_transaction is append-only';
+
+CREATE TRIGGER trg_account_transaction_no_delete
+    BEFORE DELETE ON account_transaction
+    FOR EACH ROW
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'account_transaction is append-only';
+
 CREATE TABLE fixture
 (
     id                           BIGINT       NOT NULL AUTO_INCREMENT,
@@ -166,6 +192,7 @@ CREATE TABLE fixture
     odds_source                  VARCHAR(30),
     odds_snapshotted_at          DATETIME(6),
     status                       VARCHAR(20)  NOT NULL,
+    finished_at                  DATETIME(6),
     PRIMARY KEY (id)
 );
 
@@ -215,6 +242,8 @@ CREATE TABLE player_match_event
     received_at         DATETIME(6)  NOT NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uk_provider_ex_event_id (provider, external_event_id),
+    FOREIGN KEY (fixture_id) REFERENCES fixture (id),
+    FOREIGN KEY (player_id) REFERENCES player (id),
     FOREIGN KEY (supersedes_event_id) REFERENCES player_match_event (id)
 );
 
@@ -287,6 +316,17 @@ CREATE TABLE player_match_stat
     FOREIGN KEY (player_id) REFERENCES player (id)
 );
 
+CREATE TABLE fixture_listed_player
+(
+    fixture_id       BIGINT      NOT NULL,
+    player_id        BIGINT      NOT NULL,
+    team_side        VARCHAR(10) NOT NULL,
+    external_team_id BIGINT      NOT NULL,
+    PRIMARY KEY (fixture_id, player_id),
+    FOREIGN KEY (fixture_id) REFERENCES fixture (id),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
 CREATE TABLE price_candle
 (
     id              BIGINT      NOT NULL AUTO_INCREMENT,
@@ -309,3 +349,31 @@ CREATE TABLE market_config
     config_value VARCHAR(255) NOT NULL,
     PRIMARY KEY (config_key)
 );
+
+/*
+    시장 운영 파라미터 시드 (PLAYER-EXCHANGE-DESIGN §3.5 초기값).
+    수수료율 0.25% = 25bp, 선수당 발행량 10,000주, 대회 factor는 ×1,000 정수.
+*/
+INSERT INTO market_config (config_key, config_value)
+VALUES ('fee_rate_bp', '25'),
+       ('total_shares_value', '10000'),
+       -- 정정 유예(분) — FT 처리 뒤 이 시간이 지나야 최종 배당을 확정한다 (D23).
+       ('settlement_grace_minutes', '30'),
+       -- 봇 주문 위생 (§7.1b) — TTL 60초, LOW는 2틱에 한 번 절반 수량으로 참여한다 (D10).
+       ('bot_order_ttl_seconds', '60'),
+       ('bot_low_tick_divisor', '2'),
+       ('bot_low_quantity_percent', '50'),
+       -- DOMESTIC_LEAGUE는 factor 값을 계산에 쓰지 않지만 조회 키는 항상 필요해 중립값 1000을 넣는다.
+       ('DOMESTIC_LEAGUE', '1000'),
+       ('DOMESTIC_SUPER_CUP', '1000'),
+       ('DOMESTIC_CUP_PRIMARY', '900'),
+       ('DOMESTIC_CUP_SECONDARY', '850'),
+       ('UEFA_CHAMPIONS_LEAGUE', '1100'),
+       ('UEFA_EUROPA_LEAGUE', '950'),
+       ('UEFA_CONFERENCE_LEAGUE', '900'),
+       -- 비UEFA 대륙 클럽대항전 — UEFA 3종과 같이 리그 강도를 쓰지 않고 factor만 쓴다.
+       ('CONMEBOL_LIBERTADORES', '950'),
+       ('AFC_CHAMPIONS_LEAGUE', '850'),
+       ('CAF_CHAMPIONS_LEAGUE', '800'),
+       ('CONCACAF_CHAMPIONS_CUP', '800'),
+       ('OFC_CHAMPIONS_LEAGUE', '450');

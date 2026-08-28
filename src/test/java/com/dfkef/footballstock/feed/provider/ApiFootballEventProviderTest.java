@@ -23,7 +23,6 @@ import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -188,7 +187,6 @@ class ApiFootballEventProviderTest {
     }
 
     @Test
-    @Disabled("API-Football 일반 VAR 원문 보존 구현 후 활성화")
     @DisplayName("일반 VAR 원문은 내부 VAR 이벤트로 보존한다")
     void preservesRawVarEvent() {
         expectResponse("""

@@ -22,11 +22,20 @@ import tools.jackson.databind.JsonNode;
  * @param botMemberId    이 컨텍스트를 받는 봇의 회원 ID
  * @param playerId       이 봇이 담당하는 선수 ID
  * @param referencePricePt 최근 체결가, 체결이 없으면 상장가(pt)
+ * @param referencePriceHistoryPt 틱마다 기록한 기준가 이력. 오래된 값부터 현재 틱까지
+ *                                정렬되며 마지막 값은 현재 기준가와 같다
+ * @param listingPricePt 담당 선수의 상장가(pt). 공정가 = 상장가 × E[s]
+ * @param esRelativeMilli 이 봇의 상대 기대치 E[s] × 1,000. α가 없는 전략은 null
  * @param availableBalanceUnit 예약되지 않아 새 매수 주문에 사용할 수 있는 잔액(unit)
  * @param availableQuantity 예약되지 않아 새 매도 주문에 사용할 수 있는 수량
+ * @param feeRateBp      주문 접수 시점에 적용될 수수료율(basis point). 매수 예산이
+ *                       원금 + 올림수수료를 넘지 않게 수량을 정할 때 쓴다
  * @param params         {@code bot_config.params}를 파싱한 전략 파라미터
+ * @param externalPlayerId 담당 선수의 외부 선수 ID. 외부 매핑이 없으면 {@code null}
  * @param externalTeamId 담당 선수의 경기 당시 외부 팀 ID. 경기 정보가 없으면 {@code null}
  * @param ratingMilli    담당 선수의 라이브 평점 × 1,000. 아직 없으면 {@code null}
+ * @param buyWatermarkMilli 현재 Context 생성 직전까지 노출된 매수 평점 상한
+ * @param sellWatermarkMilli 현재 Context 생성 직전까지 노출된 매도 평점 하한
  * @param visibleEvents  이 봇에게 보이는 이벤트. D31의 핵심 — 이미
  *                       {@code receivedAt <= now - reactionLatency} 필터를 통과한
  *                       것만 담겨 있고, 봇 구현체는 이 필터의 존재 자체를 모른다
@@ -35,11 +44,18 @@ public record BotContext(
         long botMemberId,
         long playerId,
         long referencePricePt,
+        List<Long> referencePriceHistoryPt,
+        long listingPricePt,
+        Long esRelativeMilli,
         long availableBalanceUnit,
         long availableQuantity,
+        int feeRateBp,
         JsonNode params,
+        Long externalPlayerId,
         Long externalTeamId,
         Integer ratingMilli,
+        int buyWatermarkMilli,
+        int sellWatermarkMilli,
         List<BotVisibleEvent> visibleEvents
 ) {
 }

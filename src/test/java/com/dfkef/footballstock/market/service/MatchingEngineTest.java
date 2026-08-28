@@ -56,7 +56,7 @@ class MatchingEngineTest {
         verify(orderRepository).findBestCounterOrderForUpdate(
                 PLAYER_ID, OrderSide.SELL.name(), 5_030L);
         verify(tradeRepository, never()).save(any());
-        verify(tradeSettler, never()).settle(anyLong(), any(), any(), anyLong(), anyLong());
+        verify(tradeSettler, never()).settle(any(Trade.class), any(), any(), anyLong(), anyLong());
     }
 
     @Test
@@ -87,7 +87,7 @@ class MatchingEngineTest {
         assertEquals(5_000L, trade.getPrice());
         assertEquals(4L, trade.getQuantity());
         assertEquals(NOW, trade.getExecutedAt());
-        verify(tradeSettler).settle(101L, incoming, bestSell, 5_000L, 4L);
+        verify(tradeSettler).settle(savedTrade, incoming, bestSell, 5_000L, 4L);
         verify(incoming).fill(4L, NOW);
         verify(bestSell).fill(4L, NOW);
     }
@@ -111,7 +111,7 @@ class MatchingEngineTest {
         ArgumentCaptor<Trade> captor = ArgumentCaptor.forClass(Trade.class);
         verify(tradeRepository).save(captor.capture());
         assertEquals(4L, captor.getValue().getQuantity());
-        verify(tradeSettler).settle(103L, incoming, bestSell, 5_000L, 4L);
+        verify(tradeSettler).settle(savedTrade, incoming, bestSell, 5_000L, 4L);
         verify(incoming).fill(4L, NOW);
         verify(bestSell).fill(4L, NOW);
         verify(orderRepository).findBestCounterOrderForUpdate(
@@ -141,7 +141,7 @@ class MatchingEngineTest {
         assertEquals(400L, trade.getBuyerId());
         assertEquals(300L, trade.getSellerId());
         assertEquals(5_000L, trade.getPrice());
-        verify(tradeSettler).settle(102L, bestBuy, incoming, 5_000L, 10L);
+        verify(tradeSettler).settle(savedTrade, bestBuy, incoming, 5_000L, 10L);
     }
 
     @Test
@@ -165,8 +165,8 @@ class MatchingEngineTest {
 
         assertEquals(List.of(firstTrade, secondTrade), result);
         verify(tradeRepository, times(2)).save(any(Trade.class));
-        verify(tradeSettler).settle(101L, incoming, firstSell, 5_000L, 4L);
-        verify(tradeSettler).settle(102L, incoming, secondSell, 5_010L, 6L);
+        verify(tradeSettler).settle(firstTrade, incoming, firstSell, 5_000L, 4L);
+        verify(tradeSettler).settle(secondTrade, incoming, secondSell, 5_010L, 6L);
         verify(incoming).fill(4L, NOW);
         verify(incoming).fill(6L, NOW);
     }

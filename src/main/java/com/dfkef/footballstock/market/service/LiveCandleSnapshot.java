@@ -1,0 +1,27 @@
+package com.dfkef.footballstock.market.service;
+
+import java.time.Instant;
+
+/**
+ * 메모리에서 집계한 1분봉 한 개를 조회·전송 계층에 전달하는 출력값.
+ *
+ * @param playerId 대상 선수 종목 ID
+ * @param bucketStart 봉이 담당하는 1분 구간의 UTC 시작 시각
+ * @param openPrice 구간 첫 체결가(pt)
+ * @param highPrice 구간 최고 체결가(pt)
+ * @param lowPrice 구간 최저 체결가(pt)
+ * @param closePrice 구간 마지막 체결가(pt)
+ * @param volume 구간 체결 수량 합계
+ * @param version 봉 값이 바뀔 때마다 증가하는 변경 번호
+ */
+public record LiveCandleSnapshot(
+        long playerId,
+        Instant bucketStart,
+        long openPrice,
+        long highPrice,
+        long lowPrice,
+        long closePrice,
+        long volume,
+        long version
+) {
+}

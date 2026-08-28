@@ -10,12 +10,15 @@ import static org.mockito.Mockito.when;
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.engine.BotContext;
 import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
+import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.economy.service.DividendService;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
 import com.dfkef.footballstock.feed.service.EventIngestService;
+import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.market.domain.HoldingId;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
@@ -63,12 +66,14 @@ class ManualProviderNewsTest {
         Clock clock = Clock.fixed(startedAt, java.time.ZoneOffset.UTC);
 
         PlayerMatchEventRepository eventRepository = mock(PlayerMatchEventRepository.class);
+        DividendPayoutRepository dividendPayoutRepository = mock(DividendPayoutRepository.class);
         FixtureRepository fixtureRepository = mock(FixtureRepository.class);
         PlayerRepository playerRepository = mock(PlayerRepository.class);
         DividendService dividendService = mock(DividendService.class);
         TradeRepository tradeRepository = mock(TradeRepository.class);
         HoldingRepository holdingRepository = mock(HoldingRepository.class);
         WalletRepository walletRepository = mock(WalletRepository.class);
+        MarketConfigService marketConfigService = mock(MarketConfigService.class);
         Player player = mock(Player.class);
         Wallet wallet = mock(Wallet.class);
         BotConfig botConfig = mock(BotConfig.class);
@@ -92,9 +97,12 @@ class ManualProviderNewsTest {
                 eventRepository, fixtureRepository, playerRepository, dividendService, clock);
         BotContextFactory contextFactory = new BotContextFactory(
                 eventRepository,
+                dividendPayoutRepository,
                 tradeRepository,
                 holdingRepository,
                 walletRepository,
+                marketConfigService,
+                new BotExpectationCalculator(),
                 new ObjectMapper(),
                 clock
         );

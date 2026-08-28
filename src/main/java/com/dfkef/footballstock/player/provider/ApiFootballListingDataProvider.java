@@ -34,6 +34,35 @@ public class ApiFootballListingDataProvider implements ListingDataProvider {
         return "API_FOOTBALL";
     }
 
+    @Override
+    public PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId) {
+        int latestSeason = fetch("/players/seasons?player={player}", externalPlayerId)
+                .path("response").valueStream()
+                .mapToInt(JsonNode::asInt)
+                .max()
+                .orElseThrow(() -> new IllegalStateException(
+                        "player season not found. playerId=" + externalPlayerId));
+
+        JsonNode playerResponse = fetch(
+                "/players?id={id}&season={season}", externalPlayerId, latestSeason)
+                .path("response").path(0);
+        JsonNode player = playerResponse.path("player");
+        JsonNode statistics = playerResponse.path("statistics").path(0);
+
+        if (player.isEmpty() || statistics.isEmpty()) {
+            throw new IllegalStateException(
+                    "API-Football returned no player. playerId=" + externalPlayerId);
+        }
+
+        // ponytail: 관리자 확인용이므로 API가 앞에 둔 최근 시즌 통계 조각 하나만 표시한다.
+        return new PlayerListingInfo(
+                externalPlayerId,
+                player.path("name").asString(),
+                player.path("photo").asString(),
+                statistics.path("team").path("name").asString(),
+                statistics.path("games").path("position").asString());
+    }
+
     /**
      * {@inheritDoc}
      * <p>

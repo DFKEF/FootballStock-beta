@@ -42,11 +42,23 @@ public class ReplayMatchStatProvider implements MatchStatProvider {
      * @return 그 경기에 구워진 선수별 스탯 라인 (결장자 포함)
      */
     public List<StatLine> readFromFixtureFile(String fixtureFileName) {
-        // 공통 Reader를 통해 검증된 픽스처 JSON을 읽는다.
-        JsonNode root = fixtureFileReader.read(fixtureFileName);
+        return readStatLineList(fixtureFileReader.read(fixtureFileName).path("stats"));
+    }
 
+    /** JSON에 명시한 평점 스냅샷을 재생 시각 순으로 읽는다. */
+    public List<ReplayRatingSnapshot> readRatingSnapshotList(String fixtureFileName) {
+        JsonNode root = fixtureFileReader.read(fixtureFileName);
+        return root.path("ratingSnapshots").valueStream()
+                .map(snapshot -> new ReplayRatingSnapshot(
+                        snapshot.path("ratingSnapshotId").asString(),
+                        snapshot.path("minute").asInt(),
+                        readStatLineList(snapshot.path("stats"))))
+                .toList();
+    }
+
+    private List<StatLine> readStatLineList(JsonNode statsNode) {
         // stats 블록의 선수 행을 배당·봇 경로가 공유하는 StatLine으로 변환한다.
-        return root.path("stats").valueStream()
+        return statsNode.valueStream()
                 .map(item -> new StatLine(
                         item.path("externalPlayerId").asLong(),
                         item.path("externalTeamId").asLong(),
@@ -57,6 +69,10 @@ public class ReplayMatchStatProvider implements MatchStatProvider {
                         item.path("redCards").asInt(),
                         MatchSide.valueOf(item.path("teamSide").asString())))
                 .toList();
+    }
+
+    /** 리플레이 JSON에 명시한 평점 한 장. */
+    public record ReplayRatingSnapshot(String ratingSnapshotId, int minute, List<StatLine> statLineList) {
     }
 
 }

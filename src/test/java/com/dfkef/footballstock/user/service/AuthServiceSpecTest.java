@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.market.repository.WatchlistFolderRepository;
 import com.dfkef.footballstock.global.error.ErrorCode;
 import com.dfkef.footballstock.user.domain.Member;
 import com.dfkef.footballstock.user.domain.Role;
@@ -56,8 +57,9 @@ class AuthServiceSpecTest {
     private static final String RAW_PASSWORD = "plain-password-123";
 
     private final MemberRepository memberRepository = mock(MemberRepository.class);
+    private final WatchlistFolderRepository watchlistFolderRepository = mock(WatchlistFolderRepository.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-    private final AuthService service = new AuthService(memberRepository, clock);
+    private final AuthService service = new AuthService(memberRepository, watchlistFolderRepository, clock);
 
     /** 중복 검사가 exists 계열이든 findByEmail이든 같은 결과가 나오도록 둘 다 스텁한다. */
     private void givenNoDuplicates() {

@@ -7,6 +7,8 @@ import com.dfkef.footballstock.player.domain.CompetitionType;
 import com.dfkef.footballstock.player.service.StatScoreCalculator.StatScore;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /** {@link HistoricalScoreNormalizer#adjustedTotalMilli}의 D41 불변식을 검증한다. */
 class HistoricalScoreNormalizerTest {
@@ -75,11 +77,24 @@ class HistoricalScoreNormalizerTest {
                 CompetitionType.DOMESTIC_CUP_PRIMARY, 797L, 850L));
     }
 
-    @Test
-    @DisplayName("UEFA 대회는 소속 국내 리그 강도를 무시하고 대회 factor만 사용한다")
-    void uefaCompetitionUsesOnlyCompetitionFactor() {
+    @ParameterizedTest
+    @EnumSource(
+            value = CompetitionType.class,
+            names = {
+                    "UEFA_CHAMPIONS_LEAGUE",
+                    "UEFA_EUROPA_LEAGUE",
+                    "UEFA_CONFERENCE_LEAGUE",
+                    "CONMEBOL_LIBERTADORES",
+                    "AFC_CHAMPIONS_LEAGUE",
+                    "CAF_CHAMPIONS_LEAGUE",
+                    "CONCACAF_CHAMPIONS_CUP",
+                    "OFC_CHAMPIONS_LEAGUE"
+            }
+    )
+    @DisplayName("대륙 클럽대항전은 소속 국내 리그 강도를 무시하고 대회 factor만 사용한다")
+    void continentalCompetitionUsesOnlyCompetitionFactor(CompetitionType competitionType) {
         assertEquals(1_100L, normalizer.coefficientFor(
-                CompetitionType.UEFA_CHAMPIONS_LEAGUE, 500L, 1_100L));
+                competitionType, 500L, 1_100L));
     }
 
     @Test

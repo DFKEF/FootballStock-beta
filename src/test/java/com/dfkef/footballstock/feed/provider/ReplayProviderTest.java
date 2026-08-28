@@ -5,7 +5,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.bot.engine.BotContextFactory;
@@ -13,6 +13,7 @@ import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.provider.MatchStatProvider.StatLine;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.service.EventIngestService;
+import com.dfkef.footballstock.feed.service.StatIngestService;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import java.time.Clock;
 import java.time.Instant;
@@ -32,6 +33,7 @@ class ReplayProviderTest {
     private Fixture fixture;
     private FixtureRepository fixtureRepository;
     private EventIngestService eventIngestService;
+    private StatIngestService statIngestService;
     private ReplayMatchStatProvider matchStatProvider;
     private BotContextFactory botContextFactory;
     private ReplayFixtureFileReader fixtureFileReader;
@@ -42,12 +44,14 @@ class ReplayProviderTest {
         fixture = mock(Fixture.class);
         fixtureRepository = mock(FixtureRepository.class);
         eventIngestService = mock(EventIngestService.class);
+        statIngestService = mock(StatIngestService.class);
         matchStatProvider = mock(ReplayMatchStatProvider.class);
         botContextFactory = mock(BotContextFactory.class);
         fixtureFileReader = mock(ReplayFixtureFileReader.class);
         provider = new ReplayProvider(
                 fixtureRepository,
                 eventIngestService,
+                statIngestService,
                 matchStatProvider,
                 botContextFactory,
                 fixtureFileReader,
@@ -62,23 +66,22 @@ class ReplayProviderTest {
     }
 
     @Test
-    @DisplayName("리플레이 시작은 경기를 LIVE로 열고 팀만 공급하며 평점은 null로 둔다")
-    void startsLiveAndSuppliesTeamWithoutRating() {
+    @DisplayName("리플레이 시작은 경기를 LIVE로 열고 JSON 평점 큐를 등록한다")
+    void startsLiveAndRegistersRatingQueue() {
         when(fixtureFileReader.read("1208037.json"))
                 .thenReturn(replayFixture(""));
 
         provider.start(1L, 30);
 
-        InOrder order = inOrder(fixture, fixtureRepository, botContextFactory);
+        InOrder order = inOrder(fixture, fixtureRepository);
         order.verify(fixture).markLive();
         order.verify(fixtureRepository).save(fixture);
-        order.verify(botContextFactory).updateRating(1L, 276L, 50L, null, NOW);
-        verifyNoMoreInteractions(botContextFactory);
+        verifyNoInteractions(botContextFactory);
     }
 
     @Test
-    @DisplayName("마지막 이벤트 발사 후 FT 처리와 경기별 메모리 정리를 한 번만 수행한다")
-    void finishesAndClearsMemoryAfterLastEvent() {
+    @DisplayName("이벤트·평점 큐가 끝나면 최종 스탯을 저장하고 FT closing을 한 번만 표시한다")
+    void finishesAndMarksClosingAfterBothQueuesEnd() {
         when(fixtureFileReader.read("1208037.json"))
                 .thenReturn(replayFixture("""
                         {
@@ -99,9 +102,9 @@ class ReplayProviderTest {
         InOrder order = inOrder(eventIngestService, botContextFactory);
         order.verify(eventIngestService).ingest(org.mockito.ArgumentMatchers.any(NormalizedEvent.class));
         order.verify(eventIngestService).onFullTime(1L);
-        order.verify(botContextFactory).clearFixture(1L);
+        order.verify(botContextFactory).markFixtureClosing(1L, NOW);
         verify(eventIngestService, times(1)).onFullTime(1L);
-        verify(botContextFactory, times(1)).clearFixture(1L);
+        verify(botContextFactory, times(1)).markFixtureClosing(1L, NOW);
     }
 
     @Test
@@ -118,7 +121,7 @@ class ReplayProviderTest {
                 provider::tick
         );
 
-        verify(botContextFactory).clearFixture(1L);
+        verify(botContextFactory).markFixtureClosing(1L, NOW);
     }
 
     private tools.jackson.databind.JsonNode replayFixture(String events) {

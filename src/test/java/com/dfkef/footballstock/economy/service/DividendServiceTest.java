@@ -1,6 +1,5 @@
 package com.dfkef.footballstock.economy.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -58,7 +57,6 @@ import org.junit.jupiter.api.Test;
  * {@code DividendEntitlement}와 {@code DividendPayout}은 도메인 builder로 생성하고,
  * 저장소에서 읽는 {@code Fixture}는 필요한 getter만 mock으로 준비한다.
  */
-@Disabled("5단계: 경기 배당 정산 구현 후 활성화")
 class DividendServiceTest {
 
     private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");
@@ -87,7 +85,6 @@ class DividendServiceTest {
             Clock.fixed(FIXED_NOW, ZoneOffset.UTC));
 
     @Test
-    @Disabled("정상 배당 정산의 상태·거래 기록 테스트를 작성한 뒤 함께 활성화")
     @DisplayName("이중 정산 방지: 이미 정산된 선수·경기면 예외 없이 스킵하고 아무것도 저장하지 않는다 (§5)")
     void settleSkipsWhenAlreadySettled() {
         // 스케줄러 재시작·중복 트리거로 settle이 두 번 불리는 상황 재현.
@@ -104,7 +101,6 @@ class DividendServiceTest {
     }
 
     @Test
-    @Disabled("정상 배당 정산 경로를 관찰할 수 있어야 no-op 구현을 배제할 수 있음")
     @DisplayName("멱등 확인이 첫 단계: 스킵 경로에서는 선수 조회도 스냅샷 접근도 없어야 한다")
     void settleChecksIdempotencyBeforeTouchingAnythingElse() {
         // settle javadoc의 순서 ①이 exists 확인이다. 스킵인데 선수 락(FOR UPDATE)이나

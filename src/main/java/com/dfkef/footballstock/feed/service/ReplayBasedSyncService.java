@@ -6,9 +6,12 @@ import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureFileReader;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
+import com.dfkef.footballstock.feed.provider.ReplayMatchStatProvider;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.feed.service.FixtureRosterService.RosterEntry;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,7 +32,9 @@ public class ReplayBasedSyncService implements FixtureSyncService {
 
     private final FixtureRepository fixtureRepository;
     private final ReplayFixtureOddsProvider replayFixtureOddsProvider;
+    private final ReplayMatchStatProvider replayMatchStatProvider;
     private final FixtureWeightCalculator fixtureWeightCalculator;
+    private final FixtureRosterService fixtureRosterService;
     private final ReplayFixtureFileReader fixtureFileReader;
     private final Clock clock;
 
@@ -56,6 +61,7 @@ public class ReplayBasedSyncService implements FixtureSyncService {
      * <p>
      * JSON의 경기 메타를 등록하고, odds 블록이 있으면 홈·원정 {@code w}까지 스냅샷한다.
      * odds가 없으면 경기만 등록해 관리자 수기 입력을 받을 수 있게 둔다.
+     * 마지막으로 {@code stats} 블록의 선수들을 그 경기의 배당 대상 명단으로 등록한다.
      *
      * @param fixtureFileName {@code resources/replay/} 아래 파일 이름
      * @return 등록된 fixture ID
@@ -95,6 +101,20 @@ public class ReplayBasedSyncService implements FixtureSyncService {
                             snapshottedAt
                     );
                 });
+
+        // 파일의 stats 블록을 그 경기의 배당 대상 명단으로 옮긴다.
+        List<RosterEntry> entryList = replayMatchStatProvider.readFromFixtureFile(fixtureFileName).stream()
+                .map(statLine -> new RosterEntry(
+                        statLine.externalPlayerId(),
+                        statLine.externalTeamId(),
+                        statLine.teamSide()
+                ))
+                .toList();
+
+        // stats가 없는 픽스처는 명단을 관리자 수기 입력으로 넘긴다.
+        if (!entryList.isEmpty()) {
+            fixtureRosterService.register(fixture.getId(), entryList);
+        }
 
         return fixture.getId();
     }

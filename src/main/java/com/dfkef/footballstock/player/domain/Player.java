@@ -87,6 +87,11 @@ public class Player {
     @Column(nullable = false)
     private Instant listedAt;
 
+    /** 관리자 요청으로 이 종목의 봇 참여 강도를 바꾼다. */
+    public void changeBotIntensity(BotIntensity botIntensity) {
+        this.botIntensity = botIntensity;
+    }
+
     @Builder
     private Player(Long externalPlayerId, String name, String photoUrl, String team, String position,
                    int marketValueEurM, long listingPrice, long totalShares,

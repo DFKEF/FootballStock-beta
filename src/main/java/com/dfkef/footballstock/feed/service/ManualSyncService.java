@@ -18,8 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 관리자 수기 경기 등록 — <b>MVP 필수.</b> 라이브 데모용 게임마스터 도구.
  * <p>
- * 입구는 {@code AdminFixtureController.registerFixture}
- * ({@code POST /api/admin/fixtures})다. 수기 입력도 정본 경기 번호(API-Football
+ * 입구는 {@code AdminFixtureController.registerManualFixture}
+ * ({@code POST /api/admin/fixtures/manual})다. 수기 입력도 정본 경기 번호(API-Football
  * 번호 체계, §5)를 찾아서 등록한다 — 공식 클럽 경기만 다루므로(D36) 번호가
  * 항상 존재하고, API-Football에 없는 합성 경기만 {@code SYN-} 접두사를 쓴다.
  */

@@ -3,9 +3,11 @@ package com.dfkef.footballstock.market.service;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -23,10 +25,12 @@ import com.dfkef.footballstock.market.dto.OrderResponse;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
+import com.dfkef.footballstock.player.domain.BotIntensity;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerStatus;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import com.dfkef.footballstock.user.domain.Member;
+import com.dfkef.footballstock.user.domain.Role;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.MemberRepository;
 import com.dfkef.footballstock.user.repository.WalletRepository;
@@ -40,8 +44,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
-/** {@link OrderService}의 접수·예약·매칭·취소 조립을 검증한다. */
+/** {@link OrderService}의 접수·예약·매칭·취소·조회를 검증한다. */
 class OrderServiceTest {
 
     private static final Instant FIXED_NOW = Instant.parse("2026-07-22T10:00:00Z");
@@ -67,6 +72,7 @@ class OrderServiceTest {
     void setUp() {
         Member member = mock(Member.class);
         when(member.getId()).thenReturn(MEMBER_ID);
+        when(member.getRole()).thenReturn(Role.USER);
         when(memberRepository.getReferenceById(MEMBER_ID)).thenReturn(member);
         when(marketConfigService.getLong("fee_rate_bp")).thenReturn(25L);
     }
@@ -104,6 +110,60 @@ class OrderServiceTest {
             BusinessException ex = assertThrows(BusinessException.class,
                     () -> service.placeOrder(MEMBER_ID, request));
             assertEquals(ErrorCode.PLAYER_NOT_FOUND, ex.getErrorCode());
+        }
+
+        @Test
+        @DisplayName("SUSPENDED 종목은 선수 락 직후 신규 주문을 거절한다")
+        void suspendedPlayerIsRejected() {
+            Player player = listedPlayer();
+            when(player.getStatus()).thenReturn(PlayerStatus.SUSPENDED);
+            OrderRequest request = new OrderRequest(PLAYER_ID, OrderSide.BUY, 1_000L, 10L);
+
+            BusinessException ex = assertThrows(BusinessException.class,
+                    () -> service.placeOrder(MEMBER_ID, request));
+
+            assertEquals(ErrorCode.PLAYER_NOT_LISTED, ex.getErrorCode());
+            verify(memberRepository, never()).getReferenceById(anyLong());
+            verify(orderRepository, never()).save(any());
+            verify(matchingEngine, never()).match(any());
+        }
+
+        @Test
+        @DisplayName("OFF 종목에서는 BOT 신규 주문을 거절한다")
+        void rejectsBotOrderWhenIntensityIsOff() {
+            Player player = listedPlayer();
+            when(player.getBotIntensity()).thenReturn(BotIntensity.OFF);
+            Member bot = mock(Member.class);
+            when(bot.getRole()).thenReturn(Role.BOT);
+            when(memberRepository.getReferenceById(MEMBER_ID)).thenReturn(bot);
+            OrderRequest request = new OrderRequest(PLAYER_ID, OrderSide.BUY, 1_000L, 10L);
+
+            BusinessException ex = assertThrows(BusinessException.class,
+                    () -> service.placeOrder(MEMBER_ID, request));
+
+            assertEquals(ErrorCode.BOT_TRADING_DISABLED, ex.getErrorCode());
+            verify(orderRepository, never()).save(any());
+            verify(matchingEngine, never()).match(any());
+        }
+
+        @Test
+        @DisplayName("OFF 종목에서도 USER 신규 주문은 접수한다")
+        void acceptsUserOrderWhenIntensityIsOff() {
+            Player player = listedPlayer();
+            when(player.getBotIntensity()).thenReturn(BotIntensity.OFF);
+            walletWithBalance(2_000_000L);
+            Order persisted = mock(Order.class);
+            when(persisted.getId()).thenReturn(7L);
+            when(persisted.getStatus()).thenReturn(OrderStatus.NEW);
+            when(persisted.getQuantity()).thenReturn(1L);
+            when(persisted.getRemainingQuantity()).thenReturn(1L);
+            when(orderRepository.save(any(Order.class))).thenReturn(persisted);
+            when(matchingEngine.match(any(Order.class))).thenReturn(List.of());
+
+            service.placeOrder(MEMBER_ID, new OrderRequest(PLAYER_ID, OrderSide.BUY, 1_000L, 1L));
+
+            verify(orderRepository).save(any(Order.class));
+            verify(matchingEngine).match(any(Order.class));
         }
 
         @Test
@@ -372,6 +432,71 @@ class OrderServiceTest {
     }
 
     @Nested
+    @DisplayName("cancelActiveBotOrders — 종목의 봇 주문 일괄 취소")
+    class CancelActiveBotOrders {
+
+        @Test
+        @DisplayName("없는 종목이면 PLAYER_NOT_FOUND")
+        void rejectsMissingPlayer() {
+            BusinessException ex = assertThrows(BusinessException.class,
+                    () -> service.cancelActiveBotOrders(PLAYER_ID));
+
+            assertEquals(ErrorCode.PLAYER_NOT_FOUND, ex.getErrorCode());
+            verify(orderRepository, never())
+                    .findWithLockByPlayerIdAndBotRoleAndStatusInOrderByMemberIdAscCreatedAtAscIdAsc(
+                            anyLong(), any());
+        }
+
+        @Test
+        @DisplayName("활성 봇 주문을 회원별로 합산해 회원 ID 순으로 예약 자산을 해제한다")
+        void cancelsAndReleasesReservationsByBotMember() {
+            listedPlayer();
+            Order memberTwentyBuy = botOrder(20L, OrderSide.BUY, 1_000L, 2L, 25);
+            Order memberTenSell = botOrder(10L, OrderSide.SELL, 900L, 3L, 25);
+            Order memberTenBuy = botOrder(10L, OrderSide.BUY, 500L, 1L, 25);
+            when(orderRepository.findWithLockByPlayerIdAndBotRoleAndStatusInOrderByMemberIdAscCreatedAtAscIdAsc(
+                    PLAYER_ID,
+                    List.of(OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
+            )).thenReturn(List.of(memberTenSell, memberTenBuy, memberTwentyBuy));
+
+            Wallet memberTenWallet = mock(Wallet.class);
+            Wallet memberTwentyWallet = mock(Wallet.class);
+            Holding memberTenHolding = mock(Holding.class);
+            when(walletRepository.findWithLockByMemberId(10L)).thenReturn(Optional.of(memberTenWallet));
+            when(walletRepository.findWithLockByMemberId(20L)).thenReturn(Optional.of(memberTwentyWallet));
+            when(holdingRepository.findWithLockByMemberIdAndPlayerId(10L, PLAYER_ID))
+                    .thenReturn(Optional.of(memberTenHolding));
+
+            service.cancelActiveBotOrders(PLAYER_ID);
+
+            verify(memberTenSell).cancel(FIXED_NOW);
+            verify(memberTenBuy).cancel(FIXED_NOW);
+            verify(memberTwentyBuy).cancel(FIXED_NOW);
+            verify(memberTenWallet).releaseReserved(501_250L);
+            verify(memberTenHolding).releaseReserved(3L);
+            verify(memberTwentyWallet).releaseReserved(2_005_000L);
+
+            InOrder assetLocks = inOrder(walletRepository, holdingRepository);
+            assetLocks.verify(walletRepository).findWithLockByMemberId(10L);
+            assetLocks.verify(holdingRepository).findWithLockByMemberIdAndPlayerId(10L, PLAYER_ID);
+            assetLocks.verify(walletRepository).findWithLockByMemberId(20L);
+        }
+
+        private Order botOrder(long memberId, OrderSide side, long price, long remainingQuantity, int feeRate) {
+            Member member = mock(Member.class);
+            when(member.getId()).thenReturn(memberId);
+
+            Order order = mock(Order.class);
+            when(order.getMember()).thenReturn(member);
+            when(order.getSide()).thenReturn(side);
+            when(order.getPrice()).thenReturn(price);
+            when(order.getRemainingQuantity()).thenReturn(remainingQuantity);
+            when(order.getFeeRateSnapshotBp()).thenReturn(feeRate);
+            return order;
+        }
+    }
+
+    @Nested
     @DisplayName("getMyOrders — 내 주문 목록")
     class GetMyOrders {
 
@@ -402,5 +527,83 @@ class OrderServiceTest {
             assertEquals(new OrderResponse(7L, "PARTIALLY_FILLED", 6L, 4L), responses.get(0));
             assertEquals(new OrderResponse(8L, "FILLED", 5L, 0L), responses.get(1));
         }
+    }
+
+    @Nested
+    @DisplayName("getMyOrderById — 내 주문 단건 조회")
+    class GetMyOrderById {
+
+        @Test
+        @DisplayName("본인 주문이면 체결 수량과 잔량을 환산해 응답한다")
+        void mapsOwnedOrderToResponse() {
+            Order order = responseOrder(7L, OrderStatus.PARTIALLY_FILLED, 10L, 4L);
+            when(orderRepository.findByMemberIdAndId(MEMBER_ID, 7L)).thenReturn(Optional.of(order));
+
+            OrderResponse response = service.getMyOrderById(MEMBER_ID, 7L);
+
+            assertEquals(new OrderResponse(7L, "PARTIALLY_FILLED", 6L, 4L), response);
+        }
+
+        @Test
+        @DisplayName("본인 주문으로 조회되지 않으면 ORDER_NOT_FOUND")
+        void rejectsUnknownOrOtherMembersOrder() {
+            BusinessException ex = assertThrows(BusinessException.class,
+                    () -> service.getMyOrderById(MEMBER_ID, 404L));
+
+            assertEquals(ErrorCode.ORDER_NOT_FOUND, ex.getErrorCode());
+        }
+    }
+
+    @Nested
+    @DisplayName("getOrderById — 관리자 주문 단건 조회")
+    class GetOrderById {
+
+        @Test
+        @DisplayName("주문이 있으면 체결 수량과 잔량을 환산해 응답한다")
+        void mapsOrderToResponse() {
+            Order order = responseOrder(8L, OrderStatus.FILLED, 5L, 0L);
+            when(orderRepository.findById(8L)).thenReturn(Optional.of(order));
+
+            OrderResponse response = service.getOrderById(8L);
+
+            assertEquals(new OrderResponse(8L, "FILLED", 5L, 0L), response);
+        }
+
+        @Test
+        @DisplayName("없는 주문이면 ORDER_NOT_FOUND")
+        void rejectsUnknownOrder() {
+            BusinessException ex = assertThrows(BusinessException.class,
+                    () -> service.getOrderById(404L));
+
+            assertEquals(ErrorCode.ORDER_NOT_FOUND, ex.getErrorCode());
+        }
+    }
+
+    @Nested
+    @DisplayName("getAllOrders — 관리자 전체 주문 조회")
+    class GetAllOrders {
+
+        @Test
+        @DisplayName("모든 주문의 체결 수량과 잔량을 환산해 응답한다")
+        void mapsAllOrdersToResponses() {
+            Order partial = responseOrder(7L, OrderStatus.PARTIALLY_FILLED, 10L, 4L);
+            Order filled = responseOrder(8L, OrderStatus.FILLED, 5L, 0L);
+            when(orderRepository.findAll()).thenReturn(List.of(partial, filled));
+
+            List<OrderResponse> responses = service.getAllOrders();
+
+            assertEquals(2, responses.size());
+            assertTrue(responses.contains(new OrderResponse(7L, "PARTIALLY_FILLED", 6L, 4L)));
+            assertTrue(responses.contains(new OrderResponse(8L, "FILLED", 5L, 0L)));
+        }
+    }
+
+    private Order responseOrder(long id, OrderStatus status, long quantity, long remainingQuantity) {
+        Order order = mock(Order.class);
+        when(order.getId()).thenReturn(id);
+        when(order.getStatus()).thenReturn(status);
+        when(order.getQuantity()).thenReturn(quantity);
+        when(order.getRemainingQuantity()).thenReturn(remainingQuantity);
+        return order;
     }
 }

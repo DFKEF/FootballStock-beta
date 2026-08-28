@@ -12,5 +12,8 @@ public enum FixtureStatus {
      */
     VOID,
 
+    /** 피드 검토가 끝날 때까지 관리자가 배당 정산만 멈춘 종료 경기. */
+    SETTLEMENT_HELD,
+
     SETTLED
 }

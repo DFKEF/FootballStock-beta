@@ -1,23 +1,24 @@
 package com.dfkef.footballstock.bot.strategy;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.dfkef.footballstock.bot.engine.BotContext;
 import com.dfkef.footballstock.bot.engine.BotVisibleEvent;
 import com.dfkef.footballstock.feed.domain.EventType;
+import com.dfkef.footballstock.market.domain.OrderSide;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * {@link MomentumStrategy} 검증 — 최근 체결가 추세만 추종, 펀더멘털·뉴스는 전부 무시 (BOT-DESIGN §2.2).
  * <p>
- * 현재 {@link BotContext}에는 체결가 이력이 없어 추세 3분기를 표현할 수 없다.
- * <b>BotContext에 현재가·체결가 이력(lookback틱 전 가격)·성향 파라미터 필드 확정 후
- * 추가할 케이스</b> (BOT-DESIGN §2.2, §3 시드 mom_1: lookbackTicks 3·threshold 1%):
+ * <b>검증하는 케이스</b> (BOT-DESIGN §2.2, §3 시드 mom_1: lookbackTicks 3·threshold 1%):
  * <ul>
  *   <li>상승 추세 추격 매수: trend &gt; +threshold → BUY @ 현재가×1.03.
  *       손계산 예 — 3틱 전 10,000pt → 현재 10,200pt면 trend = 200÷10,000 = 2% &gt; 1%
@@ -31,17 +32,46 @@ import org.junit.jupiter.api.Test;
  * HIGH/LOW 강도의 수량 축소는 엔진 계층({@code intensityPolicy.scale},
  * PLAYER-EXCHANGE-DESIGN §7.2)이 담당하므로 이 전략 테스트의 범위 밖이다.
  */
-@Disabled("5단계: BotContext 추세 입력과 모멘텀 전략 구현 후 활성화")
 class MomentumStrategyTest {
 
     private static final long BOT_MEMBER_ID = 43L;
 
+    /** §3 시드 mom_1: lookbackTicks 3 · threshold 1% · size 8%. */
+    private static final tools.jackson.databind.JsonNode MOM_1_PARAMS =
+            new ObjectMapper().createObjectNode()
+                    .put("lookbackTicks", 3)
+                    .put("threshold", 0.01)
+                    .put("size", 0.08);
+
     private final MomentumStrategy strategy = new MomentumStrategy();
 
     /** BotContext에 필드가 추가되면 이 헬퍼만 고치면 된다. */
-    private static BotContext contextWith(List<BotVisibleEvent> events) {
-        return new BotContext(BOT_MEMBER_ID, 0L, 0L, 0L, 0L, null,
-                null, null, events);
+    private static BotContext contextWith(
+            long referencePricePt,
+            List<Long> referencePriceHistoryPt,
+            long availableBalanceUnit,
+            long availableQuantity,
+            int feeRateBp,
+            List<BotVisibleEvent> events
+    ) {
+        return new BotContext(
+                BOT_MEMBER_ID, 0L, referencePricePt, referencePriceHistoryPt, 0L, null,
+                availableBalanceUnit, availableQuantity, feeRateBp, MOM_1_PARAMS,
+                null, null, null, 7_500, 6_000, events);
+    }
+
+    private static BotContext contextWithParams(
+            int lookbackTicks,
+            double threshold,
+            double size
+    ) {
+        return new BotContext(
+                BOT_MEMBER_ID, 0L, 0L, List.of(), 0L, null, 0L, 0L, 0,
+                new ObjectMapper().createObjectNode()
+                        .put("lookbackTicks", lookbackTicks)
+                        .put("threshold", threshold)
+                        .put("size", size),
+                null, null, null, 7_500, 6_000, List.of());
     }
 
     private static BotVisibleEvent eventOf(EventType type) {
@@ -49,37 +79,62 @@ class MomentumStrategyTest {
     }
 
     @Test
-    @Disabled("BotContext에 가격 이력을 추가하고 상승·하락 주문 테스트와 함께 활성화")
+    @DisplayName("잔액이 0이면 상승 추세라도 매수하지 않는다")
+    void zeroBalanceStaysFlatOnUptrend() {
+        BotContext ctx = contextWith(
+                10_200L,
+                List.of(10_000L, 10_050L, 10_100L, 10_200L),
+                0L, 0L, 0, List.of());
+
+        assertTrue(strategy.evaluate(ctx).isEmpty());
+    }
+
+    @Test
+    @DisplayName("보유 수량이 0이면 하락 추세라도 매도하지 않는다")
+    void zeroQuantityStaysFlatOnDowntrend() {
+        BotContext ctx = contextWith(
+                9_700L,
+                List.of(10_000L, 9_900L, 9_800L, 9_700L),
+                0L, 0L, 0, List.of());
+
+        assertTrue(strategy.evaluate(ctx).isEmpty());
+    }
+
+    @Test
     @DisplayName("추세를 계산할 정보가 없으면 관망 — null이 아니라 빈 리스트")
     void noTrendDataMeansNoOrders() {
-        // §2.2 모멘텀은 체결가 추세'만' 본다. 추세를 알 수 없는 컨텍스트에서
-        // 주문을 지어내면 안 된다 (BotStrategy 계약: 없으면 빈 리스트)
-        List<OrderIntent> intents = strategy.evaluate(contextWith(List.of()));
+        // §2.2 모멘텀은 체결가 추세'만' 본다. 이력이 현재가 1개뿐이면 추세를 알 수 없다
+        BotContext ctx = contextWith(10_200L, List.of(10_200L), 525_300_000L, 40L, 0, List.of());
+
+        List<OrderIntent> intents = strategy.evaluate(ctx);
 
         assertNotNull(intents);
         assertTrue(intents.isEmpty());
     }
 
     @Test
-    @Disabled("실제 추세 주문 테스트와 함께 활성화해야 constant-empty 구현을 막을 수 있음")
     @DisplayName("경기·뉴스 이벤트는 결과에 영향을 주지 않는다 — 펀더멘털 무시 (BOT-DESIGN §2.2)")
     void ignoresAllFundamentalEvents() {
         // §2.2 "보는 것: 최근 체결가 추세만. 펀더멘털·배당·뉴스 전부 무시."
-        // 골·부상 이벤트가 보여도, 이벤트 없는 같은 컨텍스트와 결과가 같아야 한다
-        BotContext withEvents = contextWith(List.of(
-                eventOf(EventType.GOAL),
-                eventOf(EventType.INJURY)));
-        BotContext withoutEvents = contextWith(List.of());
+        List<Long> uptrendHistory = List.of(10_000L, 10_050L, 10_100L, 10_200L);
+        BotContext withEvents = contextWith(10_200L, uptrendHistory, 525_300_000L, 0L, 0,
+                List.of(eventOf(EventType.GOAL), eventOf(EventType.INJURY)));
+        BotContext withoutEvents = contextWith(10_200L, uptrendHistory, 525_300_000L, 0L, 0, List.of());
 
-        assertEquals(strategy.evaluate(withoutEvents), strategy.evaluate(withEvents));
-        assertTrue(strategy.evaluate(withEvents).isEmpty());
+        List<OrderIntent> intents = strategy.evaluate(withEvents);
+
+        assertEquals(strategy.evaluate(withoutEvents), intents);
+        assertFalse(intents.isEmpty());
     }
 
     @Test
-    @Disabled("실제 추세 주문을 만드는 컨텍스트를 구성할 수 있을 때 활성화")
     @DisplayName("같은 컨텍스트에는 같은 결과 — 재현성 (D31)")
     void sameContextGivesSameResult() {
-        BotContext ctx = contextWith(List.of(eventOf(EventType.GOAL)));
+        BotContext ctx = contextWith(
+                10_200L,
+                List.of(10_000L, 10_050L, 10_100L, 10_200L),
+                525_300_000L, 0L, 0,
+                List.of(eventOf(EventType.GOAL)));
 
         assertEquals(strategy.evaluate(ctx), strategy.evaluate(ctx));
     }

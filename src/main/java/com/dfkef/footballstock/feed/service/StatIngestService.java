@@ -7,6 +7,7 @@ import com.dfkef.footballstock.player.repository.PlayerMatchStatRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -34,6 +35,7 @@ public class StatIngestService {
 
     private final PlayerMatchStatRepository playerMatchStatRepository;
     private final PlayerRepository playerRepository;
+    private final FixtureRosterService fixtureRosterService;
 
     /**
      * 경기 하나의 스탯 라인을 저장한다 — 경기당 2회 호출된다 (§5.6).
@@ -83,11 +85,35 @@ public class StatIngestService {
                 .toList();
 
         /*
-            3단계: 저장한다.
+            3단계: 명단에는 있는데 스탯 응답에 없는 선수의 결장 행을 만든다.
+                - 배당 대상은 "이벤트에 등장했는가"가 아니라 "이 경기의 대상이었는가"로 정한다.
+                - 결장 평점은 중립값으로 채운다 — 평점 기여분이 정확히 0이 되는 값이다.
+         */
+        Set<Long> statPlayerIdSet = playerMatchStatList.stream()
+                .map(PlayerMatchStat::getPlayerId)
+                .collect(Collectors.toSet());
+
+        List<PlayerMatchStat> absentStatList = fixtureRosterService.findRoster(fixtureId).stream()
+                .filter(listed -> !statPlayerIdSet.contains(listed.getPlayerId()))
+                .map(listed -> PlayerMatchStat.builder()
+                        .fixtureId(fixtureId)
+                        .playerId(listed.getPlayerId())
+                        .minutes(0)
+                        .goals(0)
+                        .assists(0)
+                        .ratingMilli(NEUTRAL_RATING_MILLI)
+                        .redCards(0)
+                        .teamSide(listed.getTeamSide())
+                        .build())
+                .toList();
+
+        /*
+            4단계: 저장한다.
                 - (fixtureId, playerId)가 복합 PK라 재수집은 같은 행을 덮어쓴다 — 최종본이 남는다.
          */
         playerMatchStatRepository.saveAll(playerMatchStatList);
-        log.info("Match stats ingested. fixtureId={}, listed={}, received={}",
-                fixtureId, playerMatchStatList.size(), statLineList.size());
+        playerMatchStatRepository.saveAll(absentStatList);
+        log.info("Match stats ingested. fixtureId={}, listed={}, absent={}, received={}",
+                fixtureId, playerMatchStatList.size(), absentStatList.size(), statLineList.size());
     }
 }

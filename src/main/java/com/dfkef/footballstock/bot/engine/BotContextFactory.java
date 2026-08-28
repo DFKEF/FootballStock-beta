@@ -1,9 +1,13 @@
 package com.dfkef.footballstock.bot.engine;
 
 import com.dfkef.footballstock.bot.domain.BotConfig;
+import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
+import com.dfkef.footballstock.bot.strategy.BotStrategy;
+import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
+import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
@@ -11,9 +15,12 @@ import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -32,46 +39,77 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public class BotContextFactory {
 
-    private static final int JITTER_RANGE_SECONDS = 120;
+    private static final int JITTER_RANGE_SECONDS = 30;
+    private static final Duration CLOSED_FIXTURE_RETENTION = Duration.ofSeconds(55);
+    private static final String LOOKBACK_TICKS_PARAM = "lookbackTicks";
+    private static final int INITIAL_BUY_WATERMARK_MILLI = 7_500;
+    private static final int INITIAL_SELL_WATERMARK_MILLI = 6_000;
+    private static final long INITIAL_ES_RELATIVE_MILLI = 1_000L;
+    private static final long MIN_ES_RELATIVE_MILLI = 200L;
 
     private final PlayerMatchEventRepository eventRepository;
+    private final DividendPayoutRepository dividendPayoutRepository;
     private final TradeRepository tradeRepository;
     private final HoldingRepository holdingRepository;
     private final WalletRepository walletRepository;
+    private final MarketConfigService marketConfigService;
+    private final BotExpectationCalculator botExpectationCalculator;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final Instant startedAt;
 
     private final Map<Long, Set<Long>> seenEventIdSetMap = new ConcurrentHashMap<>();
     private final Map<RatingKey, RatingSnapshot> ratingMap = new ConcurrentHashMap<>();
+    private final Map<Long, Set<RatingKey>> seenRatingKeySetMap = new ConcurrentHashMap<>();
+    private final Map<Long, Set<Long>> baselineRatingFixtureIdSetMap = new ConcurrentHashMap<>();
+    private final Map<Long, Instant> closingFixtureCleanupAtMap = new ConcurrentHashMap<>();
+    private final Map<WatermarkKey, Integer> buyWatermarkMilliMap = new ConcurrentHashMap<>();
+    private final Map<WatermarkKey, Integer> sellWatermarkMilliMap = new ConcurrentHashMap<>();
+    private final Map<Long, Deque<Long>> referencePriceHistoryMap = new HashMap<>();
 
     public BotContextFactory(
             PlayerMatchEventRepository eventRepository,
+            DividendPayoutRepository dividendPayoutRepository,
             TradeRepository tradeRepository,
             HoldingRepository holdingRepository,
             WalletRepository walletRepository,
+            MarketConfigService marketConfigService,
+            BotExpectationCalculator botExpectationCalculator,
             ObjectMapper objectMapper,
             Clock clock
     ) {
         this.eventRepository = eventRepository;
+        this.dividendPayoutRepository = dividendPayoutRepository;
         this.tradeRepository = tradeRepository;
         this.holdingRepository = holdingRepository;
         this.walletRepository = walletRepository;
+        this.marketConfigService = marketConfigService;
+        this.botExpectationCalculator = botExpectationCalculator;
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.startedAt = clock.instant();
     }
 
     /**
-     * 한 틱에서 모든 봇이 공유할 지갑·재고·최근 체결가·활성 이벤트를 읽는다.
-     * Repository 일괄 쿼리는 별도 단계이므로 현재는 기본 JPA 조회를 재사용한다.
+     * 한 틱에서 모든 봇이 공유할 지갑·재고·현재 기준가·틱 가격 이력·활성 이벤트와 E[s]를 읽는다.
+     * E[s]는 정산 경기·활성 뉴스 이력을 T0에 고정한 시각 기준으로 한 번만 fold한다.
      */
     @Transactional(readOnly = true)
     public TickSnapshot loadTickSnapshot(List<BotConfig> activeBotList) {
         // 틱 전체가 같은 기준 시각을 사용하도록 Clock을 한 번만 읽는다.
         Instant now = clock.instant();
+
+        // FT 뒤 마지막 평점의 지연 노출을 보장한 경기만 메모리에서 비운다.
+        clearExpiredClosingFixtures(now);
+
+        // 주문 접수 시점에 적용될 수수료율도 틱당 한 번만 읽어 모든 봇이 공유한다.
+        int feeRateBp = Math.toIntExact(marketConfigService.getLong("fee_rate_bp"));
         if (activeBotList == null || activeBotList.isEmpty()) {
-            return new TickSnapshot(now, Map.of(), Map.of(), Map.of(), List.of(), Map.copyOf(ratingMap));
+            // 활성 봇이 없는 공백을 한 틱으로 이어 붙이지 않도록 이전 가격 이력을 비운다.
+            captureReferencePriceHistory(Map.of(), 1);
+            return new TickSnapshot(
+                    now, Map.of(), Map.of(), Map.of(), Map.of(), List.of(), Map.of(), Map.copyOf(ratingMap),
+                    feeRateBp);
         }
 
         // 지갑과 담당 종목 재고를 한 번씩 읽는다.
@@ -111,6 +149,27 @@ public class BotContextFactory {
                 .entrySet().stream()
                 .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().getPrice()));
 
+        // 체결이 없는 선수도 같은 틱 가격 이력에 들어가도록 상장가로 기준가를 채운다.
+        Map<Long, Long> listingPriceMap = activeBotList.stream().collect(Collectors.toMap(
+                bot -> bot.getPlayer().getId(),
+                bot -> bot.getPlayer().getListingPrice(),
+                (first, second) -> first));
+        playerIdList.forEach(playerId ->
+                referencePriceMap.putIfAbsent(playerId, listingPriceMap.get(playerId)));
+
+        // 가장 긴 lookback이 현재가까지 비교할 수 있도록 필요한 틱 수만 보관한다.
+        int retainedPriceCount = activeBotList.stream()
+                .mapToInt(this::readLookbackTicks)
+                .max()
+                .orElse(0) + 1;
+        Map<Long, List<Long>> priceHistoryMap = captureReferencePriceHistory(
+                referencePriceMap, retainedPriceCount);
+
+        // 실적봇별 α와 뉴스 계수 묶음으로 E[s]를 한 틱에 한 번 fold한다.
+        Map<PlayerAlphaKey, ExpectationInput> expectationInputMap = expectationInputMap(activeBotList);
+        Map<PlayerAlphaKey, Long> esRelativeMilliMap = expectationInputMap.isEmpty()
+                ? Map.of()
+                : loadEsRelativeMilliMap(expectationInputMap, playerIdList, now);
         // supersede된 원본을 제외하고, 전략이 LAZY 연관관계를 만지지 않도록 값으로 평탄화한다.
         List<PlayerMatchEvent> eventList = eventRepository.findAll();
         Set<Long> supersededEventIdSet = eventList.stream()
@@ -145,12 +204,12 @@ public class BotContextFactory {
                 now,
                 Map.copyOf(assetMap),
                 Map.copyOf(referencePriceMap),
-                activeBotList.stream().collect(Collectors.toMap(
-                        bot -> bot.getPlayer().getId(),
-                        bot -> bot.getPlayer().getListingPrice(),
-                        (first, second) -> first)),
+                priceHistoryMap,
+                Map.copyOf(listingPriceMap),
                 activeEventList,
-                Map.copyOf(ratingMap)
+                esRelativeMilliMap,
+                Map.copyOf(ratingMap),
+                feeRateBp
         );
     }
 
@@ -169,13 +228,55 @@ public class BotContextFactory {
             throw new IllegalStateException("bot asset snapshot not found. botId=" + botId);
         }
 
-        // 담당 선수가 참가한 최신 경기의 팀·평점을 선택한다.
-        Map.Entry<RatingKey, RatingSnapshot> currentRatingEntry = snapshot.ratingMap().entrySet().stream()
+        // 아직 보지 않은 평점 스냅샷 중 지연·지터를 통과한 가장 이른 한 장을 고른다.
+        Set<RatingKey> seenRatingKeySet = seenRatingKeySetMap.computeIfAbsent(
+                botId, ignored -> ConcurrentHashMap.newKeySet());
+        Map.Entry<RatingKey, RatingSnapshot> visibleRatingEntry = snapshot.ratingMap().entrySet().stream()
                 .filter(entry -> Objects.equals(entry.getKey().externalPlayerId(), externalPlayerId))
-                .max(Map.Entry.comparingByValue(Comparator.comparing(RatingSnapshot::receivedAt)))
+                .filter(entry -> entry.getKey().ratingSnapshotId().equals("legacy")
+                        || !seenRatingKeySet.contains(entry.getKey()))
+                .filter(entry -> isVisible(
+                        entry.getValue().receivedAt(),
+                        latencySec,
+                        Objects.hash(botId, entry.getKey().ratingSnapshotId()),
+                        snapshot.now()))
+                .min(Comparator.comparing(
+                        (Map.Entry<RatingKey, RatingSnapshot> entry) -> entry.getValue().receivedAt())
+                        .thenComparing(entry -> entry.getKey().ratingSnapshotId()))
                 .orElse(null);
-        Long currentFixtureId = currentRatingEntry == null ? null : currentRatingEntry.getKey().fixtureId();
-        RatingSnapshot currentRating = currentRatingEntry == null ? null : currentRatingEntry.getValue();
+        Long currentFixtureId = visibleRatingEntry == null ? null : visibleRatingEntry.getKey().fixtureId();
+        RatingSnapshot currentRating = visibleRatingEntry == null ? null : visibleRatingEntry.getValue();
+
+        /*
+            평점 워터마크는 실제 노출 때만 전진한다. 서버 기동 뒤 각 경기의 첫 스냅샷은
+            기준선만 세워 주문을 내지 않는다. 이후 스냅샷은 Context에는 갱신 전 값을 담고,
+            다음 Context를 위해 지금 값을 기록한다.
+         */
+        WatermarkKey watermarkKey = currentFixtureId == null
+                ? null : new WatermarkKey(botId, currentFixtureId);
+        int buyWatermarkMilli = watermarkKey == null
+                ? INITIAL_BUY_WATERMARK_MILLI
+                : buyWatermarkMilliMap.getOrDefault(watermarkKey, INITIAL_BUY_WATERMARK_MILLI);
+        int sellWatermarkMilli = watermarkKey == null
+                ? INITIAL_SELL_WATERMARK_MILLI
+                : sellWatermarkMilliMap.getOrDefault(watermarkKey, INITIAL_SELL_WATERMARK_MILLI);
+        Integer ratingMilli = currentRating == null ? null : currentRating.ratingMilli();
+        if (visibleRatingEntry != null) {
+            if (!visibleRatingEntry.getKey().ratingSnapshotId().equals("legacy")) {
+                seenRatingKeySet.add(visibleRatingEntry.getKey());
+            }
+            boolean isBaseline = baselineRatingFixtureIdSetMap
+                    .computeIfAbsent(botId, ignored -> ConcurrentHashMap.newKeySet())
+                    .add(currentFixtureId);
+            if (ratingMilli != null && watermarkKey != null) {
+                if (isBaseline) {
+                    buyWatermarkMilli = ratingMilli;
+                    sellWatermarkMilli = ratingMilli;
+                }
+                buyWatermarkMilliMap.put(watermarkKey, Math.max(buyWatermarkMilli, ratingMilli));
+                sellWatermarkMilliMap.put(watermarkKey, Math.min(sellWatermarkMilli, ratingMilli));
+            }
+        }
 
         // 평점 공급 전에도 본인 이벤트가 있으면 그 경기 전체를 같은 컨텍스트에 포함한다.
         Set<Long> fixtureIdSet = new HashSet<>();
@@ -230,16 +331,44 @@ public class BotContextFactory {
                 botId,
                 playerId,
                 referencePricePt,
+                snapshot.referencePriceHistoryMap().getOrDefault(
+                        playerId, List.of(referencePricePt)),
+                snapshot.listingPriceMap().get(playerId),
+                esRelativeMilli(botConfig, params, snapshot),
                 asset.balanceUnit(),
                 asset.quantity(),
+                snapshot.feeRateBp(),
                 params,
+                externalPlayerId,
                 currentRating == null ? null : currentRating.externalTeamId(),
-                currentRating == null ? null : currentRating.ratingMilli(),
+                ratingMilli,
+                buyWatermarkMilli,
+                sellWatermarkMilli,
                 List.copyOf(visibleEventList)
         );
     }
 
-    /** provider가 받은 최신 팀·평점을 재현 가능한 수신 시각과 함께 공급한다. */
+    /** provider가 받은 팀·평점 스냅샷을 자연키별 이력으로 공급한다. */
+    public void updateRating(
+            long fixtureId,
+            long externalPlayerId,
+            Long externalTeamId,
+            Integer ratingMilli,
+            String ratingSnapshotId,
+            Instant receivedAt
+    ) {
+        if (ratingSnapshotId == null || ratingSnapshotId.isBlank()) {
+            throw new IllegalArgumentException("ratingSnapshotId is required");
+        }
+        if (closingFixtureCleanupAtMap.containsKey(fixtureId)) {
+            return;
+        }
+
+        RatingKey key = new RatingKey(fixtureId, externalPlayerId, ratingSnapshotId);
+        ratingMap.putIfAbsent(key, new RatingSnapshot(externalTeamId, ratingMilli, receivedAt));
+    }
+
+    /** 이전 호출부 호환용 — 새 공급 경로는 반드시 자연키를 명시한다. */
     public void updateRating(
             long fixtureId,
             long externalPlayerId,
@@ -247,16 +376,210 @@ public class BotContextFactory {
             Integer ratingMilli,
             Instant receivedAt
     ) {
-        RatingKey key = new RatingKey(fixtureId, externalPlayerId);
-        ratingMap.compute(key, (ignored, previous) ->
-                previous == null || !receivedAt.isBefore(previous.receivedAt())
-                        ? new RatingSnapshot(externalTeamId, ratingMilli, receivedAt)
-                        : previous);
+        updateRating(
+                fixtureId,
+                externalPlayerId,
+                externalTeamId,
+                ratingMilli,
+                "legacy|" + fixtureId + "|" + externalPlayerId + "|" + receivedAt.toEpochMilli(),
+                receivedAt);
     }
 
-    /** 종료·무효 경기의 라이브 평점만 제거한다. */
+    /** FT 뒤 마지막 스냅샷의 지연 노출을 위해 55초 뒤 정리 대상으로 표시한다. */
+    public void markFixtureClosing(long fixtureId, Instant finishedAt) {
+        closingFixtureCleanupAtMap.putIfAbsent(fixtureId, finishedAt.plus(CLOSED_FIXTURE_RETENTION));
+    }
+
+    /** VOID 경기처럼 노출할 마지막 스냅샷이 없는 경우 즉시 제거한다. */
     public void clearFixture(long fixtureId) {
         ratingMap.keySet().removeIf(key -> key.fixtureId() == fixtureId);
+        seenRatingKeySetMap.values().forEach(seen -> seen.removeIf(key -> key.fixtureId() == fixtureId));
+        baselineRatingFixtureIdSetMap.values().forEach(fixtureIdSet -> fixtureIdSet.remove(fixtureId));
+        buyWatermarkMilliMap.keySet().removeIf(key -> key.fixtureId() == fixtureId);
+        sellWatermarkMilliMap.keySet().removeIf(key -> key.fixtureId() == fixtureId);
+        closingFixtureCleanupAtMap.remove(fixtureId);
+    }
+
+    /** VALUE 봇만 선수·α 조합으로 묶는다. 같은 조합은 같은 뉴스 계수여야 한다. */
+    private Map<PlayerAlphaKey, ExpectationInput> expectationInputMap(List<BotConfig> activeBotList) {
+        Map<PlayerAlphaKey, ExpectationInput> expectationInputMap = new HashMap<>();
+        for (BotConfig botConfig : activeBotList) {
+            if (!"VALUE".equals(botConfig.getStrategy())) {
+                continue;
+            }
+
+            JsonNode params = objectMapper.readTree(botConfig.getParams());
+            int alphaBp = readAlphaBp(params);
+            NewsFactorMilli newsFactorMilli = readNewsFactorMilli(params);
+            PlayerAlphaKey key = new PlayerAlphaKey(botConfig.getPlayer().getId(), alphaBp);
+            ExpectationInput input = new ExpectationInput(
+                    botConfig.getPlayer().getEs0BaselineMilli(), newsFactorMilli);
+            ExpectationInput previousInput = expectationInputMap.putIfAbsent(key, input);
+            if (previousInput != null && !previousInput.newsFactorMilli().equals(newsFactorMilli)) {
+                throw new IllegalStateException("VALUE bots sharing playerId and alpha must share news factors. "
+                        + "playerId=" + key.playerId() + ", alphaBp=" + alphaBp);
+            }
+        }
+        return Map.copyOf(expectationInputMap);
+    }
+
+    /** 정산 경기와 활성 뉴스 이력을 시간·종류·ID 순으로 접어 선수·α별 E[s]를 만든다. */
+    private Map<PlayerAlphaKey, Long> loadEsRelativeMilliMap(
+            Map<PlayerAlphaKey, ExpectationInput> expectationInputMap,
+            List<Long> playerIdList,
+            Instant now
+    ) {
+        // DB 조회는 먼저 끝내고, 이후 선수·α별 독립 fold만 병렬로 계산한다.
+        Map<Long, List<DividendPayoutRepository.SettledExpectationHistory>> payoutHistoryMap =
+                dividendPayoutRepository.findSettledExpectationHistoryByPlayerIdIn(playerIdList, now).stream()
+                        .collect(Collectors.groupingBy(
+                                DividendPayoutRepository.SettledExpectationHistory::getPlayerId));
+        Map<Long, List<PlayerMatchEventRepository.ExpectationNewsHistory>> newsHistoryMap = eventRepository
+                .findActiveExpectationNewsHistoryByPlayerIdIn(playerIdList)
+                .stream()
+                .collect(Collectors.groupingBy(
+                        PlayerMatchEventRepository.ExpectationNewsHistory::getPlayerId));
+
+        return expectationInputMap.entrySet().parallelStream()
+                .collect(Collectors.toMap(
+                        Map.Entry::getKey,
+                        entry -> foldEsRelativeMilli(
+                                entry.getValue(),
+                                payoutHistoryMap.getOrDefault(entry.getKey().playerId(), List.of()),
+                                newsHistoryMap.getOrDefault(entry.getKey().playerId(), List.of()),
+                                entry.getKey().alphaBp())
+                ));
+    }
+
+    /** 뉴스는 그 뒤 첫 정산 경기에서 만료되므로, 마지막 정산 경기 뒤 뉴스만 곱한다. */
+    private long foldEsRelativeMilli(
+            ExpectationInput input,
+            List<DividendPayoutRepository.SettledExpectationHistory> payoutHistoryList,
+            List<PlayerMatchEventRepository.ExpectationNewsHistory> newsHistoryList,
+            int alphaBp
+    ) {
+        List<ExpectationHistory> historyList = new ArrayList<>();
+        for (DividendPayoutRepository.SettledExpectationHistory payoutHistory : payoutHistoryList) {
+            long statScoreMilli = Objects.requireNonNull(
+                    payoutHistory.getStatScoreMilli(), "settled payout statScoreMilli is required");
+            long difficultyWeightMilli = Objects.requireNonNull(
+                    payoutHistory.getDifficultyWeightMilli(), "settled payout difficulty weight is required");
+            long observedSMilli = botExpectationCalculator.observedSMilli(
+                    statScoreMilli, difficultyWeightMilli, input.es0BaselineMilli());
+            historyList.add(ExpectationHistory.match(
+                    Objects.requireNonNull(payoutHistory.getKickoffAt(), "settled payout kickoffAt is required"),
+                    Objects.requireNonNull(payoutHistory.getPayoutId(), "settled payout id is required"),
+                    observedSMilli));
+        }
+        for (PlayerMatchEventRepository.ExpectationNewsHistory newsHistory : newsHistoryList) {
+            historyList.add(ExpectationHistory.news(
+                    Objects.requireNonNull(newsHistory.getReceivedAt(), "news receivedAt is required"),
+                    Objects.requireNonNull(newsHistory.getEventId(), "news eventId is required"),
+                    EventType.valueOf(newsHistory.getEventType())));
+        }
+        historyList.sort(Comparator.comparing(ExpectationHistory::occurredAt)
+                .thenComparing(history -> history.isMatch() ? 0 : 1)
+                .thenComparing(ExpectationHistory::id));
+
+        Set<Long> expiredNewsEventIdSet = new HashSet<>();
+        boolean hasLaterSettledMatch = false;
+        for (int index = historyList.size() - 1; index >= 0; index--) {
+            ExpectationHistory history = historyList.get(index);
+            if (history.isMatch()) {
+                hasLaterSettledMatch = true;
+            } else if (hasLaterSettledMatch) {
+                expiredNewsEventIdSet.add(history.id());
+            }
+        }
+
+        long esRelativeMilli = INITIAL_ES_RELATIVE_MILLI;
+        for (ExpectationHistory history : historyList) {
+            if (history.isMatch()) {
+                esRelativeMilli = Math.max(MIN_ES_RELATIVE_MILLI,
+                        botExpectationCalculator.updateEsMilli(
+                                esRelativeMilli, history.observedSMilli(), alphaBp));
+            } else if (!expiredNewsEventIdSet.contains(history.id())) {
+                esRelativeMilli = Math.max(MIN_ES_RELATIVE_MILLI,
+                        botExpectationCalculator.applyNewsFactorMilli(
+                                esRelativeMilli, input.newsFactorMilli().forEvent(history.eventType())));
+            }
+        }
+        return esRelativeMilli;
+    }
+
+    private Long esRelativeMilli(BotConfig botConfig, JsonNode params, TickSnapshot snapshot) {
+        if (!"VALUE".equals(botConfig.getStrategy())) {
+            return null;
+        }
+
+        PlayerAlphaKey key = new PlayerAlphaKey(botConfig.getPlayer().getId(), readAlphaBp(params));
+        Long esRelativeMilli = snapshot.esRelativeMilliMap().get(key);
+        if (esRelativeMilli == null) {
+            throw new IllegalStateException("E[s] snapshot not found. playerId=" + key.playerId()
+                    + ", alphaBp=" + key.alphaBp());
+        }
+        return esRelativeMilli;
+    }
+
+    private int readAlphaBp(JsonNode params) {
+        int alphaBp = BotStrategy.rateBp(params, "alpha");
+        if (alphaBp <= 0 || alphaBp > BotStrategy.BP_DENOMINATOR) {
+            throw new IllegalArgumentException("alpha must be in (0, 1]");
+        }
+        return alphaBp;
+    }
+
+    private NewsFactorMilli readNewsFactorMilli(JsonNode params) {
+        JsonNode factorNode = params.required("newsFactorMilli");
+        return new NewsFactorMilli(
+                factorNode.required(EventType.INJURY.name()).asLong(),
+                factorNode.required(EventType.SUSPENSION.name()).asLong(),
+                factorNode.required(EventType.RETURN.name()).asLong());
+    }
+
+    private boolean isVisible(Instant receivedAt, long latencySec, int hash, Instant now) {
+        int jitterSec = Math.floorMod(hash, JITTER_RANGE_SECONDS);
+        return !receivedAt.plusSeconds(latencySec).plusSeconds(jitterSec).isAfter(now);
+    }
+
+    private void clearExpiredClosingFixtures(Instant now) {
+        closingFixtureCleanupAtMap.entrySet().stream()
+                .filter(entry -> !entry.getValue().isAfter(now))
+                .map(Map.Entry::getKey)
+                .toList()
+                .forEach(this::clearFixture);
+    }
+
+    /** 선수별 기준가를 현재 틱에 한 번 추가하고 필요한 lookback 길이만 남긴다. */
+    private synchronized Map<Long, List<Long>> captureReferencePriceHistory(
+            Map<Long, Long> referencePriceMap,
+            int retainedPriceCount
+    ) {
+        referencePriceHistoryMap.keySet().retainAll(referencePriceMap.keySet());
+        Map<Long, List<Long>> snapshotMap = new HashMap<>();
+        referencePriceMap.forEach((playerId, referencePricePt) -> {
+            Deque<Long> priceHistory = referencePriceHistoryMap.computeIfAbsent(
+                    playerId, ignored -> new ArrayDeque<>());
+            priceHistory.addLast(referencePricePt);
+            while (priceHistory.size() > retainedPriceCount) {
+                priceHistory.removeFirst();
+            }
+            snapshotMap.put(playerId, List.copyOf(priceHistory));
+        });
+        return Map.copyOf(snapshotMap);
+    }
+
+    private int readLookbackTicks(BotConfig botConfig) {
+        JsonNode params = objectMapper.readTree(botConfig.getParams());
+        if (!params.has(LOOKBACK_TICKS_PARAM)) {
+            return 0;
+        }
+
+        int lookbackTicks = params.required(LOOKBACK_TICKS_PARAM).asInt();
+        if (lookbackTicks <= 0) {
+            throw new IllegalArgumentException("lookbackTicks must be positive");
+        }
+        return lookbackTicks;
     }
 
     private EventSnapshot toEventSnapshot(PlayerMatchEvent event) {
@@ -274,16 +597,58 @@ public class BotContextFactory {
         );
     }
 
+    public record PlayerAlphaKey(long playerId, int alphaBp) {
+    }
+
+    private record ExpectationInput(long es0BaselineMilli, NewsFactorMilli newsFactorMilli) {
+    }
+
+    private record NewsFactorMilli(long injury, long suspension, long returned) {
+        private NewsFactorMilli {
+            if (injury <= 0 || suspension <= 0 || returned <= 0) {
+                throw new IllegalArgumentException("news factors must be positive");
+            }
+        }
+
+        private long forEvent(EventType eventType) {
+            return switch (eventType) {
+                case INJURY -> injury;
+                case SUSPENSION -> suspension;
+                case RETURN -> returned;
+                default -> throw new IllegalArgumentException("unsupported E[s] news type: " + eventType);
+            };
+        }
+    }
+
+    private record ExpectationHistory(
+            Instant occurredAt,
+            boolean isMatch,
+            long id,
+            Long observedSMilli,
+            EventType eventType
+    ) {
+        private static ExpectationHistory match(Instant occurredAt, long id, long observedSMilli) {
+            return new ExpectationHistory(occurredAt, true, id, observedSMilli, null);
+        }
+
+        private static ExpectationHistory news(Instant occurredAt, long id, EventType eventType) {
+            return new ExpectationHistory(occurredAt, false, id, null, eventType);
+        }
+    }
+
     public record TickSnapshot(
             Instant now,
             Map<Long, AssetSnapshot> assetMap,
             Map<Long, Long> referencePriceMap,
+            Map<Long, List<Long>> referencePriceHistoryMap,
             Map<Long, Long> listingPriceMap,
             List<EventSnapshot> activeEventList,
-            Map<RatingKey, RatingSnapshot> ratingMap
+            Map<PlayerAlphaKey, Long> esRelativeMilliMap,
+            Map<RatingKey, RatingSnapshot> ratingMap,
+            int feeRateBp
     ) {
-    }
 
+    }
     public record AssetSnapshot(long balanceUnit, long quantity) {
     }
 
@@ -300,12 +665,19 @@ public class BotContextFactory {
     ) {
     }
 
-    public record RatingKey(long fixtureId, long externalPlayerId) {
+    public record RatingKey(long fixtureId, long externalPlayerId, String ratingSnapshotId) {
+        public RatingKey(long fixtureId, long externalPlayerId) {
+            this(fixtureId, externalPlayerId, "legacy");
+        }
     }
 
     public record RatingSnapshot(Long externalTeamId, Integer ratingMilli, Instant receivedAt) {
     }
 
     private record BotPlayerKey(long botId, long playerId) {
+    }
+
+    /* 워터마크는 경기 단위 상태다 — 새 경기 = 새 키 = 자동 초기화 (BOT-DESIGN §2.3). */
+    private record WatermarkKey(long botId, long fixtureId) {
     }
 }

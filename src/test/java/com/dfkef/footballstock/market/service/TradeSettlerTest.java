@@ -18,6 +18,7 @@ import com.dfkef.footballstock.economy.domain.TransactionReason;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.Order;
 import com.dfkef.footballstock.market.domain.OrderSide;
+import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Member;
@@ -115,7 +116,7 @@ class TradeSettlerTest {
         Order sellOrder = orderOf(3L, OrderSide.SELL, 5_000L);
 
         // when — 체결가는 maker(매도) 가격 5,000pt (§4.2)
-        settler.settle(1L, buyOrder, sellOrder, 5_000L, 10L);
+        settler.settle(tradeOf(1L), buyOrder, sellOrder, 5_000L, 10L);
 
         // then — 데드락 방지: 두 지갑을 잠글 때 반드시 member_id 오름차순 (3 → 5)
         InOrder wallets = inOrder(walletRepository);
@@ -137,7 +138,7 @@ class TradeSettlerTest {
         Order sellOrder = orderOf(9L, OrderSide.SELL, 5_000L);
 
         // when
-        settler.settle(1L, buyOrder, sellOrder, 5_000L, 10L);
+        settler.settle(tradeOf(1L), buyOrder, sellOrder, 5_000L, 10L);
 
         // then
         InOrder wallets = inOrder(walletRepository);
@@ -158,7 +159,7 @@ class TradeSettlerTest {
         Wallet buyerWallet = walletRepository.findWithLockByMemberId(5L).orElseThrow();
 
         // when
-        settler.settle(1L, buyOrder, sellOrder, 5_000L, 10L);
+        settler.settle(tradeOf(1L), buyOrder, sellOrder, 5_000L, 10L);
 
         // then — 대금 300,000unit + 수수료 750unit
         verify(buyerWallet).releaseReserved(300_750L);
@@ -176,7 +177,7 @@ class TradeSettlerTest {
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
         // when
-        settler.settle(1L, buyOrder, sellOrder, 5_000L, 10L);
+        settler.settle(tradeOf(1L), buyOrder, sellOrder, 5_000L, 10L);
 
         // then
         ArgumentCaptor<Holding> captor = ArgumentCaptor.forClass(Holding.class);
@@ -212,7 +213,9 @@ class TradeSettlerTest {
         when(holdingRepository.findWithLockByMemberIdAndPlayerId(3L, PLAYER_ID))
                 .thenReturn(Optional.of(sellerHolding));
 
-        settler.settle(99L, buyOrder, sellOrder, 5_000L, 10L);
+        Trade trade = tradeOf(99L);
+
+        settler.settle(trade, buyOrder, sellOrder, 5_000L, 10L);
 
         assertAll(
                 () -> assertEquals(300_750L, buyerWallet.getBalance()),
@@ -225,6 +228,7 @@ class TradeSettlerTest {
                 () -> assertEquals(0L, sellerHolding.getLockedQuantity()),
                 () -> assertEquals(450_000_000L, sellerHolding.getTotalCost())
         );
+        verify(trade).recordSellerCostBasis(50_000_000L);
 
         ArgumentCaptor<List<AccountTransactionService.EntryLine>> transactionCaptor =
                 ArgumentCaptor.forClass(List.class);
@@ -255,7 +259,7 @@ class TradeSettlerTest {
         Order sellOrder = orderOf(3L, OrderSide.SELL, 5_000L);
         when(sellOrder.getFeeRateSnapshotBp()).thenReturn(50);
 
-        settler.settle(100L, buyOrder, sellOrder, 5_000L, 10L);
+        settler.settle(tradeOf(100L), buyOrder, sellOrder, 5_000L, 10L);
 
         ArgumentCaptor<List<AccountTransactionService.EntryLine>> transactionCaptor =
                 ArgumentCaptor.forClass(List.class);
@@ -278,10 +282,16 @@ class TradeSettlerTest {
                 .thenReturn(Optional.empty());
 
         assertThrows(IllegalStateException.class,
-                () -> settler.settle(101L, buyOrder, sellOrder, 5_000L, 10L));
+                () -> settler.settle(tradeOf(101L), buyOrder, sellOrder, 5_000L, 10L));
 
         verify(holdingRepository, never()).save(any(Holding.class));
         verify(accountTransactionService, never()).record(anyLong(), any());
+    }
+
+    private static Trade tradeOf(long tradeId) {
+        Trade trade = mock(Trade.class);
+        when(trade.getId()).thenReturn(tradeId);
+        return trade;
     }
 
     private static <T> T newInstance(Class<T> type) {

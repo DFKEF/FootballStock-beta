@@ -5,10 +5,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.bot.domain.BotConfig;
+import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
+import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
+import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.market.domain.Holding;
+import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.player.domain.Player;
@@ -36,9 +40,11 @@ class BotContextFactoryTest {
     private static final Instant STARTED_AT = Instant.parse("2026-08-10T00:00:00Z");
 
     private final PlayerMatchEventRepository eventRepository = mock(PlayerMatchEventRepository.class);
+    private final DividendPayoutRepository dividendPayoutRepository = mock(DividendPayoutRepository.class);
     private final TradeRepository tradeRepository = mock(TradeRepository.class);
     private final HoldingRepository holdingRepository = mock(HoldingRepository.class);
     private final WalletRepository walletRepository = mock(WalletRepository.class);
+    private final MarketConfigService marketConfigService = mock(MarketConfigService.class);
 
     @Test
     @DisplayName("예약분을 포함한 총 현금과 총 보유량을 BotContext에 담는다")
@@ -64,6 +70,74 @@ class BotContextFactoryTest {
 
         assertEquals(408_000_000L, context.availableBalanceUnit());
         assertEquals(40L, context.availableQuantity());
+    }
+
+    @Test
+    @DisplayName("정산 경기와 그 뒤 뉴스 이력을 fold해 VALUE 봇 E[s]를 공급한다")
+    void foldsSettledPayoutAndActiveNewsIntoEsRelativeMilli() {
+        BotConfig botConfig = botConfig(null);
+        Player player = botConfig.getPlayer();
+        DividendPayoutRepository.SettledExpectationHistory payout = mock(
+                DividendPayoutRepository.SettledExpectationHistory.class);
+        PlayerMatchEventRepository.ExpectationNewsHistory injury = mock(
+                PlayerMatchEventRepository.ExpectationNewsHistory.class);
+        when(botConfig.getStrategy()).thenReturn("VALUE");
+        when(botConfig.getParams()).thenReturn("""
+                {"latencySec":0,"alpha":0.10,
+                 "newsFactorMilli":{"INJURY":900,"SUSPENSION":950,"RETURN":1050}}
+                """);
+        when(player.getEs0BaselineMilli()).thenReturn(1_000L);
+        when(payout.getPayoutId()).thenReturn(1L);
+        when(payout.getPlayerId()).thenReturn(PLAYER_ID);
+        when(payout.getStatScoreMilli()).thenReturn(1_500L);
+        when(payout.getDifficultyWeightMilli()).thenReturn(1_000L);
+        when(payout.getKickoffAt()).thenReturn(STARTED_AT);
+        when(injury.getEventId()).thenReturn(2L);
+        when(injury.getPlayerId()).thenReturn(PLAYER_ID);
+        when(injury.getEventType()).thenReturn(EventType.INJURY.name());
+        when(injury.getReceivedAt()).thenReturn(STARTED_AT.plusSeconds(1));
+        when(dividendPayoutRepository.findSettledExpectationHistoryByPlayerIdIn(
+                List.of(PLAYER_ID), STARTED_AT)).thenReturn(List.of(payout));
+        when(eventRepository.findActiveExpectationNewsHistoryByPlayerIdIn(List.of(PLAYER_ID)))
+                .thenReturn(List.of(injury));
+        when(eventRepository.findAll()).thenReturn(List.of());
+        stubWallet();
+
+        BotContextFactory factory = factory();
+        BotContextFactory.TickSnapshot snapshot = factory.loadTickSnapshot(List.of(botConfig));
+        BotContext context = factory.create(botConfig, snapshot);
+
+        // 1,000 → 경기 EWMA(α=10%, s_obs=1,500) 1,050 → 부상 뉴스 ×0.90 = 945.
+        assertEquals(945L, snapshot.esRelativeMilliMap().get(
+                new BotContextFactory.PlayerAlphaKey(PLAYER_ID, 1_000)));
+        assertEquals(945L, context.esRelativeMilli());
+    }
+    @Test
+    @DisplayName("한 선수의 기준가를 loadTickSnapshot 호출마다 한 번씩 기록한다")
+    void recordsReferencePriceOncePerTick() {
+        BotConfig botConfig = botConfig(null);
+        when(botConfig.getParams()).thenReturn(new ObjectMapper().createObjectNode()
+                .put("latencySec", 0)
+                .put("lookbackTicks", 2)
+                .toString());
+        Trade firstTrade = mock(Trade.class);
+        Trade secondTrade = mock(Trade.class);
+        when(firstTrade.getPlayerId()).thenReturn(PLAYER_ID);
+        when(firstTrade.getPrice()).thenReturn(10_000L);
+        when(secondTrade.getPlayerId()).thenReturn(PLAYER_ID);
+        when(secondTrade.getPrice()).thenReturn(10_200L);
+        when(tradeRepository.findAll()).thenReturn(List.of(firstTrade), List.of(secondTrade));
+        when(eventRepository.findAll()).thenReturn(List.of());
+        stubWallet();
+
+        BotContextFactory factory = factory();
+        factory.loadTickSnapshot(List.of(botConfig));
+        BotContextFactory.TickSnapshot secondTick = factory.loadTickSnapshot(List.of(botConfig));
+
+        assertEquals(
+                List.of(10_000L, 10_200L),
+                secondTick.referencePriceHistoryMap().get(PLAYER_ID)
+        );
     }
 
     @Test
@@ -120,10 +194,13 @@ class BotContextFactoryTest {
                         OTHER_BOT_ID, new BotContextFactory.AssetSnapshot(100_000L, 0L)
                 ),
                 Map.of(),
+                Map.of(),
                 Map.of(PLAYER_ID, LISTING_PRICE_PT),
                 List.of(event(1L, null, PLAYER_ID, EventType.INJURY,
                         EXTERNAL_PLAYER_ID, null, STARTED_AT)),
-                Map.of()
+                Map.of(),
+                Map.of(),
+                0
         );
 
         assertEquals(List.of(1L), factory.create(firstBot, snapshot).visibleEvents().stream()
@@ -220,6 +297,35 @@ class BotContextFactoryTest {
     }
 
     @Test
+    @DisplayName("담당 선수 ID와 초기 평점 워터마크를 전달한다")
+    void suppliesInitialRatingWatermarks() {
+        BotContext context = factory().create(botConfig(null),
+                snapshot(STARTED_AT, List.of(), Map.of()));
+
+        assertEquals(EXTERNAL_PLAYER_ID, context.externalPlayerId());
+        assertEquals(7_500, context.buyWatermarkMilli());
+        assertEquals(6_000, context.sellWatermarkMilli());
+    }
+
+    @Test
+    @DisplayName("현재 평점은 다음 Context의 워터마크로 전진한다")
+    void suppliesPreviousRatingWatermarks() {
+        BotConfig botConfig = botConfig(null);
+        BotContextFactory factory = factory();
+
+        factory.create(botConfig, snapshot(STARTED_AT, List.of(), rating(7_800)));
+        BotContext afterBuy = factory.create(
+                botConfig, snapshot(STARTED_AT, List.of(), rating(5_500)));
+        BotContext afterSell = factory.create(
+                botConfig, snapshot(STARTED_AT, List.of(), rating(7_900)));
+
+        assertEquals(7_800, afterBuy.buyWatermarkMilli());
+        assertEquals(6_000, afterBuy.sellWatermarkMilli());
+        assertEquals(7_800, afterSell.buyWatermarkMilli());
+        assertEquals(5_500, afterSell.sellWatermarkMilli());
+    }
+
+    @Test
     @DisplayName("지터 때문에 늦게 풀린 앞선 이벤트도 다음 틱에서 유실 없이 노출한다")
     void exposesEarlierEventAfterLaterEventWhenJitterReversesOrder() {
         BotConfig botConfig = botConfig(null);
@@ -273,8 +379,9 @@ class BotContextFactoryTest {
         BotContextFactory.TickSnapshot loaded = factory.loadTickSnapshot(List.of(botConfig));
         BotContext context = factory.create(botConfig, new BotContextFactory.TickSnapshot(
                 STARTED_AT.plusSeconds(300),
-                loaded.assetMap(), loaded.referencePriceMap(), loaded.listingPriceMap(),
-                loaded.activeEventList(), loaded.ratingMap()
+                loaded.assetMap(), loaded.referencePriceMap(), loaded.referencePriceHistoryMap(),
+                loaded.listingPriceMap(),
+                loaded.activeEventList(), loaded.esRelativeMilliMap(), loaded.ratingMap(), 0
         ));
 
         assertEquals(
@@ -288,9 +395,12 @@ class BotContextFactoryTest {
     private BotContextFactory factory() {
         return new BotContextFactory(
                 eventRepository,
+                dividendPayoutRepository,
                 tradeRepository,
                 holdingRepository,
                 walletRepository,
+                marketConfigService,
+                new BotExpectationCalculator(),
                 new ObjectMapper(),
                 Clock.fixed(STARTED_AT, ZoneOffset.UTC)
         );
@@ -328,9 +438,21 @@ class BotContextFactoryTest {
                 now,
                 Map.of(BOT_ID, new BotContextFactory.AssetSnapshot(408_000_000L, 40L)),
                 Map.of(),
+                Map.of(),
                 Map.of(PLAYER_ID, LISTING_PRICE_PT),
                 events,
-                ratings
+                Map.of(),
+                ratings,
+                0
+        );
+    }
+
+    private static Map<BotContextFactory.RatingKey, BotContextFactory.RatingSnapshot> rating(
+            int ratingMilli
+    ) {
+        return Map.of(
+                new BotContextFactory.RatingKey(900L, EXTERNAL_PLAYER_ID),
+                new BotContextFactory.RatingSnapshot(50L, ratingMilli, STARTED_AT)
         );
     }
 

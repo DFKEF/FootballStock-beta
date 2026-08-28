@@ -16,6 +16,10 @@ public enum ErrorCode {
     DUPLICATE_EMAIL(HttpStatus.CONFLICT, "Email is already registered"),
     LOGIN_FAILED(HttpStatus.UNAUTHORIZED, "Invalid email or password"),
 
+    DUPLICATE_LISTING(HttpStatus.CONFLICT, "Player is already listed"),
+    INVALID_BOT_INTENSITY(HttpStatus.BAD_REQUEST, "Bot intensity must be exactly HIGH, LOW, or OFF"),
+    PLAYER_NOT_LISTED(HttpStatus.CONFLICT, "Player is not listed for trading"),
+
     // 주문 접수 검증 (§4.1)
     PRICE_OUT_OF_BAND(HttpStatus.BAD_REQUEST, "Limit price is outside the ±30% band of the reference price (D16)"),
     SELF_CROSS_ORDER(HttpStatus.BAD_REQUEST, "Order would cross your own resting order on the opposite side"),
@@ -23,8 +27,11 @@ public enum ErrorCode {
     INSUFFICIENT_HOLDING(HttpStatus.BAD_REQUEST, "Insufficient holdings to reserve for this order"),
     ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "Order not found"),
     ORDER_NOT_CANCELABLE(HttpStatus.CONFLICT, "Order is not cancelable (already FILLED or CANCELLED)"),
+    BOT_TRADING_DISABLED(HttpStatus.CONFLICT, "Bot trading is disabled for this player"),
 
     PLAYER_NOT_FOUND(HttpStatus.NOT_FOUND, "Player not found"),
+    HOLDING_NOT_FOUND(HttpStatus.NOT_FOUND, "Holding not found"),
+    WATCHLIST_FOLDER_NOT_FOUND(HttpStatus.NOT_FOUND, "Watchlist folder not found"),
     FIXTURE_NOT_FOUND(HttpStatus.NOT_FOUND, "Fixture not found"),
     INVALID_FIXTURE(HttpStatus.BAD_REQUEST, "Fixture data is invalid or unsupported"),
     ODDS_SNAPSHOT_NOT_ALLOWED(HttpStatus.CONFLICT, "Fixture odds cannot be snapshotted"),

@@ -79,4 +79,36 @@ public class BotConfig {
     /** 성향 파라미터 JSON — {@code halfSpread}·{@code quoteSize}·{@code alpha} 등 (BOT-DESIGN §3). */
     @Column(nullable = false, columnDefinition = "json")
     private String params;
+
+    /**
+     * LOW 드레인으로 재고를 다 뺀 봇을 순회 대상에서 내린다 (D43 / SCENARIOS S13).
+     * <p>
+     * 계좌·잔금·거래 기록은 그대로 둔다 — 회수하려면 매칭 엔진을 거치지 않는 특수 이체가
+     * 필요한데 그 경로를 만들지 않기로 했다. 재활성화는 {@code ACTIVE}로 되돌리면 되고
+     * 시드를 다시 주지 않는다.
+     *
+     * @param statusChangedAt 은퇴 시각 — 주입된 {@code Clock}에서 온 값
+     */
+    public void retire(Instant statusChangedAt) {
+        this.status = BotLifecycleStatus.RETIRED;
+        this.statusChangedAt = statusChangedAt;
+    }
+
+    /** 활성 봇 계정의 전략·대상 종목·개성 파라미터를 함께 만든다. */
+    public static BotConfig create(
+            Member member,
+            Player player,
+            String strategy,
+            String params,
+            Instant statusChangedAt
+    ) {
+        BotConfig botConfig = new BotConfig();
+        botConfig.member = member;
+        botConfig.player = player;
+        botConfig.strategy = strategy;
+        botConfig.status = BotLifecycleStatus.ACTIVE;
+        botConfig.statusChangedAt = statusChangedAt;
+        botConfig.params = params;
+        return botConfig;
+    }
 }

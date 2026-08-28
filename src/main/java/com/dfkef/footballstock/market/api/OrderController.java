@@ -2,6 +2,7 @@ package com.dfkef.footballstock.market.api;
 
 import com.dfkef.footballstock.market.dto.OrderRequest;
 import com.dfkef.footballstock.market.dto.OrderResponse;
+import com.dfkef.footballstock.market.domain.OrderStatus;
 import com.dfkef.footballstock.market.service.OrderService;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -36,8 +38,10 @@ public class OrderController {
     }
 
     @GetMapping("/my")
-    public List<OrderResponse> getMyOrders() {
-        return orderService.getMyOrders(currentMemberId());
+    public List<OrderResponse> getMyOrders(
+            @RequestParam(name = "status", required = false) List<OrderStatus> statusList
+    ) {
+        return orderService.getMyOrders(currentMemberId(), statusList);
     }
 
     /**

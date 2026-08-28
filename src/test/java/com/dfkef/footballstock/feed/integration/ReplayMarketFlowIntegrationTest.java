@@ -1,0 +1,784 @@
+package com.dfkef.footballstock.feed.integration;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.dfkef.footballstock.bot.domain.BotConfig;
+import com.dfkef.footballstock.bot.domain.BotLifecycleStatus;
+import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotEngine;
+import com.dfkef.footballstock.bot.repository.BotConfigRepository;
+import com.dfkef.footballstock.bot.service.BotProvisioningService;
+import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
+import com.dfkef.footballstock.bot.strategy.FairValueCalculator;
+import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
+import com.dfkef.footballstock.bot.strategy.MomentumStrategy;
+import com.dfkef.footballstock.bot.strategy.PanicStrategy;
+import com.dfkef.footballstock.bot.strategy.ValueInvestorStrategy;
+import com.dfkef.footballstock.economy.domain.AccountTransaction;
+import com.dfkef.footballstock.economy.domain.DividendEntitlement;
+import com.dfkef.footballstock.economy.domain.DividendPayout;
+import com.dfkef.footballstock.economy.domain.TransactionReason;
+import com.dfkef.footballstock.economy.dto.IntegrityReport;
+import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
+import com.dfkef.footballstock.economy.repository.DividendEntitlementRepository;
+import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
+import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import com.dfkef.footballstock.economy.service.DividendService;
+import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
+import com.dfkef.footballstock.economy.service.TransactionReplayVerifier;
+import com.dfkef.footballstock.feed.domain.EventType;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
+import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
+import com.dfkef.footballstock.feed.provider.ReplayFixtureFileReader;
+import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
+import com.dfkef.footballstock.feed.provider.ReplayMatchStatProvider;
+import com.dfkef.footballstock.feed.provider.ReplayProvider;
+import com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
+import com.dfkef.footballstock.feed.service.EventIngestService;
+import com.dfkef.footballstock.feed.service.FixtureRosterService;
+import com.dfkef.footballstock.feed.service.FixtureRosterService.RosterEntry;
+import com.dfkef.footballstock.feed.service.FixtureSettlementScheduler;
+import com.dfkef.footballstock.feed.service.FixtureSettlementService;
+import com.dfkef.footballstock.feed.service.ReplayBasedSyncService;
+import com.dfkef.footballstock.feed.service.StatIngestService;
+import com.dfkef.footballstock.global.common.MarketConfigService;
+import com.dfkef.footballstock.global.common.Money;
+import com.dfkef.footballstock.market.domain.Holding;
+import com.dfkef.footballstock.market.domain.HoldingId;
+import com.dfkef.footballstock.market.domain.Trade;
+import com.dfkef.footballstock.market.repository.HoldingRepository;
+import com.dfkef.footballstock.market.repository.OrderRepository;
+import com.dfkef.footballstock.market.repository.TradeRepository;
+import com.dfkef.footballstock.market.service.MatchingEngine;
+import com.dfkef.footballstock.market.service.OrderService;
+import com.dfkef.footballstock.market.service.OrderValidator;
+import com.dfkef.footballstock.market.service.TradeSettler;
+import com.dfkef.footballstock.player.domain.MatchSide;
+import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.player.domain.PlayerMatchStat;
+import com.dfkef.footballstock.player.domain.PlayerStatus;
+import com.dfkef.footballstock.player.dto.ListingRequest;
+import com.dfkef.footballstock.player.provider.ListingDataProvider;
+import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider;
+import com.dfkef.footballstock.player.repository.PlayerMatchStatRepository;
+import com.dfkef.footballstock.player.repository.PlayerRepository;
+import com.dfkef.footballstock.player.service.Es0Calculator;
+import com.dfkef.footballstock.player.service.HistoricalScoreNormalizer;
+import com.dfkef.footballstock.player.service.ListingService;
+import com.dfkef.footballstock.player.service.StatScoreCalculator;
+import com.dfkef.footballstock.user.domain.Wallet;
+import com.dfkef.footballstock.user.repository.WalletRepository;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.support.BeanDefinitionRegistry;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.mysql.MySQLContainer;
+import org.testcontainers.utility.DockerImageName;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * 5단계 마무리 검증 — 리플레이 픽스처 한 건으로 상장부터 배당까지를 실제 MySQL에서 한 번에 돌린다.
+ * <p>
+ * 조각별 계산은 단위 테스트가 이미 지키고 있으므로, 여기서는 <b>앞 단계의 산출물이 다음 단계의
+ * 입력으로 실제로 흘러가는지</b>만 본다.
+ * <ol>
+ *   <li>상장 — {@code ListingService}가 종목 하나와 봇 41마리를 만든다
+ *   <li>경기 등록 — 픽스처 JSON의 odds가 홈·원정 난이도 {@code w}로 동결된다 (D36)
+ *   <li>이벤트·평점 — {@code ReplayProvider}가 경기 분에 맞춰 두 큐를 비운다
+ *   <li>주문·체결 — 봇이 이벤트에 반응해 유저와 같은 주문 경로로 체결된다 (D9)
+ *   <li>VAR — 취소 이벤트가 원본 득점을 덮어 활성 이벤트에서 사라진다
+ *   <li>FT — 보유 스냅샷이 확정되고 최종 스탯이 저장된다 (D23/D45)
+ *   <li>배당 — 정정 유예가 지난 뒤 {@code S × D × w}가 지급되고 원장이 맞아떨어진다
+ * </ol>
+ * 리플레이는 결정론이어야 하므로 (D31) 시계를 테스트가 직접 밀고 스케줄러 틱도 직접 호출한다.
+ * 경기 1분이 실제 10초가 되도록 6배속으로 재생하기 때문에, 봇 반응 대기 60초는 경기 6분에 해당한다 —
+ * 이벤트 사이 간격이 그보다 넓어야 한 틱에 두 사건이 겹치지 않는다.
+ */
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Import({
+        ReplayMarketFlowIntegrationTest.TestClockAndProviderConfig.class,
+        MarketConfigService.class,
+        AccountTransactionService.class,
+        TransactionReplayVerifier.class,
+        StatScoreCalculator.class,
+        HistoricalScoreNormalizer.class,
+        Es0Calculator.class,
+        BotProvisioningService.class,
+        ListingService.class,
+        OrderValidator.class,
+        TradeSettler.class,
+        MatchingEngine.class,
+        OrderService.class,
+        BotExpectationCalculator.class,
+        FairValueCalculator.class,
+        ValueInvestorStrategy.class,
+        MomentumStrategy.class,
+        PanicStrategy.class,
+        MarketMakerStrategy.class,
+        BotContextFactory.class,
+        BotEngine.class,
+        FixtureWeightCalculator.class,
+        DividendService.class,
+        FixtureRosterService.class,
+        StatIngestService.class,
+        EventIngestService.class,
+        ReplayFixtureFileReader.class,
+        ReplayFixtureOddsProvider.class,
+        ReplayMatchStatProvider.class,
+        ReplayBasedSyncService.class,
+        ReplayProvider.class,
+        FixtureSettlementService.class,
+        FixtureSettlementScheduler.class
+})
+@Transactional(propagation = Propagation.NOT_SUPPORTED)
+@Testcontainers
+class ReplayMarketFlowIntegrationTest {
+
+    private static final long EXTERNAL_PLAYER_ID = 276L;
+    private static final long LEAGUE_ID = 39L;
+    private static final long TEAM_ID = 50L;
+    private static final long TOTAL_SHARES = 10_000L;
+    private static final long MARKET_MAKER_SHARE_PERCENT = 30L;
+    private static final long LISTING_PRICE_PT = 5_000L;
+    private static final String FIXTURE_FILE = "1208039.json";
+    private static final String GOAL_EVENT_ID = "1208039|1|GOAL";
+    private static final String VAR_CANCEL_EVENT_ID = "1208039|55|VAR_CANCEL";
+    private static final Instant BASE_TIME = Instant.parse("2026-08-21T12:00:00Z");
+    private static final LocalDate STRENGTH_DATE = LocalDate.parse("2026-07-31");
+
+    /** 재생 배속 — 경기 1분이 실제 10초다. 반응 대기가 다음 이벤트를 넘어서지 않을 만큼 느리다. */
+    private static final int SPEED_MULTIPLIER = 6;
+
+    /** 경기 1분에 해당하는 실제 초. */
+    private static final long SECONDS_PER_MATCH_MINUTE = 60L / SPEED_MULTIPLIER;
+
+    /** 봇 반응 지연(최대 20초)과 결정론적 지터(최대 29초)를 모두 넘기는 대기 시간. */
+    private static final Duration REACTION_WINDOW = Duration.ofSeconds(60);
+
+    /** 정정 유예 30분(D23)을 확실히 넘기는 대기 시간. */
+    private static final Duration GRACE_WINDOW = Duration.ofMinutes(31);
+
+    /** {@code @EnableScheduling}이 등록하는 내부 후처리기 빈 이름 — 이 테스트는 이 빈을 걷어낸다. */
+    private static final String SCHEDULED_PROCESSOR_BEAN_NAME =
+            "org.springframework.context.annotation.internalScheduledAnnotationProcessor";
+
+    /*
+        V1이 account_transaction append-only 트리거를 만드는데, 컨테이너 기본 설정은
+        바이너리 로깅이 켜진 채 SUPER 권한이 없어 트리거 생성이 거부된다 (MySQL 1419).
+        서버 기동 플래그로 그 제한만 풀어 마이그레이션을 통과시킨다.
+     */
+    @Container
+    @ServiceConnection
+    static final MySQLContainer MYSQL = new MySQLContainer(
+            DockerImageName.parse("mysql:8.4")
+    ).withCommand("--log-bin-trust-function-creators=1");
+
+    @Autowired
+    private ListingService listingService;
+
+    @Autowired
+    private ReplayBasedSyncService replayBasedSyncService;
+
+    @Autowired
+    private ReplayProvider replayProvider;
+
+    @Autowired
+    private FixtureRosterService fixtureRosterService;
+
+    @Autowired
+    private BotEngine botEngine;
+
+    @Autowired
+    private FixtureSettlementScheduler fixtureSettlementScheduler;
+
+    @Autowired
+    private StatScoreCalculator statScoreCalculator;
+
+    @Autowired
+    private TransactionReplayVerifier replayVerifier;
+
+    @Autowired
+    private PlayerRepository playerRepository;
+
+    @Autowired
+    private BotConfigRepository botConfigRepository;
+
+    @Autowired
+    private FixtureRepository fixtureRepository;
+
+    @Autowired
+    private FixtureListedPlayerRepository fixtureListedPlayerRepository;
+
+    @Autowired
+    private PlayerMatchEventRepository eventRepository;
+
+    @Autowired
+    private PlayerMatchStatRepository playerMatchStatRepository;
+
+    @Autowired
+    private OrderRepository orderRepository;
+
+    @Autowired
+    private TradeRepository tradeRepository;
+
+    @Autowired
+    private HoldingRepository holdingRepository;
+
+    @Autowired
+    private WalletRepository walletRepository;
+
+    @Autowired
+    private DividendEntitlementRepository entitlementRepository;
+
+    @Autowired
+    private DividendPayoutRepository payoutRepository;
+
+    @Autowired
+    private AccountTransactionRepository accountTransactionRepository;
+
+    @Autowired
+    private MutableClock clock;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @BeforeEach
+    void setUp() {
+        clock.moveTo(BASE_TIME);
+        clearDatabase();
+        insertMarketConfigSeed();
+        insertCompetitionCatalog();
+    }
+
+    @Test
+    @DisplayName("리플레이 경기 한 건이 상장·봇·이벤트·평점·체결·VAR·FT를 지나 배당까지 흐른다")
+    void replaysOneFixtureFromListingToDividend() {
+
+        /*
+            1단계: 선수를 상장하고 그 종목의 봇 41마리를 함께 세운다.
+                  이후 모든 단계는 여기서 나온 종목 하나 위에서 벌어진다
+         */
+        long playerId = listingService.listPlayer(new ListingRequest(
+                EXTERNAL_PLAYER_ID,
+                "Erling Haaland",
+                "https://media.api-sports.io/football/players/276.png",
+                "Manchester City",
+                "FW",
+                50
+        ));
+        Player listedPlayer = playerRepository.findById(playerId).orElseThrow();
+        List<BotConfig> activeBotList = botConfigRepository
+                .findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE);
+        long marketMakerId = marketMakerId(activeBotList);
+        long marketMakerInitialShares =
+                listedPlayer.getTotalShares() * MARKET_MAKER_SHARE_PERCENT / 100L;
+
+        assertAll("상장",
+                () -> assertEquals(PlayerStatus.LISTED, listedPlayer.getStatus()),
+                () -> assertEquals(LISTING_PRICE_PT, listedPlayer.getListingPrice()),
+                () -> assertEquals(TOTAL_SHARES, listedPlayer.getTotalShares()),
+                () -> assertEquals(41, activeBotList.size()),
+                () -> assertEquals(marketMakerInitialShares, holdingQuantity(marketMakerId, playerId))
+        );
+
+        /*
+            2단계: 픽스처 파일로 경기를 등록한다.
+                  파일에 구워진 odds가 홈·원정 난이도 w로 동결되어야 배당까지 갈 수 있다 (D36)
+         */
+        long fixtureId = replayBasedSyncService.prepareFromFixtureFile(FIXTURE_FILE);
+        Fixture registeredFixture = fixtureRepository.findById(fixtureId).orElseThrow();
+
+        assertAll("경기 등록",
+                () -> assertEquals(FixtureStatus.SCHEDULED, registeredFixture.getStatus()),
+                () -> assertEquals("REPLAY", registeredFixture.getOddsSource()),
+                () -> assertNotNull(registeredFixture.getHomeDifficultyWeightMilli()),
+                () -> assertNotNull(registeredFixture.getAwayDifficultyWeightMilli())
+        );
+
+        /*
+            3단계: 배당 대상 명단을 등록하고 재생을 시작한다.
+                  명단이 있어야 결장 행과 정산 대상이 정해진다 (D26)
+         */
+        fixtureRosterService.register(fixtureId, List.of(
+                new RosterEntry(EXTERNAL_PLAYER_ID, TEAM_ID, MatchSide.HOME)));
+        Instant replayStartedAt = clock.instant();
+        replayProvider.start(fixtureId, SPEED_MULTIPLIER);
+
+        assertAll("재생 시작",
+                () -> assertEquals(1, fixtureListedPlayerRepository
+                        .findByFixtureIdOrderByPlayerIdAsc(fixtureId).size()),
+                () -> assertEquals(FixtureStatus.LIVE,
+                        fixtureRepository.findById(fixtureId).orElseThrow().getStatus())
+        );
+
+        /*
+            4단계: 경기 1분까지 재생해 첫 평점과 득점 이벤트를 내보낸다.
+                  상장 종목의 이벤트라면 선수 행에 연결되어야 한다 (D48)
+         */
+        replayToMatchMinute(replayStartedAt, 1L);
+        PlayerMatchEvent goalEvent = storedEvent(GOAL_EVENT_ID);
+
+        assertAll("이벤트 수신",
+                () -> assertEquals(EventType.GOAL, goalEvent.getEventType()),
+                () -> assertEquals(playerId, goalEvent.getPlayer().getId()),
+                () -> assertEquals(fixtureId, goalEvent.getFixture().getId()),
+                () -> assertEquals(1, goalEvent.getVersion())
+        );
+
+        /*
+            5단계: 반응 지연이 지난 뒤 봇을 한 바퀴 돌린다.
+                  시장조성 봇의 매도 호가에 공포형 봇의 안도 매수가 부딪혀 체결이 생긴다
+         */
+        letBotsReact();
+        List<Trade> tradeList = tradeRepository.findAll();
+
+        assertAll("주문·체결",
+                () -> assertTrue(orderRepository.count() > 0L),
+                () -> assertFalse(tradeList.isEmpty()),
+                () -> assertTrue(tradeList.stream()
+                        .allMatch(trade -> Objects.equals(playerId, trade.getPlayerId()))),
+                () -> assertTrue(holdingQuantity(marketMakerId, playerId) < marketMakerInitialShares)
+        );
+
+        /*
+            6단계: 경기 40분의 두 번째 평점을 내보내고 다시 한 바퀴 돌린다.
+                  평점은 이벤트와 다른 채널이라 두 큐가 함께 도는지는 여기서만 확인된다
+         */
+        replayToMatchMinute(replayStartedAt, 40L);
+        letBotsReact();
+
+        /*
+            7단계: 경기 55분의 VAR 취소를 내보낸다.
+                  취소 행이 원본 득점을 덮어 활성 이벤트에서 원본이 사라져야 한다
+         */
+        replayToMatchMinute(replayStartedAt, 55L);
+        PlayerMatchEvent varCancelEvent = storedEvent(VAR_CANCEL_EVENT_ID);
+        List<String> activeExternalEventIdList = eventRepository
+                .findActiveEventsByFixtureIdAndProvider(fixtureId, "REPLAY").stream()
+                .map(PlayerMatchEvent::getExternalEventId)
+                .toList();
+
+        assertAll("VAR 정정",
+                () -> assertEquals(EventType.VAR_CANCEL, varCancelEvent.getEventType()),
+                () -> assertEquals(2, varCancelEvent.getVersion()),
+                () -> assertEquals(goalEvent.getId(), varCancelEvent.getSupersedesEvent().getId()),
+                () -> assertFalse(activeExternalEventIdList.contains(GOAL_EVENT_ID)),
+                () -> assertTrue(activeExternalEventIdList.contains(VAR_CANCEL_EVENT_ID))
+        );
+
+        letBotsReact();
+
+        /*
+            8단계: 남은 이벤트까지 재생해 경기를 끝낸다.
+                  두 큐가 모두 비면 최종 스탯 저장과 FT 처리가 같은 틱에서 이어진다
+         */
+        replayToMatchMinute(replayStartedAt, 90L);
+        Fixture finishedFixture = fixtureRepository.findById(fixtureId).orElseThrow();
+        PlayerMatchStat finalStat = playerMatchStatRepository
+                .findByFixtureIdAndPlayerId(fixtureId, playerId).orElseThrow();
+        List<DividendEntitlement> entitlementList =
+                entitlementRepository.findByFixtureIdAndPlayerId(fixtureId, playerId);
+        long heldSharesAtFullTime = holdingRepository.findHoldersForDividendSnapshot(playerId).stream()
+                .mapToLong(holding -> holding.getQuantity() + holding.getLockedQuantity())
+                .sum();
+
+        assertAll("FT",
+                () -> assertEquals(FixtureStatus.FINISHED, finishedFixture.getStatus()),
+                () -> assertEquals(clock.instant(), finishedFixture.getFinishedAt()),
+                () -> assertEquals(0, finalStat.getGoals()),
+                () -> assertEquals(1, finalStat.getAssists()),
+                () -> assertEquals(7_800, finalStat.getRatingMilli()),
+                () -> assertEquals(MatchSide.HOME, finalStat.getTeamSide()),
+                () -> assertFalse(entitlementList.isEmpty()),
+                () -> assertEquals(heldSharesAtFullTime, entitlementList.stream()
+                        .mapToLong(DividendEntitlement::getQuantityAtFt)
+                        .sum())
+        );
+
+        /*
+            9단계: 정정 유예가 지난 뒤 정산 스케줄러를 돌린다.
+                  최종 스탯의 S에 난이도 w와 배당 단가 D를 곱한 금액이 FT 보유량만큼 지급된다
+         */
+        Map<Long, Long> cashBeforeSettlementMap = walletCashMap(entitlementList);
+        clock.advance(GRACE_WINDOW);
+        fixtureSettlementScheduler.tick();
+
+        Fixture settledFixture = fixtureRepository.findById(fixtureId).orElseThrow();
+        DividendPayout payout = payoutRepository.findAll().stream()
+                .filter(row -> Objects.equals(fixtureId, row.getFixtureId()))
+                .filter(row -> Objects.equals(playerId, row.getPlayerId()))
+                .findFirst()
+                .orElseThrow();
+        long expectedStatScoreMilli = statScoreCalculator.calculateMilli(new StatScoreCalculator.Stat(
+                finalStat.getMinutes(),
+                finalStat.getGoals(),
+                finalStat.getAssists(),
+                finalStat.getRatingMilli(),
+                finalStat.getRedCards()
+        )).totalMilli();
+        long expectedPerShareAmount = Money.dividendPerShareFloorUnit(
+                Math.floorDiv(
+                        expectedStatScoreMilli * settledFixture.getHomeDifficultyWeightMilli(),
+                        1_000L),
+                listedPlayer.getDividendUnit());
+        Map<Long, Long> cashAfterSettlementMap = walletCashMap(entitlementList);
+        List<AccountTransaction> dividendRowList = accountTransactionRepository.findAll().stream()
+                .filter(row -> row.getReason() == TransactionReason.DIVIDEND)
+                .toList();
+
+        assertAll("배당",
+                () -> assertEquals(FixtureStatus.SETTLED, settledFixture.getStatus()),
+                () -> assertEquals(expectedStatScoreMilli, payout.getStatScoreMilli()),
+                () -> assertEquals(expectedPerShareAmount, payout.getPerShareAmount()),
+                () -> assertEquals(clock.instant(), payout.getSettledAt()),
+                () -> entitlementList.forEach(entitlement -> {
+                    long entitledMemberId = entitlement.getMember().getId();
+                    assertEquals(
+                            cashBeforeSettlementMap.get(entitledMemberId)
+                                    + entitlement.getQuantityAtFt() * expectedPerShareAmount,
+                            cashAfterSettlementMap.get(entitledMemberId),
+                            () -> "memberId=" + entitledMemberId
+                                    + " quantityAtFt=" + entitlement.getQuantityAtFt()
+                                    + " perShare=" + expectedPerShareAmount
+                                    + " before=" + cashBeforeSettlementMap.get(entitledMemberId)
+                                    + " after=" + cashAfterSettlementMap.get(entitledMemberId));
+                }),
+                () -> assertEquals(0L,
+                        dividendRowList.stream().mapToLong(AccountTransaction::getCashDelta).sum()),
+                () -> assertEquals(1L,
+                        dividendRowList.stream().map(AccountTransaction::getGroupId).distinct().count()),
+                () -> assertTrue(dividendRowList.stream()
+                        .allMatch(row -> payout.getId().equals(row.getRefId())))
+        );
+
+        /*
+            10단계: 상장부터 배당까지 쌓인 원장이 실제 자산과 어긋나지 않는지 재생 검증한다.
+         */
+        IntegrityReport report = replayVerifier.verify();
+        assertTrue(report.consistent(), () -> "mismatches=" + report.mismatches());
+    }
+
+    /** 재생을 목표 경기 분까지 진행시켜 그 시점까지의 평점·이벤트 큐를 비운다. */
+    private void replayToMatchMinute(Instant replayStartedAt, long matchMinute) {
+        clock.moveTo(replayStartedAt.plusSeconds(matchMinute * SECONDS_PER_MATCH_MINUTE));
+        replayProvider.tick();
+    }
+
+    /** 반응 지연과 지터가 지난 뒤 봇을 한 바퀴 순회시킨다. */
+    private void letBotsReact() {
+        clock.advance(REACTION_WINDOW);
+        botEngine.tick();
+    }
+
+    private PlayerMatchEvent storedEvent(String externalEventId) {
+        return eventRepository.findByProviderAndExternalEventId("REPLAY", externalEventId).orElseThrow();
+    }
+
+    /** 시장조성 봇의 회원 ID — 상장 직후 유일하게 재고를 배정받은 봇이다. */
+    private long marketMakerId(List<BotConfig> activeBotList) {
+        return activeBotList.stream()
+                .filter(botConfig -> botConfig.getStrategy().equals("MM"))
+                .findFirst()
+                .orElseThrow()
+                .getBotId();
+    }
+
+    private long holdingQuantity(long memberId, long playerId) {
+        return holdingRepository.findById(new HoldingId(memberId, playerId))
+                .map(Holding::getQuantity)
+                .orElse(0L);
+    }
+
+    /**
+     * 배당 대상자의 <b>총 현금</b>을 회원별로 읽는다.
+     * <p>
+     * 주문 예약은 {@code balance}에서 {@code lockedBalance}로 옮길 뿐 총액을 바꾸지 않는다.
+     * 배당이 실제로 들어왔는지 보려면 두 칸을 합친 값을 비교해야 예약 이동에 흔들리지 않는다.
+     */
+    private Map<Long, Long> walletCashMap(List<DividendEntitlement> entitlementList) {
+        List<Long> memberIdList = entitlementList.stream()
+                .map(entitlement -> entitlement.getMember().getId())
+                .toList();
+
+        return walletRepository.findAllById(memberIdList).stream()
+                .collect(Collectors.toMap(
+                        Wallet::getMemberId,
+                        wallet -> wallet.getBalance() + wallet.getLockedBalance()));
+    }
+
+    private void insertMarketConfigSeed() {
+        insertMarketConfig("total_shares_value", Long.toString(TOTAL_SHARES));
+        insertMarketConfig("fee_rate_bp", "25");
+        insertMarketConfig("settlement_grace_minutes", "30");
+        insertMarketConfig("bot_low_tick_divisor", "2");
+        insertMarketConfig("bot_low_quantity_percent", "50");
+        insertMarketConfig("DOMESTIC_LEAGUE", "1000");
+    }
+
+    /**
+     * 상장이 읽는 대회 분류와 리그 강도 묶음을 결과만 심어 둔다.
+     * <p>
+     * 대회 수집(HTTP)과 Opta CSV 적재는 2단계 통합 테스트가 이미 검증한다 —
+     * 이 테스트가 보려는 것은 상장부터 배당까지 이어지는 흐름이다.
+     */
+    private void insertCompetitionCatalog() {
+        jdbcTemplate.update(
+                """
+                INSERT INTO competition (api_football_league_id, country_name, name)
+                VALUES (?, 'England', 'Premier League')
+                """,
+                LEAGUE_ID
+        );
+        jdbcTemplate.update(
+                """
+                INSERT INTO competition_classification (api_football_league_id, competition_type)
+                VALUES (?, 'DOMESTIC_LEAGUE')
+                """,
+                LEAGUE_ID
+        );
+        jdbcTemplate.update(
+                """
+                INSERT INTO league_strength_snapshot
+                    (source, league_id, source_as_of_date, league_rank,
+                     raw_source_score_milli, strength_multiplier_milli, fetched_at)
+                VALUES ('OPTA', ?, ?, 1, 92000, 1000, ?)
+                """,
+                LEAGUE_ID,
+                java.sql.Date.valueOf(STRENGTH_DATE),
+                Timestamp.from(BASE_TIME)
+        );
+    }
+
+    private void insertMarketConfig(String key, String value) {
+        jdbcTemplate.update(
+                "INSERT INTO market_config (config_key, config_value) VALUES (?, ?)",
+                key,
+                value
+        );
+    }
+
+    private void clearDatabase() {
+        // 거래 기록은 DELETE가 트리거로 막혀 있어 (D24 append-only) DDL로 비운다.
+        jdbcTemplate.execute("TRUNCATE TABLE account_transaction");
+
+        List.of(
+                "dividend_entitlement",
+                "dividend_payout",
+                "bot_config",
+                "trade",
+                "orders",
+                "holding",
+                "wallet",
+                "es0_season_input",
+                "player_match_stat",
+                "fixture_listed_player",
+                "player_match_event",
+                "fixture",
+                "player",
+                "team",
+                "league_strength_snapshot",
+                "competition_classification",
+                "competition",
+                "member",
+                "market_config"
+        ).forEach(table -> jdbcTemplate.execute("DELETE FROM " + table));
+    }
+
+    /** 테스트가 직접 미는 시계 — 재생 경과 시간과 정정 유예를 초 단위로 재현한다 (D31). */
+    static final class MutableClock extends Clock {
+
+        private final ZoneId zone;
+        private volatile Instant instant;
+
+        private MutableClock(Instant instant, ZoneId zone) {
+            this.instant = instant;
+            this.zone = zone;
+        }
+
+        void advance(Duration amount) {
+            instant = instant.plus(amount);
+        }
+
+        void moveTo(Instant target) {
+            instant = target;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return zone;
+        }
+
+        @Override
+        public Clock withZone(ZoneId targetZone) {
+            return new MutableClock(instant, targetZone);
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
+        }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class TestClockAndProviderConfig {
+
+        /**
+         * {@code @Scheduled} 자동 실행을 끈다.
+         * <p>
+         * 이 슬라이스도 {@code FootballstockApplication}을 설정 클래스로 잡기 때문에 거기 붙은
+         * {@code @EnableScheduling}이 그대로 살아난다. 그러면 {@code BotEngine}·{@code ReplayProvider}가
+         * 테스트가 부르지 않은 틱을 백그라운드에서 돌려 취소·재주문이 끼어든다 —
+         * 재생은 결정론이어야 하므로 (D31) 틱은 테스트만 직접 호출한다.
+         */
+        @Bean
+        static BeanFactoryPostProcessor disableScheduledTicks() {
+            return beanFactory -> {
+                if (beanFactory instanceof BeanDefinitionRegistry registry
+                        && registry.containsBeanDefinition(
+                                SCHEDULED_PROCESSOR_BEAN_NAME)) {
+                    registry.removeBeanDefinition(
+                            SCHEDULED_PROCESSOR_BEAN_NAME);
+                }
+            };
+        }
+
+        @Bean
+        MutableClock clock() {
+            return new MutableClock(BASE_TIME, ZoneOffset.UTC);
+        }
+
+        @Bean
+        ObjectMapper objectMapper() {
+            return new ObjectMapper();
+        }
+
+        @Bean
+        PlayerSeasonStatsProvider playerSeasonStatsProvider() {
+            return new PlayerSeasonStatsProvider() {
+                @Override
+                public String providerKey() {
+                    return "API_FOOTBALL";
+                }
+
+                @Override
+                public List<Integer> fetchSeasons(long externalPlayerId) {
+                    requireExpectedPlayer(externalPlayerId);
+                    return List.of(2023, 2024);
+                }
+
+                @Override
+                public List<SeasonCompetitionStats> fetchSeasonStats(
+                        long externalPlayerId,
+                        int season
+                ) {
+                    requireExpectedPlayer(externalPlayerId);
+                    requireExpectedSeason(season);
+                    return List.of(new SeasonCompetitionStats(
+                            TEAM_ID, LEAGUE_ID, 38, 38, 38, 0, 7_000, 0, 3_420));
+                }
+            };
+        }
+
+        @Bean
+        ListingDataProvider listingDataProvider() {
+            return new ListingDataProvider() {
+                @Override
+                public String providerKey() {
+                    return "API_FOOTBALL";
+                }
+
+                @Override
+                public TeamInfo fetchTeam(long apiFootballTeamId) {
+                    requireExpectedTeam(apiFootballTeamId);
+                    return new TeamInfo(TEAM_ID, "Manchester City", false);
+                }
+
+                @Override
+                public List<TransferRecord> fetchTransfers(long apiFootballPlayerId) {
+                    requireExpectedPlayer(apiFootballPlayerId);
+                    return List.of();
+                }
+
+                @Override
+                public List<TeamSeasonFixture> fetchTeamSeasonFixtures(
+                        long apiFootballTeamId,
+                        int seasonYear
+                ) {
+                    requireExpectedTeam(apiFootballTeamId);
+                    requireExpectedSeason(seasonYear);
+
+                    LocalDate firstKickoff = LocalDate.of(seasonYear, 8, 1);
+                    return IntStream.range(0, 38)
+                            .mapToObj(index -> new TeamSeasonFixture(
+                                    seasonYear * 10_000L + index,
+                                    firstKickoff.plusDays(index),
+                                    LEAGUE_ID,
+                                    "FT"
+                            ))
+                            .toList();
+                }
+
+                @Override
+                public List<CompetitionCalendar> fetchSeasonCalendar(int seasonYear) {
+                    requireExpectedSeason(seasonYear);
+                    return List.of(new CompetitionCalendar(
+                            LEAGUE_ID,
+                            LocalDate.of(seasonYear, 8, 1),
+                            LocalDate.of(seasonYear + 1, 5, 31)
+                    ));
+                }
+            };
+        }
+
+        private static void requireExpectedPlayer(long externalPlayerId) {
+            if (externalPlayerId != EXTERNAL_PLAYER_ID) {
+                throw new IllegalArgumentException("unexpected externalPlayerId=" + externalPlayerId);
+            }
+        }
+
+        private static void requireExpectedTeam(long apiFootballTeamId) {
+            if (apiFootballTeamId != TEAM_ID) {
+                throw new IllegalArgumentException("unexpected teamId=" + apiFootballTeamId);
+            }
+        }
+
+        private static void requireExpectedSeason(int season) {
+            if (season != 2023 && season != 2024) {
+                throw new IllegalArgumentException("unexpected season=" + season);
+            }
+        }
+    }
+}

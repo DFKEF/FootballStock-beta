@@ -121,17 +121,21 @@ public class Holding {
      * 먼저 하는 것이 계약이다 — 먼저 나누면 부분 매도에서 0으로 잘린다.
      *
      * @param quantity 팔린 수량
+     * @return 이번 매도에서 차감한 원가(unit)
      */
-    public void removeSold(long quantity) {
+    public long removeSold(long quantity) {
         requirePositive(quantity);
         if (quantity > this.lockedQuantity) {
             throw new IllegalStateException("sold quantity exceeds locked quantity");
         }
 
         long ownedBefore = this.quantity + this.lockedQuantity;
+        long removedCost = this.totalCost * quantity / ownedBefore;
 
-        this.totalCost -= this.totalCost * quantity / ownedBefore;
+        this.totalCost -= removedCost;
         this.lockedQuantity -= quantity;
+
+        return removedCost;
     }
 
     private static void requirePositive(long quantity) {

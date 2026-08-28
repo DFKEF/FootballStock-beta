@@ -33,6 +33,13 @@ public class Wallet {
     @Version
     private long version;
 
+    /** 회원 생성 직후 사용할 잔액·예약액 0의 지갑을 만든다. */
+    public static Wallet createEmpty(long memberId) {
+        Wallet wallet = new Wallet();
+        wallet.memberId = memberId;
+        return wallet;
+    }
+
     /**
      * 매수 주문 접수 시 금액을 예약한다 — {@link #balance}에서 빼 {@link #lockedBalance}로 옮긴다.
      * <p>

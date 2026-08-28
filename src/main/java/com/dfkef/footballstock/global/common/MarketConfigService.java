@@ -8,7 +8,18 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class MarketConfigService {
 
+    private static final String FEE_RATE_BP = "fee_rate_bp";
+
     private final MarketConfigRepository marketConfigRepository;
+
+    /**
+     * 현재 주문에 적용할 수수료율을 basis point로 조회한다.
+     *
+     * @return 현재 수수료율(bp). {@code 25 = 0.25%}
+     */
+    public int getFeeRateBp() {
+        return Math.toIntExact(getLong(FEE_RATE_BP));
+    }
 
     /**
      * 설정값을 정수로 조회한다.
@@ -20,10 +31,20 @@ public class MarketConfigService {
      * @return 파싱된 정수 값
      */
     public long getLong(String key) {
+        return Long.parseLong(getText(key));
+    }
+
+    /**
+     * 설정값을 문자열 그대로 조회한다.
+     *
+     * @param key 설정 키
+     * @return 저장된 설정 문자열
+     */
+    public String getText(String key) {
         MarketConfig config = marketConfigRepository.findById(key)
                 .orElseThrow(() -> new IllegalStateException(
                         "market config not found. key=" + key));
 
-        return Long.parseLong(config.getValue());
+        return config.getValue();
     }
 }

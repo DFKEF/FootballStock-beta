@@ -15,7 +15,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * 봉 차트 집계(OHLCV) — {@link Trade}에서 파생되는 <b>재생성 가능한 캐시</b>.
+ * 시가·고가·저가·종가·거래량을 담은 봉 — {@link Trade}에서 파생되는
+ * <b>재생성 가능한 캐시</b>.
  * <p>
  * 정본은 어디까지나 {@code Trade}다. 이 테이블은 차트 조회가 틱 전체를 훑지
  * 않도록 미리 접어둔 결과일 뿐이라, 전부 지워도 {@code Trade}에서 다시 만들 수

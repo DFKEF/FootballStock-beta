@@ -31,9 +31,8 @@ import org.junit.jupiter.params.provider.CsvSource;
  * <ul>
  *   <li>수량 최소 1주·정수: {@code OrderRequest}의 Bean Validation(@Min(1)) 담당</li>
  *   <li>틱 1pt 정수: price 타입이 long이라 구조적으로 보장</li>
- *   <li>SUSPENDED 종목 신규 주문 거절: OrderValidator에 해당 메서드가 없고
- *       전용 ErrorCode도 아직 없다. Player.status 검증(§4 종주 2단계 "status==LISTED")
- *       메서드·에러 코드가 생기면 테스트 추가할 것 (취소는 SUSPENDED여도 허용)</li>
+ *   <li>SUSPENDED 종목 신규 주문 거절: 선수 락 직후
+ *       {@code OrderService.placeOrder}가 담당한다 (취소는 SUSPENDED여도 허용)</li>
  * </ul>
  */
 class OrderValidatorTest {

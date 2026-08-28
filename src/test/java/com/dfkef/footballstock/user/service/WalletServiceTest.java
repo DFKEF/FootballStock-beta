@@ -1,6 +1,5 @@
 package com.dfkef.footballstock.user.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -16,7 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link WalletService} 스펙 테스트 (TDD RED — 구현 전이므로 전부 빨간불이 정상).
+ * {@link WalletService#getWallet(long)} 조회 스펙 테스트.
  * <p>
  * 검증 규칙: 지갑 조회 시 내부 unit을 pt로 변환해 응답한다 (D22 — 1pt = 1,000 unit,
  * 변환은 {@code Money.unitToPtFloor}, 1pt 미만은 내림).
@@ -42,7 +41,6 @@ import org.junit.jupiter.api.Test;
  *   <li>지갑이 없는 회원 ID 조회 — 실패 정책 미확정</li>
  * </ul>
  */
-@Disabled("6단계: 사용자 지갑 조회와 일일 보너스 구현 후 활성화")
 class WalletServiceTest {
 
     /** 시간 규칙(§6.4/§3.5): 테스트는 항상 고정 시계를 주입한다. */

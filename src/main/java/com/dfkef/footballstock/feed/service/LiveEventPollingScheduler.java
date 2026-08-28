@@ -33,6 +33,7 @@ public class LiveEventPollingScheduler {
     private final ApiFootballMatchStatProvider matchStatProvider;
     private final ApiFootballEventProvider eventProvider;
     private final EventIngestService eventIngestService;
+    private final StatIngestService statIngestService;
     private final BotContextFactory botContextFactory;
     private final Clock clock;
 
@@ -90,12 +91,18 @@ public class LiveEventPollingScheduler {
                 : 종료 직전 스탯과 이벤트까지 받은 뒤 FT 보유 스냅샷을 확정한다.
         */
         if (polledStatus == FixtureStatus.FINISHED) {
-            pollStats(fixture, receivedAt);
-            eventProvider.pollFixture(fixture.getId());
+            // FT 응답의 마지막 스탯은 평점 스냅샷과 배당 입력에 같은 값으로 남긴다.
+            List<StatLine> finalStatLineList = pollStats(fixture, receivedAt);
+            if (!finalStatLineList.isEmpty()) {
+                statIngestService.ingest(fixture.getId(), finalStatLineList);
+            }
+
             try {
+                eventProvider.pollFixture(fixture.getId());
                 eventIngestService.onFullTime(fixture.getId());
             } finally {
-                botContextFactory.clearFixture(fixture.getId());
+                // 마지막 평점을 늦게 보는 봇이 있으므로 즉시 삭제하지 않고 55초 보존한다.
+                botContextFactory.markFixtureClosing(fixture.getId(), receivedAt);
             }
             return;
         }
@@ -114,19 +121,24 @@ public class LiveEventPollingScheduler {
         eventProvider.pollFixture(fixture.getId());
     }
 
-    private void pollStats(Fixture fixture, Instant receivedAt) {
+    private List<StatLine> pollStats(Fixture fixture, Instant receivedAt) {
         try {
-            // 선수별 최신 팀·평점을 읽어 봇이 공유하는 라이브 스냅샷으로 공급한다.
+            // 같은 API 응답의 전 선수 행은 하나의 자연키 스냅샷으로 묶는다.
             List<StatLine> statLineList = matchStatProvider.fetchLiveStats(fixture);
+            String ratingSnapshotId = "API_FOOTBALL|" + fixture.getExternalFixtureId()
+                    + "|" + receivedAt.toEpochMilli();
             statLineList.forEach(statLine -> botContextFactory.updateRating(
                     fixture.getId(),
                     statLine.externalPlayerId(),
                     statLine.externalTeamId(),
                     statLine.ratingMilli(),
+                    ratingSnapshotId,
                     receivedAt
             ));
+            return statLineList;
         } catch (RuntimeException exception) {
             log.warn("Live match stat poll failed. fixtureId={}", fixture.getId(), exception);
+            return List.of();
         }
     }
 }

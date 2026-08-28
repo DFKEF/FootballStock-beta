@@ -1,57 +1,98 @@
 package com.dfkef.footballstock.market.service;
 
-import com.dfkef.footballstock.market.dto.HoldingResponse;
+import com.dfkef.footballstock.global.common.MarketConfigService;
+import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.dto.OrderbookResponse;
 import com.dfkef.footballstock.market.dto.TradeResponse;
-import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.OrderRepository;
+import com.dfkef.footballstock.market.repository.OrderRepository.OrderBookLevel;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-/** 호가창·체결·보유 조회 — 읽기 전용이라 락을 잡지 않는다. */
+/**
+ * 시장 화면에 필요한 호가창·최근 체결·현재 수수료율을 조회 응답으로 조립한다.
+ * <p>
+ * 각 리포지토리가 조회 대상의 필터링·집계·정렬을 담당하고, 이 서비스는 조회 결과를
+ * API 응답 DTO로 변환한다. 주문·체결·보유 상태를 변경하지 않으며 조회 과정에서
+ * 비관적 락을 획득하지 않는다.
+ * <p>
+ * 의존성별 역할:
+ * <ul>
+ *   <li>{@link OrderRepository}: 선수별 상위 매수·매도 호가 조회</li>
+ *   <li>{@link TradeRepository}: 선수별 최근 체결 조회</li>
+ *   <li>{@link MarketConfigService}: 현재 주문 수수료율 조회</li>
+ * </ul>
+ */
 @Service
 @RequiredArgsConstructor
 public class MarketQueryService {
 
     private final OrderRepository orderRepository;
     private final TradeRepository tradeRepository;
-    private final HoldingRepository holdingRepository;
+    private final MarketConfigService marketConfigService;
 
     /**
-     * 상위 N호가 스냅샷을 조회한다 (§9.1).
-     * <p>
-     * TODO 6단계: 가격별 잔량을 집계해 상위 N개만 반환.
+     * 현재 주문에 적용할 수수료율을 조회한다.
      *
-     * @param playerId 조회할 선수 ID
-     * @return 매수·매도 호가창
+     * @return 현재 수수료율(bp). {@code 25 = 0.25%}
      */
-    public OrderbookResponse getOrderbook(long playerId) {
-        throw new UnsupportedOperationException("TODO 6단계");
+    @Transactional(readOnly = true)
+    public int getFeeRateBp() {
+        return marketConfigService.getFeeRateBp();
     }
 
     /**
-     * 최근 체결 이력을 조회한다.
+     * 선수 한 명의 상위 N호가 스냅샷을 조회한다 (§9.1).
      * <p>
-     * TODO 6단계: 구현.
+     * 리포지토리는 활성 주문을 매수·매도와 가격별로 묶고 같은 가격의 잔량을 합산한 뒤,
+     * 양쪽에서 각각 상위 N개 가격을 조회한다. 이 서비스는 합쳐서 받은 결과를 주문 방향으로
+     * 나누고 각 가격과 합산 잔량을 {@link OrderbookResponse.Level}로 변환한다.
+     * <p>
+     * 정렬은 체결 우선순위를 따른다. 매수 호가는 높은 가격부터, 매도 호가는 낮은 가격부터
+     * 반환하며 한쪽에 호가가 없으면 해당 목록은 빈 목록이다.
      *
      * @param playerId 조회할 선수 ID
-     * @return 최근 체결 목록
+     * @param N        매수·매도에서 각각 조회할 최대 가격 단계 수
+     * @return 체결 우선순서로 정렬된 매수·매도 호가 목록
      */
+    @Transactional(readOnly = true)
+    public OrderbookResponse getOrderBook(long playerId, long N) {
+        List<OrderBookLevel> orderBookLevelList = orderRepository.findTopNByPlayerId(playerId, N);
+
+        List<OrderbookResponse.Level> bidList = orderBookLevelList.stream()
+                .filter(level -> level.getSide().equals(OrderSide.BUY.name()))
+                .map(level -> new OrderbookResponse.Level(level.getPrice(), level.getQuantity()))
+                .toList();
+        List<OrderbookResponse.Level> asksList = orderBookLevelList.stream()
+                .filter(level -> level.getSide().equals(OrderSide.SELL.name()))
+                .map(level -> new OrderbookResponse.Level(level.getPrice(), level.getQuantity()))
+                .toList();
+
+        return new OrderbookResponse(bidList, asksList);
+    }
+
+    /**
+     * 선수 한 명의 최근 체결 이력을 조회한다.
+     * <p>
+     * {@link TradeRepository}가 체결 ID 내림차순으로 조회한 최대 50건의 순서를 유지하면서,
+     * 각 체결의 가격·수량·체결 시각만 {@link TradeResponse}로 변환한다. 체결 이력이 없으면
+     * {@code null} 대신 빈 목록을 반환한다.
+     *
+     * @param playerId 조회할 선수 ID
+     * @return 최신 체결부터 정렬된 최대 50건의 체결 목록
+     */
+    @Transactional(readOnly = true)
     public List<TradeResponse> getRecentTrades(long playerId) {
-        throw new UnsupportedOperationException("TODO 6단계");
+        return tradeRepository.findTop50ByPlayerIdOrderByIdDesc(playerId).stream()
+                .map(trade -> new TradeResponse(
+                        trade.getPrice(),
+                        trade.getQuantity(),
+                        trade.getExecutedAt()
+                    )
+                ).toList();
     }
 
-    /**
-     * 내 보유 종목을 조회한다.
-     * <p>
-     * TODO 6단계: 구현.
-     *
-     * @param memberId 조회할 회원 ID
-     * @return 보유 목록
-     */
-    public List<HoldingResponse> getMyHoldings(long memberId) {
-        throw new UnsupportedOperationException("TODO 6단계");
-    }
 }

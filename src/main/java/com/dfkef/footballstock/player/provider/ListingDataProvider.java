@@ -30,6 +30,14 @@ public interface ListingDataProvider {
     String providerKey();
 
     /**
+     * 관리자 상장 확인 화면에 표시할 선수 정보를 가져온다.
+     *
+     * @param externalPlayerId API-Football {@code player.id}
+     * @return 선수 이름·사진·최근 시즌 팀·포지션
+     */
+    PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId);
+
+    /**
      * 팀 하나의 카탈로그 정보를 가져온다 — {@code /teams?id}.
      * <p>
      * TODO 15단계: 선수 시즌 통계에 등장한 {@code team.id}마다 호출한다. 이미
@@ -79,6 +87,16 @@ public interface ListingDataProvider {
      * @return 대회별 시즌 달력. 호출부가 포함 대회로 걸러 시즌 범위를 만든다
      */
     List<CompetitionCalendar> fetchSeasonCalendar(int seasonYear);
+
+    /** 관리자 상장 확인 화면에 표시할 선수 정보. */
+    record PlayerListingInfo(
+            long externalPlayerId,
+            String name,
+            String photoUrl,
+            String team,
+            String position
+    ) {
+    }
 
     /**
      * 팀 카탈로그 한 건 — {@code /teams?id} 응답의 {@code team}에 대응한다.

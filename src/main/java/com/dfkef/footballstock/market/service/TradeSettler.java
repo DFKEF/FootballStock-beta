@@ -7,6 +7,7 @@ import com.dfkef.footballstock.global.common.Money;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.Order;
 import com.dfkef.footballstock.market.domain.OrderSide;
+import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
@@ -43,13 +44,13 @@ public class TradeSettler {
      *       (TRADE + FEE 행들, 합계 0)
      * </ol>
      *
-     * @param tradeId   장부 기록의 원본 체결 ID
+     * @param trade     매도 원가를 기록할 체결
      * @param buyOrder  매수 주문
      * @param sellOrder 매도 주문
      * @param price     체결 가격(maker 가격)
      * @param quantity  체결 수량
      */
-    public void settle(long tradeId, Order buyOrder, Order sellOrder, long price, long quantity) {
+    public void settle(Trade trade, Order buyOrder, Order sellOrder, long price, long quantity) {
         Map<OrderSide, Wallet> walletBySide = new EnumMap<>(OrderSide.class);
         Map<OrderSide, Holding> holdingBySide = new EnumMap<>(OrderSide.class);
         List<AccountTransactionService.EntryLine> transactionList = new ArrayList<>();
@@ -123,7 +124,8 @@ public class TradeSettler {
             주식 거래
          */
         buyerHolding.addBought(quantity, tradeAmountUnit);
-        sellerHolding.removeSold(quantity);
+        long sellerCostBasisUnit = sellerHolding.removeSold(quantity);
+        trade.recordSellerCostBasis(sellerCostBasisUnit);
 
         AccountTransactionService.EntryLine buyerTradeTransaction = new AccountTransactionService.EntryLine(
                 TransactionReason.TRADE,
@@ -189,6 +191,6 @@ public class TradeSettler {
             장부에 전체 기록
          */
 
-        accountTransactionService.record(tradeId, transactionList);
+        accountTransactionService.record(trade.getId(), transactionList);
     }
 }

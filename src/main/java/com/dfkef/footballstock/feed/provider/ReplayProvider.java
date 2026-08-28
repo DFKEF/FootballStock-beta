@@ -5,6 +5,7 @@ import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.service.EventIngestService;
+import com.dfkef.footballstock.feed.service.StatIngestService;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -50,6 +51,7 @@ public class ReplayProvider implements MatchEventProvider {
 
     private final FixtureRepository fixtureRepository;
     private final EventIngestService eventIngestService;
+    private final StatIngestService statIngestService;
     private final ReplayMatchStatProvider replayMatchStatProvider;
     private final BotContextFactory botContextFactory;
     private final ReplayFixtureFileReader fixtureFileReader;
@@ -113,25 +115,26 @@ public class ReplayProvider implements MatchEventProvider {
                                 ? item.path("supersedesExternalEventId").asString() : null))
                 .toList();
 
-        // 경기를 LIVE로 열고, 시작 시점의 팀 정보를 봇용 평점 맵에 먼저 공급한다.
+        // FT에 저장할 최종 스탯과 JSON에 명시한 평점 큐를 함께 읽는다.
+        List<MatchStatProvider.StatLine> finalStatLineList =
+                replayMatchStatProvider.readFromFixtureFile(externalFixtureId + ".json");
+        List<ReplayMatchStatProvider.ReplayRatingSnapshot> ratingSnapshotList =
+                replayMatchStatProvider.readRatingSnapshotList(externalFixtureId + ".json");
+
+        // 경기를 LIVE로 열고, 이벤트·평점 두 큐가 모두 끝날 때까지 재생 대상으로 유지한다.
         fixture.markLive();
         fixtureRepository.save(fixture);
-        Instant receivedAt = clock.instant();
-        replayMatchStatProvider.readFromFixtureFile(externalFixtureId + ".json")
-                .forEach(statLine -> botContextFactory.updateRating(
-                        fixtureId,
-                        statLine.externalPlayerId(),
-                        statLine.externalTeamId(),
-                        null,
-                        receivedAt
-                ));
 
         /*
             2단계: 재생 세션으로 등록한다.
                 - 발사는 tick이 맡는다. 여기서 시작 시각만 찍어두면 경과 시간으로 경기 분을 환산할 수 있다.
          */
-        runningReplayMap.put(fixtureId,
-                new ReplaySession(new ArrayDeque<>(replayEventList), clock.instant(), speedMultiplier));
+        runningReplayMap.put(fixtureId, new ReplaySession(
+                new ArrayDeque<>(replayEventList),
+                new ArrayDeque<>(ratingSnapshotList),
+                finalStatLineList,
+                clock.instant(),
+                speedMultiplier));
 
         log.info("Replay started. fixtureId={}, events={}, speed={}, startedAt={}",
                 fixtureId, replayEventList.size(), speedMultiplier, clock.instant());
@@ -171,6 +174,24 @@ public class ReplayProvider implements MatchEventProvider {
                     Duration.between(session.startedAt(), clock.instant()).toMillis()
                             * session.speedMultiplier() / 60_000L;
 
+            // 같은 시각이면 이벤트보다 평점이 먼저 도착하도록 평점 큐를 먼저 비운다.
+            while (isDue(session.pendingRatingSnapshotList().peek(), elapsedMatchMinute)) {
+                ReplayMatchStatProvider.ReplayRatingSnapshot ratingSnapshot =
+                        session.pendingRatingSnapshotList().poll();
+                if (ratingSnapshot == null) {
+                    continue;
+                }
+
+                Instant receivedAt = clock.instant();
+                ratingSnapshot.statLineList().forEach(statLine -> botContextFactory.updateRating(
+                        fixtureId,
+                        statLine.externalPlayerId(),
+                        statLine.externalTeamId(),
+                        statLine.ratingMilli(),
+                        ratingSnapshot.ratingSnapshotId(),
+                        receivedAt));
+            }
+
             while (isDue(session.pendingEventList().peek(), elapsedMatchMinute)) {
                 NormalizedEvent event = session.pendingEventList().poll();
                 if (event == null) {
@@ -185,13 +206,16 @@ public class ReplayProvider implements MatchEventProvider {
                 }
             }
 
-            // 남은 이벤트가 없으면 순회 대상에서 뺀다. 정지는 stop()과 같은 자리다.
-            if (session.pendingEventList().isEmpty()) {
+            // 이벤트·평점 두 큐가 모두 끝난 뒤 최종 스탯을 저장하고 FT를 처리한다.
+            if (session.pendingEventList().isEmpty() && session.pendingRatingSnapshotList().isEmpty()) {
                 runningReplayMap.remove(fixtureId);
+                if (!session.finalStatLineList().isEmpty()) {
+                    statIngestService.ingest(fixtureId, session.finalStatLineList());
+                }
                 try {
                     eventIngestService.onFullTime(fixtureId);
                 } finally {
-                    botContextFactory.clearFixture(fixtureId);
+                    botContextFactory.markFixtureClosing(fixtureId, clock.instant());
                 }
                 log.info("Replay finished. fixtureId={}", fixtureId);
             }
@@ -203,15 +227,24 @@ public class ReplayProvider implements MatchEventProvider {
         return event != null && (event.minute() == null || event.minute() <= elapsedMatchMinute);
     }
 
+    /** JSON 평점은 명시한 경기 분에 이벤트보다 먼저 공급한다. */
+    private boolean isDue(ReplayMatchStatProvider.ReplayRatingSnapshot snapshot, long elapsedMatchMinute) {
+        return snapshot != null && snapshot.minute() <= elapsedMatchMinute;
+    }
+
     /**
      * 재생 중인 경기 하나의 상태.
      * <p>
      * {@code pendingEventList}는 아직 발사되지 않은 이벤트 큐다 — 앞에서 빼기 때문에
      * 픽스처에 적힌 순서가 그대로 발사 순서가 된다 (D31 결정론).
      */
-    private record ReplaySession(Deque<NormalizedEvent> pendingEventList,
-                                 Instant startedAt,
-                                 int speedMultiplier) {
+    private record ReplaySession(
+            Deque<NormalizedEvent> pendingEventList,
+            Deque<ReplayMatchStatProvider.ReplayRatingSnapshot> pendingRatingSnapshotList,
+            List<MatchStatProvider.StatLine> finalStatLineList,
+            Instant startedAt,
+            int speedMultiplier
+    ) {
     }
 
     private String requiredText(JsonNode item, String fieldName) {

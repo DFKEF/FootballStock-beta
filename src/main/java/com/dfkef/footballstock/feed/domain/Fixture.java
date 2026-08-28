@@ -74,6 +74,10 @@ public class Fixture {
     @Column(nullable = false)
     private FixtureStatus status;
 
+    /** FT를 수신해 종료 처리한 시각 — 정정 유예의 기산점이다. 종료 전엔 null. */
+    @Column
+    private Instant finishedAt;
+
     @Builder
     private Fixture(String provider, String externalFixtureId, String competition,
                     String homeTeam, String awayTeam, Instant kickoffAt, FixtureStatus status) {
@@ -89,15 +93,52 @@ public class Fixture {
     /**
      * FT 신호를 받아 경기를 종료 상태로 바꾼다.
      * <p>
-     * 정상 종료가 아니라 끝난 경기({@code VOID})와 이미 정산된 경기({@code SETTLED})는
-     * 되돌리지 않는다 — 아무도 안 뛴 경기에 전원 0점 배당이 확정되는 것을 막는다.
+     * 정상 종료가 아니라 끝난 경기({@code VOID}), 정산 보류 경기({@code SETTLEMENT_HELD}),
+     * 이미 정산된 경기({@code SETTLED})는 되돌리지 않는다.
+     *
+     * @param finishedAt 종료 처리 시각 — 정정 유예의 기산점으로 보관한다
      */
-    public void finish() {
-        if (status == FixtureStatus.VOID || status == FixtureStatus.SETTLED) {
+    public void finish(Instant finishedAt) {
+        if (status == FixtureStatus.VOID
+                || status == FixtureStatus.SETTLEMENT_HELD
+                || status == FixtureStatus.SETTLED) {
             throw new BusinessException(ErrorCode.INVALID_FIXTURE);
         }
 
         this.status = FixtureStatus.FINISHED;
+        this.finishedAt = finishedAt;
+    }
+
+    /** 종료된 경기의 배당 정산을 관리자 검토가 끝날 때까지 보류한다. */
+    public void holdSettlement() {
+        if (status != FixtureStatus.FINISHED) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        this.status = FixtureStatus.SETTLEMENT_HELD;
+    }
+
+    /** 정산 보류를 해제해 다시 자동 정산 대상인 종료 상태로 돌린다. */
+    public void releaseSettlementHold() {
+        if (status != FixtureStatus.SETTLEMENT_HELD) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        this.status = FixtureStatus.FINISHED;
+    }
+
+    /**
+     * 정정 유예가 끝나고 그 경기 배당이 전부 확정되면 정산 완료로 바꾼다.
+     * <p>
+     * {@code FINISHED}에서만 넘어간다 — 아직 종료 처리되지 않은 경기나 이미 정산된
+     * 경기를 다시 정산 완료로 표시하지 않는다.
+     */
+    public void markSettled() {
+        if (status != FixtureStatus.FINISHED) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        this.status = FixtureStatus.SETTLED;
     }
 
     /** 킥오프 신호를 받아 예정 경기를 라이브 상태로 바꾼다. */
@@ -117,7 +158,9 @@ public class Fixture {
         if (status == FixtureStatus.VOID) {
             return;
         }
-        if (status == FixtureStatus.FINISHED || status == FixtureStatus.SETTLED) {
+        if (status == FixtureStatus.FINISHED
+                || status == FixtureStatus.SETTLEMENT_HELD
+                || status == FixtureStatus.SETTLED) {
             throw new BusinessException(ErrorCode.INVALID_FIXTURE);
         }
 

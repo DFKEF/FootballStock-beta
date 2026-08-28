@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.market.repository;
 
 import com.dfkef.footballstock.market.domain.Trade;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -18,6 +19,17 @@ public interface TradeRepository extends JpaRepository<Trade, Long> {
     Optional<Trade> findTopByPlayerIdOrderByIdDesc(Long playerId);
 
     List<Trade> findTop50ByPlayerIdOrderByIdDesc(Long playerId);
+
+    /**
+     * 캔들 재집계 구간의 체결을 실제 체결 시각과 ID 순서로 반환한다.
+     *
+     * @param from 포함할 시작 시각
+     * @param to 제외할 종료 시각
+     * @return 구간 안의 체결 목록
+     */
+    List<Trade> findByExecutedAtGreaterThanEqualAndExecutedAtLessThanOrderByExecutedAtAscIdAsc(
+            Instant from,
+            Instant to);
 
     @Query(value = """
         SELECT t.* FROM trade AS t

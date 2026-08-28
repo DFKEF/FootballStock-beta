@@ -60,6 +60,7 @@ public final class Money {
      * @return 올림한 수수료(unit)
      */
     public static long feeCeilUnit(long amountUnit, int feeRateBp) {
+        if(amountUnit < 0) {throw new IllegalArgumentException("amountUnit < 0");}
         return Math.ceilDiv(amountUnit * feeRateBp, BP_DENOMINATOR);
     }
 

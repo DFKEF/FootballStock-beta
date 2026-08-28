@@ -8,7 +8,6 @@ import com.dfkef.footballstock.bot.engine.BotVisibleEvent;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.market.domain.OrderSide;
 import java.util.List;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -31,10 +30,8 @@ class PanicStrategyTest {
     private static final long AVAILABLE_BALANCE_UNIT = 408_000_000L;
     private static final long RATING_BALANCE_UNIT = 1_020_000_000L;
     private static final long AVAILABLE_QUANTITY = 40L;
-    private static final String EXTERNAL_PLAYER_ID_REQUIRED =
-            "BotContext에 담당 선수 externalPlayerId가 추가된 뒤 활성화";
-    private static final String PANIC_RATING_VALVE_REQUIRED =
-            "PanicStrategy 평점 밸브와 워터마크 구현 후 활성화";
+    private static final int INITIAL_BUY_WATERMARK_MILLI = 7_500;
+    private static final int INITIAL_SELL_WATERMARK_MILLI = 6_000;
     private static final JsonNode PARAMS = new ObjectMapper().readTree("""
             {"dumpRate":0.05,"dumpPortion":0.5,"buyPortion":0.05}
             """);
@@ -54,7 +51,6 @@ class PanicStrategyTest {
     }
 
     @Test
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @DisplayName("INJURY가 보이면 현재가보다 5% 낮게 보유량의 50%를 매도한다")
     void injuryCreatesPanicSellIntent() {
         BotContext ctx = contextWith(List.of(eventOf(EventType.INJURY)));
@@ -66,7 +62,6 @@ class PanicStrategyTest {
     }
 
     @ParameterizedTest
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @EnumSource(value = EventType.class, names = {"RED_CARD", "SUSPENSION"})
     @DisplayName("담당 선수의 RED_CARD·SUSPENSION도 투매한다")
     void assignedPlayerOtherBadEventCreatesPanicSellIntent(EventType eventType) {
@@ -79,7 +74,6 @@ class PanicStrategyTest {
     }
 
     @ParameterizedTest
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @EnumSource(value = EventType.class, names = {"GOAL", "ASSIST", "RETURN"})
     @DisplayName("GOAL·ASSIST·RETURN이 보이면 현재가보다 2% 높게 가용 현금의 5%만큼 매수한다")
     void goodEventCreatesReliefBuyIntent(EventType eventType) {
@@ -92,7 +86,6 @@ class PanicStrategyTest {
     }
 
     @Test
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @DisplayName("상대 팀 선수의 GOAL은 담당 선수에게 악재다")
     void opponentGoalCreatesPanicSellIntent() {
         BotVisibleEvent opponentGoal = eventOf(
@@ -105,7 +98,6 @@ class PanicStrategyTest {
     }
 
     @Test
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @DisplayName("동료의 GOAL은 담당 선수에게 중립이다")
     void teammateGoalCreatesNoIntent() {
         BotVisibleEvent teammateGoal = eventOf(
@@ -115,7 +107,6 @@ class PanicStrategyTest {
     }
 
     @ParameterizedTest
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @EnumSource(value = EventType.class, mode = EnumSource.Mode.EXCLUDE, names = "GOAL")
     @DisplayName("타인의 GOAL 이외 이벤트는 모두 중립이다")
     void otherPlayersNonGoalEventCreatesNoIntent(EventType eventType) {
@@ -126,7 +117,6 @@ class PanicStrategyTest {
     }
 
     @ParameterizedTest
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @EnumSource(value = EventType.class, names = {"GOAL", "ASSIST"})
     @DisplayName("담당 선수의 GOAL·ASSIST 취소는 악재다")
     void assignedPlayerScoringCancellationCreatesPanicSellIntent(EventType supersededType) {
@@ -141,7 +131,6 @@ class PanicStrategyTest {
     }
 
     @Test
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @DisplayName("담당 선수의 퇴장 취소는 투매하지 않는다")
     void assignedPlayerRedCardCancellationCreatesNoIntent() {
         BotVisibleEvent cancellation = eventOf(
@@ -152,7 +141,6 @@ class PanicStrategyTest {
     }
 
     @Test
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @DisplayName("원본 득점 선수가 담당 선수여도 취소 행 선수가 타인이면 중립이다")
     void otherPlayersCancellationOfAssignedPlayersGoalCreatesNoIntent() {
         BotVisibleEvent cancellation = eventOf(
@@ -163,34 +151,86 @@ class PanicStrategyTest {
     }
 
     @Test
-    @Disabled(PANIC_RATING_VALVE_REQUIRED)
+    @DisplayName("득점자 변경은 옛 득점자에게 악재다")
+    void scoringPlayerChangeCreatesPanicSellIntentForOldScorer() {
+        BotVisibleEvent scoringPlayerChange = eventOf(
+                EventType.GOAL, OTHER_EXTERNAL_PLAYER_ID, PLAYER_TEAM_ID,
+                EventType.GOAL, ASSIGNED_EXTERNAL_PLAYER_ID);
+
+        assertEquals(
+                List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 20L)),
+                strategy.evaluate(contextWith(List.of(scoringPlayerChange)))
+        );
+    }
+
+    @Test
+    @DisplayName("같은 방향 호재가 2건이면 buyPortion을 2배로 곱한다")
+    void twoGoodEventsInSameDirectionDoubleBuyPortion() {
+        BotContext ctx = contextWith(List.of(
+                eventOf(1L, EventType.GOAL),
+                eventOf(2L, EventType.GOAL)
+        ));
+
+        assertEquals(
+                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 4L)),
+                strategy.evaluate(ctx)
+        );
+    }
+
+    @Test
+    @DisplayName("같은 방향 악재가 2건이면 dumpPortion을 2배로 곱한다")
+    void twoBadEventsInSameDirectionDoubleDumpPortion() {
+        BotContext ctx = contextWith(List.of(
+                eventOf(1L, EventType.INJURY),
+                eventOf(2L, EventType.INJURY)
+        ));
+
+        assertEquals(
+                List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 40L)),
+                strategy.evaluate(ctx)
+        );
+    }
+
+    @Test
+    @DisplayName("같은 방향 이벤트가 3건이어도 배수는 2에서 멈춘다")
+    void threeSameDirectionEventsStopMultiplierAtTwo() {
+        BotContext ctx = contextWith(List.of(
+                eventOf(1L, EventType.GOAL),
+                eventOf(2L, EventType.GOAL),
+                eventOf(3L, EventType.GOAL)
+        ));
+
+        assertEquals(
+                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 4L)),
+                strategy.evaluate(ctx)
+        );
+    }
+
+    @Test
     @DisplayName("평점 7.5는 매수 0계단이다")
     void ratingSevenPointFiveCreatesNoIntent() {
         assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_500, 100L)).isEmpty());
     }
 
     @Test
-    @Disabled(PANIC_RATING_VALVE_REQUIRED)
     @DisplayName("평점 8.0은 매수 5계단을 현재가보다 2% 높게 주문한다")
     void ratingEightCreatesFiveBuySteps() {
         assertEquals(
-                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 5L)),
+                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 10L)),
                 strategy.evaluate(ratingContext(BOT_MEMBER_ID, 8_000, 100L))
         );
     }
 
     @Test
-    @Disabled(PANIC_RATING_VALVE_REQUIRED)
     @DisplayName("평점 5.5는 매도 5계단을 현재가보다 2% 낮게 주문한다")
     void ratingFivePointFiveCreatesFiveSellSteps() {
         assertEquals(
-                List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_800L, 5L)),
+                List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_800L, 10L)),
                 strategy.evaluate(ratingContext(BOT_MEMBER_ID, 5_500, 100L))
         );
     }
 
     @ParameterizedTest
-    @Disabled(PANIC_RATING_VALVE_REQUIRED)
     @ValueSource(ints = {6_000, 7_000, 7_500})
     @DisplayName("평점 6.0부터 7.5까지는 데드존이라 주문하지 않는다")
     void ratingInDeadZoneCreatesNoIntent(int ratingMilli) {
@@ -198,52 +238,49 @@ class PanicStrategyTest {
     }
 
     @Test
-    @Disabled(PANIC_RATING_VALVE_REQUIRED)
     @DisplayName("평점이 없으면 밸브와 워터마크를 멈춘다")
     void nullRatingStopsValveAndWatermark() {
         assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, null, 100L)).isEmpty());
 
         assertEquals(
-                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 1L)),
+                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 2L)),
                 strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_600, 100L))
         );
     }
 
     @Test
-    @Disabled(PANIC_RATING_VALVE_REQUIRED)
     @DisplayName("매도 계단을 계산해도 수량이 0주면 조용히 생략한다")
     void zeroQuantitySellStepIsSkipped() {
-        assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, 5_900, 99L)).isEmpty());
+        assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, 5_900, 49L)).isEmpty());
     }
 
     @Test
-    @Disabled(PANIC_RATING_VALVE_REQUIRED)
     @DisplayName("평점이 워터마크 아래로 내려갔다가 오르면 새로 높아진 계단만 추가한다")
     void buyWatermarkOnlyAddsNewSteps() {
         assertEquals(
-                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 3L)),
+                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 6L)),
                 strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_800, 100L))
         );
-        assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_500, 100L)).isEmpty());
+        assertTrue(strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 7_500, 100L, 7_800, 6_000)).isEmpty());
         assertEquals(
-                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 1L)),
-                strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_900, 100L))
+                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 2L)),
+                strategy.evaluate(ratingContext(
+                        BOT_MEMBER_ID, 7_900, 100L, 7_800, 6_000))
         );
     }
 
     @Test
-    @Disabled(PANIC_RATING_VALVE_REQUIRED)
     @DisplayName("평점 워터마크는 봇마다 독립적이다")
     void ratingWatermarkIsIndependentPerBot() {
         List<OrderIntent> expected = List.of(
-                new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 3L));
+                new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 6L));
 
         assertEquals(expected, strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_800, 100L)));
         assertEquals(expected, strategy.evaluate(ratingContext(OTHER_BOT_MEMBER_ID, 7_800, 100L)));
     }
 
     @Test
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @DisplayName("같은 틱에 악재와 매수 밸브가 겹치면 악재만 내고 밸브 워터마크는 전진한다")
     void badEventWinsOverBuyValveAndAdvancesWatermark() {
         BotContext sameTick = context(
@@ -258,15 +295,16 @@ class PanicStrategyTest {
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 50L)),
                 strategy.evaluate(sameTick)
         );
-        assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, 8_000, 100L)).isEmpty());
+        assertTrue(strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 8_000, 100L, 8_000, 6_000)).isEmpty());
         assertEquals(
-                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 1L)),
-                strategy.evaluate(ratingContext(BOT_MEMBER_ID, 8_100, 100L))
+                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 2L)),
+                strategy.evaluate(ratingContext(
+                        BOT_MEMBER_ID, 8_100, 100L, 8_000, 6_000))
         );
     }
 
     @Test
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @DisplayName("같은 틱의 안도 매수와 평점 매수는 이벤트부터 남은 현금 안에서 주문한다")
     void sameDirectionEventPrecedesValveWithinRemainingBalance() {
         BotContext sameTick = context(
@@ -280,14 +318,13 @@ class PanicStrategyTest {
         assertEquals(
                 List.of(
                         new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 5L),
-                        new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 4L)
+                        new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 9L)
                 ),
                 strategy.evaluate(sameTick)
         );
     }
 
     @Test
-    @Disabled(EXTERNAL_PLAYER_ID_REQUIRED)
     @DisplayName("같은 틱의 악재 매도와 평점 매도는 이벤트부터 남은 보유량 안에서 주문한다")
     void sameDirectionSellEventPrecedesValveWithinRemainingQuantity() {
         BotContext sameTick = context(
@@ -301,7 +338,7 @@ class PanicStrategyTest {
         assertEquals(
                 List.of(
                         new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 50L),
-                        new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_800L, 2L)
+                        new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_800L, 5L)
                 ),
                 strategy.evaluate(sameTick)
         );
@@ -312,7 +349,21 @@ class PanicStrategyTest {
     }
 
     private static BotContext ratingContext(long botMemberId, Integer ratingMilli, long quantity) {
-        return context(botMemberId, RATING_BALANCE_UNIT, quantity, ratingMilli, List.of());
+        return ratingContext(
+                botMemberId, ratingMilli, quantity,
+                INITIAL_BUY_WATERMARK_MILLI, INITIAL_SELL_WATERMARK_MILLI);
+    }
+
+    private static BotContext ratingContext(
+            long botMemberId,
+            Integer ratingMilli,
+            long quantity,
+            int buyWatermarkMilli,
+            int sellWatermarkMilli
+    ) {
+        return context(
+                botMemberId, RATING_BALANCE_UNIT, quantity, ratingMilli,
+                buyWatermarkMilli, sellWatermarkMilli, List.of());
     }
 
     private static BotContext context(
@@ -322,15 +373,36 @@ class PanicStrategyTest {
             Integer ratingMilli,
             List<BotVisibleEvent> events
     ) {
+        return context(
+                botMemberId, availableBalanceUnit, availableQuantity, ratingMilli,
+                INITIAL_BUY_WATERMARK_MILLI, INITIAL_SELL_WATERMARK_MILLI, events);
+    }
+
+    private static BotContext context(
+            long botMemberId,
+            long availableBalanceUnit,
+            long availableQuantity,
+            Integer ratingMilli,
+            int buyWatermarkMilli,
+            int sellWatermarkMilli,
+            List<BotVisibleEvent> events
+    ) {
         return new BotContext(
                 botMemberId,
                 PLAYER_ID,
                 REFERENCE_PRICE_PT,
+                List.of(REFERENCE_PRICE_PT),
+                REFERENCE_PRICE_PT,
+                null,
                 availableBalanceUnit,
                 availableQuantity,
+                0,
                 PARAMS,
+                ASSIGNED_EXTERNAL_PLAYER_ID,
                 PLAYER_TEAM_ID,
                 ratingMilli,
+                buyWatermarkMilli,
+                sellWatermarkMilli,
                 events
         );
     }
@@ -341,6 +413,11 @@ class PanicStrategyTest {
 
     private static BotVisibleEvent eventOf(EventType type) {
         return eventOf(type, ASSIGNED_EXTERNAL_PLAYER_ID, PLAYER_TEAM_ID, null, null);
+    }
+
+    private static BotVisibleEvent eventOf(long eventId, EventType type) {
+        return new BotVisibleEvent(
+                eventId, type, ASSIGNED_EXTERNAL_PLAYER_ID, PLAYER_TEAM_ID, null, null);
     }
 
     private static BotVisibleEvent eventOf(

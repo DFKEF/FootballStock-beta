@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.player.service;
 
-import org.junit.jupiter.api.Disabled;
+import com.dfkef.footballstock.market.domain.Trade;
+import com.dfkef.footballstock.market.repository.TradeRepository;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -18,27 +19,18 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link PlayerService} 스펙 테스트 (TDD RED).
+ * {@link PlayerService} 선수 목록·상세 조회 스펙 테스트.
  * <p>
  * 검증 규칙 (§9.2 선수 카드): 주당 가격 옆에 <b>시가총액(€M 환산)</b>을 동급 노출한다.
  * {@code 1pt ≒ €1} 스케일이므로 시총(pt) ÷ 1,000,000 = 몸값(€M) — "시총 = 살아있는
  * 몸값"으로 읽힌다 (FORMULAS §1). 체결이 없는 종목은 최근 체결가 대신 상장가를
  * 기준으로 표시한다 (DOMAIN-MODEL-MAP §2 D — 상장 직후 화면 규칙).
- * <p>
- * <b>추가할 케이스 (현재 시그니처로 불가능):</b>
- * <ul>
- *   <li>최근 체결가가 있는 종목 — 현재 생성자에 체결 조회 의존성(TradeRepository 등)이
- *       없어 준비 불가. 주입 후: 체결가 25,000pt × 10,000주 = 250,000,000pt → 시총 250€M</li>
- *   <li>등락률 0.0% 표시 — 현재 {@code PlayerResponse}에 등락률 필드가 없어 단언 불가.
- *       필드 추가 후 "체결 없음 → 등락률 0.0%"와 "기준가 = 전일(UTC) 일봉 종가, 없으면
- *       상장가" 규칙을 검증</li>
- * </ul>
  */
-@Disabled("6단계: 사용자용 선수 목록·상세 조회 구현 후 활성화")
 class PlayerServiceTest {
 
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
-    private final PlayerService service = new PlayerService(playerRepository);
+    private final TradeRepository tradeRepository = mock(TradeRepository.class);
+    private final PlayerService service = new PlayerService(playerRepository, tradeRepository);
 
     /** Player는 보호 생성자만 있어(§3.3) getter를 스텁한 목으로 준비한다. */
     private Player mockPlayer(long id, String name, long listingPricePt, long totalShares) {
@@ -89,6 +81,23 @@ class PlayerServiceTest {
         // then — 500pt × 10,000주 = 5,000,000pt → ÷ 1,000,000 = 5€M
         assertEquals(500L, responses.get(0).lastPricePt());
         assertEquals(5L, responses.get(0).marketCapEurM());
+    }
+
+    @Test
+    @DisplayName("최근 체결이 있으면 상장가 대신 체결가로 목록 시총을 계산한다")
+    void listWithTradesUsesLatestTradePrice() {
+        Player haaland = mockPlayer(1L, "Erling Haaland", 20_000L, 10_000L);
+        Trade latestTrade = mock(Trade.class);
+        when(latestTrade.getPlayerId()).thenReturn(1L);
+        when(latestTrade.getPrice()).thenReturn(25_000L);
+        when(playerRepository.findAll()).thenReturn(List.of(haaland));
+        when(tradeRepository.findLatestByPlayerIdIn(List.of(1L)))
+                .thenReturn(List.of(latestTrade));
+
+        PlayerResponse response = service.getPlayers().get(0);
+
+        assertEquals(25_000L, response.lastPricePt());
+        assertEquals(250L, response.marketCapEurM());
     }
 
     @Test
