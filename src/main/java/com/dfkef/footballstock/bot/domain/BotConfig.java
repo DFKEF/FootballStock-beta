@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.bot.domain;
 
+import com.dfkef.footballstock.bot.dto.BotContext;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Member;
 import jakarta.persistence.Column;
@@ -94,7 +95,16 @@ public class BotConfig {
         this.statusChangedAt = statusChangedAt;
     }
 
-    /** 활성 봇 계정의 전략·대상 종목·개성 파라미터를 함께 만든다. */
+    /**
+     * 활성 봇 계정의 전략·대상 종목·개성 파라미터를 함께 만든다.
+     *
+     * @param member 봇으로 사용할 회원 계정
+     * @param player 이 봇이 담당할 선수 종목
+     * @param strategy 사용할 전략 키
+     * @param params 전략이 읽을 JSON 파라미터
+     * @param statusChangedAt 활성 상태가 시작된 시각
+     * @return 활성 상태로 생성한 봇 설정
+     */
     public static BotConfig create(
             Member member,
             Player player,

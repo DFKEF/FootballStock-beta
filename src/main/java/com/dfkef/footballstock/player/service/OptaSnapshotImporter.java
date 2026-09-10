@@ -24,11 +24,14 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.web.multipart.MultipartFile;
 
 /** Opta 원본 CSV와 승인된 crosswalk를 리그 강도 스냅샷으로 임포트한다. */
 @Component
 @RequiredArgsConstructor
+@Slf4j
 public class OptaSnapshotImporter {
 
     private static final String SOURCE = "OPTA";
@@ -39,9 +42,40 @@ public class OptaSnapshotImporter {
     private final Clock clock;
 
     /**
-     * Opta 전체 원본에서 최고점을 구하고, API-Football ID가 채워진 crosswalk 행만 저장한다.
-     * 같은 기준일의 기존 행은 건드리지 않아 나중에 승인된 매핑만 추가할 수 있다.
+     * 업로드된 Opta 원본과 승인 crosswalk를 임시 파일에 옮긴 뒤 스냅샷으로 가져온다.
+     * 임포트 성공 여부와 관계없이 임시 파일은 메서드가 끝날 때 삭제한다.
      *
+     * @param optaCsv Opta 원본 CSV
+     * @param approvedCrosswalkCsv 승인된 Opta·API-Football 리그 매핑 CSV
+     * @return 새로 저장한 스냅샷 수
+     */
+    public int importSnapshot(MultipartFile optaCsv, MultipartFile approvedCrosswalkCsv) {
+        validateUploadedCsv(optaCsv, "optaCsv");
+        validateUploadedCsv(approvedCrosswalkCsv, "approvedCrosswalkCsv");
+
+        Path optaCsvPath = null;
+        Path approvedCrosswalkCsvPath = null;
+        try {
+            // 기존 Path 기반 CSV 파서를 재사용하기 위해 요청 파일을 통제된 임시 경로에 복사한다.
+            optaCsvPath = Files.createTempFile("footballstock-opta-", ".csv");
+            approvedCrosswalkCsvPath = Files.createTempFile("footballstock-crosswalk-", ".csv");
+            optaCsv.transferTo(optaCsvPath);
+            approvedCrosswalkCsv.transferTo(approvedCrosswalkCsvPath);
+            return importSnapshot(optaCsvPath, approvedCrosswalkCsvPath);
+        } catch (IOException exception) {
+            throw new IllegalStateException("Failed to read uploaded Opta CSV files.", exception);
+        } finally {
+            deleteTemporaryFile(optaCsvPath);
+            deleteTemporaryFile(approvedCrosswalkCsvPath);
+        }
+    }
+
+    /**
+     * 서버 내부에서 준비한 두 CSV 경로를 직접 임포트한다.
+     * 업로드 진입점도 임시 파일을 만든 뒤 이 메서드의 기존 파싱·저장 흐름을 사용한다.
+     *
+     * @param optaCsv Opta 원본 CSV 경로
+     * @param approvedCrosswalkCsv 승인된 Opta·API-Football 리그 매핑 CSV 경로
      * @return 새로 저장한 스냅샷 수
      */
     public int importSnapshot(Path optaCsv, Path approvedCrosswalkCsv) {
@@ -97,6 +131,24 @@ public class OptaSnapshotImporter {
             leagueStrengthSnapshotRepository.saveAll(snapshots);
         }
         return snapshots.size();
+    }
+
+    private void validateUploadedCsv(MultipartFile file, String fieldName) {
+        if (file == null || file.isEmpty()) {
+            throw new IllegalArgumentException(fieldName + " must not be empty.");
+        }
+    }
+
+    private void deleteTemporaryFile(Path path) {
+        if (path == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException exception) {
+            // 정리 실패가 이미 끝난 임포트 결과나 원래 예외를 덮어쓰지 않게 경고만 남긴다.
+            log.warn("Failed to delete temporary CSV: {}", path, exception);
+        }
     }
 
     private void validateExistingSnapshot(

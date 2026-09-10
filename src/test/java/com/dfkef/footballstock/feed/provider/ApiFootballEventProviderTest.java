@@ -6,22 +6,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
-import static org.springframework.http.HttpMethod.GET;
-import static org.springframework.test.web.client.ExpectedCount.once;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
-import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
 import com.dfkef.footballstock.feed.service.EventIngestService;
+import com.dfkef.footballstock.feed.provider.dto.NormalizedEvent;
 import java.util.List;
-import java.util.Optional;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -29,49 +23,35 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
-import org.springframework.http.MediaType;
-import org.springframework.test.web.client.MockRestServiceServer;
-import org.springframework.web.client.RestClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @ExtendWith(OutputCaptureExtension.class)
 class ApiFootballEventProviderTest {
 
     private static final long FIXTURE_ID = 10L;
 
-    private MockRestServiceServer server;
     private Fixture fixture;
-    private FixtureRepository fixtureRepository;
     private PlayerMatchEventRepository eventRepository;
     private EventIngestService eventIngestService;
     private ApiFootballEventProvider provider;
 
     @BeforeEach
     void setUp() {
-        RestClient.Builder restClientBuilder = RestClient.builder();
-        server = MockRestServiceServer.bindTo(restClientBuilder).build();
         fixture = mock(Fixture.class);
-        fixtureRepository = mock(FixtureRepository.class);
         eventRepository = mock(PlayerMatchEventRepository.class);
         eventIngestService = mock(EventIngestService.class);
-        provider = new ApiFootballEventProvider(
-                restClientBuilder.build(), fixtureRepository, eventRepository, eventIngestService);
+        provider = new ApiFootballEventProvider(eventRepository, eventIngestService);
 
         when(fixture.getId()).thenReturn(FIXTURE_ID);
-        when(fixture.getExternalFixtureId()).thenReturn("1208037");
-        when(fixtureRepository.findById(FIXTURE_ID)).thenReturn(Optional.of(fixture));
         when(eventRepository.findActiveEventsByFixtureIdAndProvider(FIXTURE_ID, "API_FOOTBALL"))
                 .thenReturn(List.of());
-    }
-
-    @AfterEach
-    void verifyServer() {
-        server.verify();
     }
 
     @Test
     @DisplayName("응답의 team.id를 정규화 이벤트의 외부 팀 ID로 보존한다")
     void mapsExternalTeamId() {
-        expectResponse("""
+        JsonNode events = eventsOf("""
                 {
                   "errors": [],
                   "response": [
@@ -88,7 +68,7 @@ class ApiFootballEventProviderTest {
                 }
                 """);
 
-        provider.pollFixture(FIXTURE_ID);
+        provider.ingestSnapshot(FIXTURE_ID, events);
 
         ArgumentCaptor<NormalizedEvent> captor = ArgumentCaptor.forClass(NormalizedEvent.class);
         verify(eventIngestService).ingest(captor.capture());
@@ -98,7 +78,7 @@ class ApiFootballEventProviderTest {
     @Test
     @DisplayName("Own Goal과 Missed Penalty만 경고 후 건너뛰고 나머지 이벤트는 수집한다")
     void skipsUnsupportedGoalDetailsWithoutLosingOtherEvents(CapturedOutput output) {
-        expectResponse("""
+        JsonNode events = eventsOf("""
                 {
                   "errors": [],
                   "response": [
@@ -133,7 +113,7 @@ class ApiFootballEventProviderTest {
                 }
                 """);
 
-        provider.pollFixture(FIXTURE_ID);
+        provider.ingestSnapshot(FIXTURE_ID, events);
 
         ArgumentCaptor<NormalizedEvent> captor = ArgumentCaptor.forClass(NormalizedEvent.class);
         verify(eventIngestService).ingest(captor.capture());
@@ -147,11 +127,10 @@ class ApiFootballEventProviderTest {
     void createsGoalAndAssistCancellationEvents() {
         String goalEventId = "10|67||50|276|Goal|Normal Goal|277|GOAL";
         String assistEventId = "10|67||50|276|Goal|Normal Goal|277|ASSIST";
-        when(eventRepository.findActiveEventsByFixtureIdAndProvider(FIXTURE_ID, "API_FOOTBALL"))
-                .thenReturn(List.of(
+        stubActiveEvents(
                         previousEvent(goalEventId, 276L, EventType.GOAL, 67),
-                        previousEvent(assistEventId, 277L, EventType.ASSIST, 67)));
-        expectResponse("""
+                        previousEvent(assistEventId, 277L, EventType.ASSIST, 67));
+        JsonNode events = eventsOf("""
                 {
                   "errors": [],
                   "response": [
@@ -168,7 +147,7 @@ class ApiFootballEventProviderTest {
                 }
                 """);
 
-        provider.pollFixture(FIXTURE_ID);
+        provider.ingestSnapshot(FIXTURE_ID, events);
 
         ArgumentCaptor<NormalizedEvent> captor = ArgumentCaptor.forClass(NormalizedEvent.class);
         verify(eventIngestService, times(2)).ingest(captor.capture());
@@ -187,9 +166,9 @@ class ApiFootballEventProviderTest {
     }
 
     @Test
-    @DisplayName("일반 VAR 원문은 내부 VAR 이벤트로 보존한다")
-    void preservesRawVarEvent() {
-        expectResponse("""
+    @DisplayName("취소가 아닌 일반 VAR 원문은 수집 대상에서 제외한다")
+    void ignoresRawVarEventThatDoesNotCancelAnEvent() {
+        JsonNode events = eventsOf("""
                 {
                   "errors": [],
                   "response": [
@@ -206,21 +185,18 @@ class ApiFootballEventProviderTest {
                 }
                 """);
 
-        provider.pollFixture(FIXTURE_ID);
+        provider.ingestSnapshot(FIXTURE_ID, events);
 
-        ArgumentCaptor<NormalizedEvent> captor = ArgumentCaptor.forClass(NormalizedEvent.class);
-        verify(eventIngestService).ingest(captor.capture());
-        assertEquals(EventType.VAR, captor.getValue().eventType());
+        verifyNoInteractions(eventIngestService);
     }
 
     @Test
     @DisplayName("레드 취소와 1분 안의 새 옐로가 유일하면 옐로가 레드를 정정한다")
     void treatsUniqueNearbyYellowAsCardCorrection() {
-        when(eventRepository.findActiveEventsByFixtureIdAndProvider(FIXTURE_ID, "API_FOOTBALL"))
-                .thenReturn(List.of(previousEvent("red-old", 276L, EventType.RED_CARD, 60)));
-        expectResponse(redCancellationResponse(true));
+        stubActiveEvents(previousEvent("red-old", 276L, EventType.RED_CARD, 60));
+        JsonNode events = eventsOf(redCancellationResponse(true));
 
-        provider.pollFixture(FIXTURE_ID);
+        provider.ingestSnapshot(FIXTURE_ID, events);
 
         ArgumentCaptor<NormalizedEvent> captor = ArgumentCaptor.forClass(NormalizedEvent.class);
         verify(eventIngestService).ingest(captor.capture());
@@ -231,11 +207,10 @@ class ApiFootballEventProviderTest {
     @Test
     @DisplayName("레드 취소에 대응하는 새 옐로가 없으면 VAR_CANCEL이 레드를 정정한다")
     void createsVarCancellationWhenCardCorrectionIsAbsent() {
-        when(eventRepository.findActiveEventsByFixtureIdAndProvider(FIXTURE_ID, "API_FOOTBALL"))
-                .thenReturn(List.of(previousEvent("red-old", 276L, EventType.RED_CARD, 60)));
-        expectResponse(redCancellationResponse(false));
+        stubActiveEvents(previousEvent("red-old", 276L, EventType.RED_CARD, 60));
+        JsonNode events = eventsOf(redCancellationResponse(false));
 
-        provider.pollFixture(FIXTURE_ID);
+        provider.ingestSnapshot(FIXTURE_ID, events);
 
         ArgumentCaptor<NormalizedEvent> captor = ArgumentCaptor.forClass(NormalizedEvent.class);
         verify(eventIngestService).ingest(captor.capture());
@@ -246,13 +221,12 @@ class ApiFootballEventProviderTest {
     @Test
     @DisplayName("레드 취소에 대응하는 옐로 후보가 둘이면 임의의 카드를 정정하지 않는다")
     void doesNotChooseAmbiguousCardCorrection() {
-        when(eventRepository.findActiveEventsByFixtureIdAndProvider(FIXTURE_ID, "API_FOOTBALL"))
-                .thenReturn(List.of(
+        stubActiveEvents(
                         previousEvent("red-first", 276L, EventType.RED_CARD, 60),
-                        previousEvent("red-second", 276L, EventType.RED_CARD, 62)));
-        expectResponse(redCancellationResponse(true));
+                        previousEvent("red-second", 276L, EventType.RED_CARD, 62));
+        JsonNode events = eventsOf(redCancellationResponse(true));
 
-        provider.pollFixture(FIXTURE_ID);
+        provider.ingestSnapshot(FIXTURE_ID, events);
 
         ArgumentCaptor<NormalizedEvent> captor = ArgumentCaptor.forClass(NormalizedEvent.class);
         verify(eventIngestService).ingest(captor.capture());
@@ -274,10 +248,17 @@ class ApiFootballEventProviderTest {
         return event;
     }
 
-    private void expectResponse(String body) {
-        server.expect(once(), requestTo("/fixtures/events?fixture=1208037"))
-                .andExpect(method(GET))
-                .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+    private void stubActiveEvents(PlayerMatchEvent... events) {
+        when(eventRepository.findActiveEventsByFixtureIdAndProvider(FIXTURE_ID, "API_FOOTBALL"))
+                .thenReturn(List.of(events));
+    }
+
+    /**
+     * API 응답 본문에서 이벤트 배열만 꺼낸다.
+     * 경기 조회는 스케줄러 쪽 통합 폴링으로 옮겨졌고, 이 provider는 배열만 받아 정규화한다.
+     */
+    private JsonNode eventsOf(String body) {
+        return new ObjectMapper().readTree(body).path("response");
     }
 
     private String redCancellationResponse(boolean includeYellowCard) {

@@ -1,30 +1,26 @@
 package com.dfkef.footballstock.feed.provider;
 
 import com.dfkef.footballstock.feed.domain.EventType;
-import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
-import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.feed.provider.dto.NormalizedEvent;
+import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
+import com.dfkef.footballstock.feed.service.EventIngestService;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-
-import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
-import com.dfkef.footballstock.feed.service.EventIngestService;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 
 /**
  * API-Football 라이브 이벤트 어댑터 — 봇 반응에 필요한 D29 최소 수집 경로.
  * <p>
- * 다른 두 provider와 달리 이쪽은 pull이다: 상대 서버에 물어봐야만 데이터가 오므로
- * {@code LiveEventPollingScheduler}가 3~5분 주기로 깨워준다 (Replay·Manual은 push라
- * 스케줄러가 없다).
+ * {@code ApiFootballFixtureProvider}가 한 번 받은 {@code /fixtures} 응답의 이벤트 배열을
+ * 정규화한다. 외부 API는 이 클래스에서 다시 호출하지 않는다.
  * <p>
  * 현재 시즌 라이브에는 Pro 플랜($19/월)이 필요하다 — 무료 티어는 시즌 2022~2024만
  * 열린다 (실측 2026-07, D29).
@@ -34,8 +30,6 @@ import tools.jackson.databind.JsonNode;
 @RequiredArgsConstructor
 public class ApiFootballEventProvider implements MatchEventProvider {
 
-    private final RestClient apiFootballRestClient;
-    private final FixtureRepository fixtureRepository;
     private final PlayerMatchEventRepository playerMatchEventRepository;
     private final EventIngestService eventIngestService;
 
@@ -45,11 +39,10 @@ public class ApiFootballEventProvider implements MatchEventProvider {
     }
 
     /**
-     * LIVE 상태인 경기 하나의 이벤트를 가져와 ingest한다.
+     * LIVE 상태인 경기 하나의 이벤트 배열을 정규화해 ingest한다.
+     * 정산 직전 마지막 확인({@code FixtureSettlementService.finalCheck})에서도 같은 경로로 정정 이벤트를 받는다.
      * <p>
-     * {@code GET /fixtures/events?fixture={id}}로
-     * 골·카드·교체·VAR 타임라인을 받는다. 평점·선방 등 경기별 집계값은
-     * {@code /fixtures/players} 응답에서 {@code PlayerMatchStat}으로 별도 저장한다 (§8.2).
+     * {@code GET /fixtures?ids=...} 응답에 포함된 골·카드·교체·VAR 타임라인을 받는다.
      * <ol>
      *   <li>응답의 사건을 {@link NormalizedEvent}로 정규화 — 카드 {@code detail}은
      *       {@code YELLOW_CARD}/{@code RED_CARD}에 1:1로 매핑한다
@@ -60,42 +53,17 @@ public class ApiFootballEventProvider implements MatchEventProvider {
      *       {@code UNIQUE(provider, external_event_id)}가 걸러준다
      * </ol>
      *
-     * @param fixtureId 폴링 대상 경기 ID (내부 ID)
+     * @param fixtureId 내부 경기 ID
+     * @param eventListNode {@code /fixtures} 응답 한 건의 {@code events} 배열
      */
-    public void pollFixture(long fixtureId) {
-
-        // 요청에 쓸 정본 경기 번호를 찾는다 — 받은 건 내부 ID고, API는 외부 번호로만 조회된다.
-        String externalFixtureId = fixtureRepository.findById(fixtureId)
-                .orElseThrow(() -> new IllegalStateException("Fixture not found. fixtureId=" + fixtureId))
-                .getExternalFixtureId();
-
-        // 골·카드·교체·VAR 타임라인을 받는다.
-        JsonNode responseBody = apiFootballRestClient.get()
-                .uri("/fixtures/events?fixture={fixture}", externalFixtureId)
-                .retrieve()
-                .onStatus(status -> !status.is2xxSuccessful(),
-                        (request, response) -> {
-                            throw new IllegalStateException(
-                                    "API-Football request failed with status: " + response.getStatusCode());
-                        })
-                .body(JsonNode.class);
-
-        if (responseBody == null || responseBody.isEmpty()) {
-            throw new IllegalStateException("No response from API-FOOTBALL.");
-        }
-
-        if (!responseBody.path("errors").isEmpty()) {
-            throw new IllegalStateException(
-                    "API-Football returned errors: " + responseBody.path("errors"));
-        }
-
+    public void ingestSnapshot(long fixtureId, JsonNode eventListNode) {
         /*
             1단계: 응답 사건을 NormalizedEvent로 정규화한다.
                 - 골·교체는 원본 1건이 우리 2건으로 갈라지므로 flatMap으로 펼친다.
                 - 갈라진 두 행 모두 키에는 원본 주인공(득점자·나간 선수) 번호를 쓰고, 뒤에 우리 종류를 붙여 둘을 구분한다.
                 - 키 재료는 응답 필드만 쓴다: 배열 순서와 선수 이름은 재폴링 때 달라질 수 있다.
         */
-        Map<String, NormalizedEvent> normalizedEventListMap = responseBody.path("response").valueStream()
+        Map<String, NormalizedEvent> normalizedEventListMap = eventListNode.valueStream()
                 .flatMap(item -> normalizeEvent(item, fixtureId))
                 .collect(Collectors.toMap(
                         NormalizedEvent::externalEventId,
@@ -132,6 +100,16 @@ public class ApiFootballEventProvider implements MatchEventProvider {
         newEventList.forEach(eventIngestService::ingest);
     }
 
+    /**
+     * API 이벤트 한 건을 FootballStock의 선수 단위 이벤트로 변환한다.
+     * <p>
+     * 골은 득점과 도움으로, 교체는 OUT과 IN으로 나뉠 수 있으므로 단건이 아니라
+     * {@link Stream}을 반환한다. 저장하지 않는 외부 이벤트는 빈 Stream으로 표현한다.
+     *
+     * @param item {@code /fixtures} 응답의 이벤트 한 건
+     * @param fixtureId 이벤트가 속한 내부 경기 ID
+     * @return 정규화된 이벤트 0개 이상
+     */
     private Stream<NormalizedEvent> normalizeEvent(@NonNull JsonNode item, long fixtureId) {
         String type = item.path("type").asString();
         String detail = item.path("detail").asString();
@@ -220,6 +198,16 @@ public class ApiFootballEventProvider implements MatchEventProvider {
         };
     }
 
+    /**
+     * 현재 API 스냅샷과 DB의 이전 활성 이벤트를 비교해 새로 저장할 이벤트를 확정한다.
+     * <p>
+     * 단순 추가뿐 아니라 카드 종류 정정과 VAR 취소가 사라진 원본 이벤트를 정확히
+     * 가리키도록 {@code supersedesExternalEventId}도 이 단계에서 연결한다.
+     *
+     * @param normalizedEventListMap 현재 API 응답의 이벤트 Map
+     * @param prevEventListMap 기존에 저장된 활성 이벤트 Map
+     * @return 신규 이벤트와 정정·취소 이벤트 목록
+     */
     private List<NormalizedEvent> resolveNewEventList(
             Map<String, NormalizedEvent> normalizedEventListMap,
             Map<String, NormalizedEvent> prevEventListMap) {
@@ -369,6 +357,12 @@ public class ApiFootballEventProvider implements MatchEventProvider {
 
         private static final int DETAIL_INDEX = 6;
 
+        /**
+         * 같은 외부 원본에서 갈라진 FootballStock 이벤트 종류를 마지막 키 조각으로 붙인다.
+         *
+         * @param eventType 합성 키로 구분할 내부 이벤트 종류
+         * @return DB에 외부 이벤트 ID로 저장할 결정적 합성 키
+         */
         String with(EventType eventType) {
             return String.join("|",
                     String.valueOf(fixtureId),
@@ -382,11 +376,18 @@ public class ApiFootballEventProvider implements MatchEventProvider {
                     eventType.name());
         }
 
+        /**
+         * 저장된 합성 외부 이벤트 키에서 VAR 취소 판정에 필요한 API detail을 꺼낸다.
+         *
+         * @param externalEventId 이전에 {@link #with(EventType)}로 만든 합성 키
+         * @return 원본 API 이벤트의 detail 문자열
+         */
         static String detailOf(String externalEventId) {
             return externalEventId.split("\\|", -1)[DETAIL_INDEX];
         }
     }
 
+    /** 카드 정정 후보를 선수·카드 종류·경기 분으로 찾기 위한 내부 그룹 키. */
     private record CardCorrectionKey(Long externalPlayerId, EventType eventType, Integer minute) {
     }
 }

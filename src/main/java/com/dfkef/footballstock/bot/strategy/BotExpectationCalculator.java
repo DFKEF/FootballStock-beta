@@ -6,12 +6,26 @@ import org.springframework.stereotype.Component;
 @Component
 public class BotExpectationCalculator {
 
-    /** 이번 경기의 배당 서프라이즈를 {@code × 1,000} 고정 스케일로 계산한다. */
+    /**
+     * 이번 경기의 가중 스탯을 상장 시점 기대치와 비교해 관측값을 계산한다.
+     *
+     * @param statScoreMilli 경기 스탯 점수 × 1,000
+     * @param weightMilli 상대 난이도 가중치 × 1,000
+     * @param es0Milli 상장 시점의 기준 기대치 × 1,000
+     * @return 난이도를 반영한 관측값 × 1,000
+     */
     public long observedSMilli(long statScoreMilli, long weightMilli, long es0Milli) {
         return Math.floorDiv(Math.multiplyExact(statScoreMilli, weightMilli), es0Milli);
     }
 
-    /** 기존 기대치에 새 관측값을 {@code alphaBp}만큼 반영한다. */
+    /**
+     * 기존 기대치에서 새 관측값 방향으로 {@code alphaBp} 비율만큼 이동한다.
+     *
+     * @param esMilli 기존 상대 기대치 × 1,000
+     * @param sObsMilli 이번 경기 관측값 × 1,000
+     * @param alphaBp 새 관측값 반영률. 10,000BP가 100%
+     * @return 갱신된 상대 기대치 × 1,000
+     */
     public long updateEsMilli(long esMilli, long sObsMilli, int alphaBp) {
         long surpriseMilli = Math.subtractExact(sObsMilli, esMilli);
         long adjustmentMilli = Math.floorDiv(Math.multiplyExact(surpriseMilli, alphaBp), 10_000L);
@@ -19,7 +33,13 @@ public class BotExpectationCalculator {
         return Math.addExact(esMilli, adjustmentMilli);
     }
 
-    /** 기대치에 뉴스계수를 적용해 {@code × 1,000} 고정 스케일로 환산한다. */
+    /**
+     * 상대 기대치에 부상·복귀 같은 뉴스 계수를 곱한다.
+     *
+     * @param esMilli 뉴스 반영 전 상대 기대치 × 1,000
+     * @param newsFactorMilli 뉴스 종류별 배율 × 1,000
+     * @return 뉴스 반영 뒤 상대 기대치 × 1,000
+     */
     public long applyNewsFactorMilli(long esMilli, long newsFactorMilli) {
         return Math.floorDiv(Math.multiplyExact(esMilli, newsFactorMilli), 1_000L);
     }

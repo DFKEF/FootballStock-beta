@@ -8,7 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.bot.domain.BotConfig;
-import com.dfkef.footballstock.bot.engine.BotContext;
+import com.dfkef.footballstock.bot.dto.BotContext;
 import com.dfkef.footballstock.bot.engine.BotContextFactory;
 import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
@@ -18,6 +18,7 @@ import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
 import com.dfkef.footballstock.feed.service.EventIngestService;
+import com.dfkef.footballstock.feed.service.FixtureRosterService;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.market.domain.HoldingId;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
@@ -26,6 +27,8 @@ import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
+import com.dfkef.footballstock.feed.provider.dto.NormalizedEvent;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -92,9 +95,12 @@ class ManualProviderNewsTest {
         when(holdingRepository.findAllById(List.of(new HoldingId(44L, 7L))))
                 .thenReturn(List.of());
         when(tradeRepository.findAll()).thenReturn(List.of());
+        when(eventRepository.save(org.mockito.ArgumentMatchers.any(PlayerMatchEvent.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
 
         EventIngestService eventIngestService = new EventIngestService(
-                eventRepository, fixtureRepository, playerRepository, dividendService, clock);
+                eventRepository, fixtureRepository, playerRepository,
+                mock(FixtureRosterService.class), dividendService, clock);
         BotContextFactory contextFactory = new BotContextFactory(
                 eventRepository,
                 dividendPayoutRepository,
@@ -122,9 +128,9 @@ class ManualProviderNewsTest {
         ReflectionTestUtils.setField(savedNews, "id", 75L);
         when(eventRepository.findAll()).thenReturn(List.of(savedNews));
 
-        BotContextFactory.TickSnapshot firstSnapshot = contextFactory.loadTickSnapshot(List.of(botConfig));
+        TickSnapshot firstSnapshot = contextFactory.loadTickSnapshot(List.of(botConfig));
         BotContext firstContext = contextFactory.create(botConfig, firstSnapshot);
-        BotContextFactory.TickSnapshot secondSnapshot = contextFactory.loadTickSnapshot(List.of(botConfig));
+        TickSnapshot secondSnapshot = contextFactory.loadTickSnapshot(List.of(botConfig));
         BotContext secondContext = contextFactory.create(botConfig, secondSnapshot);
 
         assertEquals(1, firstContext.visibleEvents().size());

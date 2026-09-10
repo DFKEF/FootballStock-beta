@@ -10,11 +10,12 @@ import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.bot.engine.BotContextFactory;
 import com.dfkef.footballstock.feed.domain.Fixture;
-import com.dfkef.footballstock.feed.provider.MatchStatProvider.StatLine;
+import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.service.EventIngestService;
 import com.dfkef.footballstock.feed.service.StatIngestService;
 import com.dfkef.footballstock.player.domain.MatchSide;
+import com.dfkef.footballstock.feed.provider.dto.NormalizedEvent;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;

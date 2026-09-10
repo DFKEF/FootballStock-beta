@@ -13,6 +13,14 @@ public interface MemberDailyAssetSnapshotRepository
         extends JpaRepository<MemberDailyAssetSnapshot, MemberDailyAssetSnapshotId> {
 
     /**
+     * 지정한 UTC 날짜의 회원별 마감 총자산을 회원 ID 순서로 조회한다.
+     *
+     * @param snapshotDate 조회할 UTC 마감 날짜
+     * @return 회원 ID 오름차순 총자산 스냅샷
+     */
+    List<MemberDailyAssetSnapshot> findBySnapshotDateOrderByMemberIdAsc(LocalDate snapshotDate);
+
+    /**
      * 지정한 날짜 범위의 회원 총자산을 오래된 날짜부터 조회한다.
      *
      * @param memberId 조회할 회원 ID

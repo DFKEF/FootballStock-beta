@@ -4,6 +4,7 @@ import com.dfkef.footballstock.player.domain.Competition;
 import com.dfkef.footballstock.player.repository.CompetitionRepository;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
@@ -11,6 +12,7 @@ import tools.jackson.databind.JsonNode;
 /** API-Football 대회 카탈로그를 {@code competition} 테이블에 저장한다. */
 @Component
 @RequiredArgsConstructor
+@Slf4j
 public class CompetitionImporter {
 
     private final RestClient apiFootballRestClient;
@@ -52,6 +54,7 @@ public class CompetitionImporter {
                 .toList();
 
         competitionRepository.saveAll(competitions);
+        log.info("Competition import completed. competitionCount={}", competitions.size());
         return competitions.size();
     }
 

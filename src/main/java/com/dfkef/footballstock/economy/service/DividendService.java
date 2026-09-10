@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.economy.service;
 
 import com.dfkef.footballstock.economy.domain.*;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.economy.repository.DividendEntitlementRepository;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.feed.domain.Fixture;
@@ -10,6 +11,7 @@ import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerMatchStat;
+import com.dfkef.footballstock.player.dto.StatScoreData.Stat;
 import com.dfkef.footballstock.player.repository.PlayerMatchStatRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import com.dfkef.footballstock.player.service.StatScoreCalculator;
@@ -24,11 +26,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
-
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -54,8 +53,6 @@ public class DividendService {
     private final StatScoreCalculator statScoreCalculator;
     private final Clock clock;
 
-    private final Logger logger = LoggerFactory.getLogger(getClass());
-
     /**
      * 경기가 끝난 순간의 배당 대상자와 보유 수량을 확정한다.
      *
@@ -70,11 +67,26 @@ public class DividendService {
      * <p>이 메서드는 배당금을 지급하지 않는다. 지급은 정정 유예가 끝난 뒤
      * {@link #settle(long, long)}에서 처리한다.</p>
      *
+     * <p>이미 이 경기·선수의 지급 대상 수량이 저장돼 있으면 다시 조회하거나
+     * 덮어쓰지 않는다. 누락 선수 보완을 재시도해도 처음 확정한 수량을 유지한다.</p>
+     *
      * @param fixtureId 종료된 경기 ID
      * @param playerId  대상 선수 ID
      */
     @Transactional
     public void onFullTime(long fixtureId, long playerId) {
+
+        /*
+            이미 확정한 경기 종료 시점 수량은 다시 계산하지 않는다.
+            누락 선수 보완이 재호출되어도 기존 지급 대상 수량을 그대로 사용한다.
+         */
+        List<DividendEntitlement> existingEntitlementList =
+                entitlementRepository.findByFixtureIdAndPlayerId(fixtureId, playerId);
+        if (!existingEntitlementList.isEmpty()) {
+            log.debug("Dividend entitlement already exists. fixtureId={}, playerId={}",
+                    fixtureId, playerId);
+            return;
+        }
 
         Player player = playerRepository.findWithLockById(playerId).orElseThrow();
         Fixture fixture = fixtureRepository.findById(fixtureId).orElseThrow();
@@ -103,6 +115,20 @@ public class DividendService {
                 }).toList();
 
         entitlementRepository.saveAll(saveList);
+        log.info("Dividend entitlement snapshot saved. fixtureId={}, playerId={}, holderCount={}",
+                fixtureId, playerId, saveList.size());
+    }
+
+    /**
+     * 선수별 배당 지급 기록이 이미 존재하는지 확인한다.
+     *
+     * @param fixtureId 경기 ID
+     * @param playerId 선수 ID
+     * @return 이미 지급을 완료했으면 {@code true}
+     */
+    @Transactional(readOnly = true)
+    public boolean isPlayerSettled(long fixtureId, long playerId) {
+        return payoutRepository.existsByFixtureIdAndPlayerId(fixtureId, playerId);
     }
 
     /**
@@ -130,7 +156,7 @@ public class DividendService {
     public void settle(long fixtureId, long playerId) {
 
         if (payoutRepository.existsByFixtureIdAndPlayerId(fixtureId, playerId)) {
-            logger.debug("Already settled: fixtureId={}, playerId={}", fixtureId, playerId);
+            log.debug("Dividend already settled. fixtureId={}, playerId={}", fixtureId, playerId);
             return;
             }
 
@@ -149,7 +175,7 @@ public class DividendService {
             2. 최종 경기 통계로 점수 S를 계산한다.
          */
 
-        StatScoreCalculator.Stat stat = new StatScoreCalculator.Stat(minutes, goals, assists, ratingMilli, redCards);
+        Stat stat = new Stat(minutes, goals, assists, ratingMilli, redCards);
         long S = statScoreCalculator.calculateMilli(stat).totalMilli();
 
         /*
@@ -198,14 +224,14 @@ public class DividendService {
                     wallet.deposit(amount);
                 });
 
-        List<AccountTransactionService.EntryLine> transactionList =
+        List<EntryLine> transactionList =
                 memberDividendsList.entrySet().parallelStream()
                         .map(target -> {
 
                             Member member = target.getKey();
                             long amount = target.getValue();
 
-                            return new AccountTransactionService.EntryLine(
+                            return new EntryLine(
                                 TransactionReason.DIVIDEND,
                                 AccountType.USER,
                                 member,
@@ -215,7 +241,7 @@ public class DividendService {
                         })
                         .collect(Collectors.toCollection(ArrayList::new));
 
-        transactionList.add(new AccountTransactionService.EntryLine(
+        transactionList.add(new EntryLine(
                 TransactionReason.DIVIDEND,
                 AccountType.DIVIDEND_POOL,
                 null,
@@ -227,5 +253,7 @@ public class DividendService {
         ));
 
         accountTransactionService.record(payout.getId(), transactionList);
+        log.info("Dividend settlement completed. fixtureId={}, playerId={}, payoutId={}, recipientCount={}",
+                fixtureId, playerId, payout.getId(), memberDividendsList.size());
     }
 }

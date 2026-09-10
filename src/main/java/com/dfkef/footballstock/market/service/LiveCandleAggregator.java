@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.market.service;
 
+import com.dfkef.footballstock.market.dto.LiveCandleSnapshot;
+import com.dfkef.footballstock.market.event.TradeExecutedEvent;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
@@ -10,7 +12,7 @@ import java.util.concurrent.ConcurrentMap;
 import org.springframework.stereotype.Service;
 
 /**
- * <h4>커밋된 체결을 선수·UTC 1분 구간별 메모리 봉으로 집계한다.</h4>
+ * <p><strong>커밋된 체결을 선수·UTC 1분 구간별 메모리 봉으로 집계한다.</strong></p>
  *
  * <p>체결 하나가 커밋될 때마다 집계 결과를 비우지 않는다.<br>
  * 같은 1분 안에 커밋된 여러 체결을 하나의 봉으로 계속 누적해야 하기 때문이다.</p>
@@ -31,7 +33,7 @@ public class LiveCandleAggregator {
             candleMapByPlayerId = new ConcurrentHashMap<>();
 
     /**
-     * <h4>체결 시각이 속한 1분봉을 갱신한다.</h4><br>
+     * <p><strong>체결 시각이 속한 1분봉을 갱신한다.</strong></p>
      * 늦게 도착한 체결도 현재 봉에 섞지 않고 원래 시간의 봉에 반영한다.<br>
      * 갱신 후 봉이 4개를 넘으면 가장 오래된 봉부터 제거한다.
      *
@@ -74,6 +76,21 @@ public class LiveCandleAggregator {
 
         return candleMap.entrySet().stream()
                 .map(entry -> entry.getValue().toSnapshot(playerId, entry.getKey()))
+                .toList();
+    }
+
+    /**
+     * 메모리에 남아 있는 모든 선수의 봉을 조회한다.
+     * 실시간 전송 계층이 변경된 봉을 찾을 때 사용하며 순서는 보장하지 않는다.
+     *
+     * @return 선수별 현재 봉과 최근 닫힌 봉 전체
+     */
+    public List<LiveCandleSnapshot> getAllSnapshots() {
+        return candleMapByPlayerId.entrySet().stream()
+                .flatMap(playerEntry -> playerEntry.getValue().entrySet().stream()
+                        .map(candleEntry -> candleEntry.getValue().toSnapshot(
+                                playerEntry.getKey(),
+                                candleEntry.getKey())))
                 .toList();
     }
 

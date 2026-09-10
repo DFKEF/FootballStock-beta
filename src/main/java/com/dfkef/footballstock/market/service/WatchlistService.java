@@ -9,15 +9,23 @@ import com.dfkef.footballstock.market.dto.WatchlistFolderResponse;
 import com.dfkef.footballstock.market.repository.WatchlistFolderItemRepository;
 import com.dfkef.footballstock.market.repository.WatchlistFolderRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
+import com.dfkef.footballstock.player.domain.Player;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 회원이 소유한 관심 폴더와 그 안의 종목을 관리한다. */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 @Transactional(readOnly = true)
 public class WatchlistService {
 
@@ -28,9 +36,36 @@ public class WatchlistService {
 
     /** 회원이 소유한 폴더를 사용자 지정 순서로 반환한다. */
     public List<WatchlistFolderResponse> getFolders(long memberId) {
-        return watchlistFolderRepository.findByMember_IdOrderBySortOrderAscIdAsc(memberId)
-                .stream()
-                .map(this::toResponse)
+        List<WatchlistFolder> folderList =
+                watchlistFolderRepository.findByMember_IdOrderBySortOrderAscIdAsc(memberId);
+        if (folderList.isEmpty()) {
+            return List.of();
+        }
+
+        // 폴더 항목과 선수 정보를 일괄 조회해 폴더 수만큼 쿼리가 늘어나는 일을 막는다.
+        List<Long> folderIdList = folderList.stream().map(WatchlistFolder::getId).toList();
+        List<WatchlistFolderItem> itemList = watchlistFolderItemRepository
+                .findByFolderIdInOrderByCreatedAtAscPlayerIdAsc(folderIdList);
+        List<Long> playerIdList = itemList.stream()
+                .map(WatchlistFolderItem::getPlayerId)
+                .distinct()
+                .toList();
+        Map<Long, Player> playerMap = playerRepository.findAllById(playerIdList).stream()
+                .collect(Collectors.toMap(Player::getId, Function.identity()));
+        Map<Long, List<WatchlistFolderResponse.Player>> playerResponseMap = new HashMap<>();
+        for (WatchlistFolderItem item : itemList) {
+            Player player = playerMap.get(item.getPlayerId());
+            if (player == null) {
+                continue;
+            }
+            playerResponseMap.computeIfAbsent(item.getFolderId(), ignored -> new ArrayList<>())
+                    .add(toPlayerResponse(player));
+        }
+
+        return folderList.stream()
+                .map(folder -> toResponse(
+                        folder,
+                        playerResponseMap.getOrDefault(folder.getId(), List.of())))
                 .toList();
     }
 
@@ -58,7 +93,8 @@ public class WatchlistService {
                         .name(name)
                         .sortOrder(lastFolder.getSortOrder() + 1)
                         .build());
-        return toResponse(folder);
+        log.info("Watchlist folder created. memberId={}, folderId={}", memberId, folder.getId());
+        return toResponse(folder, List.of());
     }
 
     /**
@@ -72,6 +108,7 @@ public class WatchlistService {
     public void renameFolder(long memberId, long folderId, String name) {
         WatchlistFolder folder = requireOwnedFolder(memberId, folderId);
         folder.rename(name);
+        log.info("Watchlist folder renamed. memberId={}, folderId={}", memberId, folderId);
     }
 
     /**
@@ -85,6 +122,33 @@ public class WatchlistService {
     public void changeFolderSortOrder(long memberId, long folderId, int sortOrder) {
         WatchlistFolder folder = requireOwnedFolder(memberId, folderId);
         folder.changeSortOrder(sortOrder);
+        log.info("Watchlist folder order changed. memberId={}, folderId={}, sortOrder={}",
+                memberId, folderId, sortOrder);
+    }
+
+    /**
+     * 한 PATCH 요청에 들어온 이름과 표시 순서를 같은 트랜잭션에서 변경한다.
+     *
+     * @param memberId 요청 회원 ID
+     * @param folderId 변경할 폴더 ID
+     * @param name 새 이름. 변경하지 않으면 null
+     * @param sortOrder 새 표시 순서. 변경하지 않으면 null
+     */
+    @Transactional
+    public void updateFolder(
+            long memberId,
+            long folderId,
+            String name,
+            Integer sortOrder
+    ) {
+        WatchlistFolder folder = requireOwnedFolder(memberId, folderId);
+        if (name != null) {
+            folder.rename(name);
+        }
+        if (sortOrder != null) {
+            folder.changeSortOrder(sortOrder);
+        }
+        log.info("Watchlist folder updated. memberId={}, folderId={}", memberId, folderId);
     }
 
     /**
@@ -100,6 +164,7 @@ public class WatchlistService {
         // 외래키로 연결된 관심 종목을 먼저 지운 뒤 폴더를 삭제한다.
         watchlistFolderItemRepository.deleteByFolderId(folderId);
         watchlistFolderRepository.delete(folder);
+        log.info("Watchlist folder deleted. memberId={}, folderId={}", memberId, folderId);
     }
 
     /** 소유한 폴더에 종목을 추가한다. 이미 들어 있으면 그대로 둔다. */
@@ -117,6 +182,8 @@ public class WatchlistService {
 
         watchlistFolderItemRepository.save(
                 WatchlistFolderItem.create(folderId, playerId, clock.instant()));
+        log.info("Player added to watchlist. memberId={}, folderId={}, playerId={}",
+                memberId, folderId, playerId);
     }
 
     /** 소유한 폴더에서 지정한 종목만 제거한다. */
@@ -125,6 +192,8 @@ public class WatchlistService {
         requireOwnedFolder(memberId, folderId);
         watchlistFolderItemRepository.deleteById(
                 new WatchlistFolderItemId(folderId, playerId));
+        log.info("Player removed from watchlist. memberId={}, folderId={}, playerId={}",
+                memberId, folderId, playerId);
     }
 
     private WatchlistFolder requireOwnedFolder(long memberId, long folderId) {
@@ -133,10 +202,23 @@ public class WatchlistService {
                         () -> new BusinessException(ErrorCode.WATCHLIST_FOLDER_NOT_FOUND));
     }
 
-    private WatchlistFolderResponse toResponse(WatchlistFolder folder) {
+    private WatchlistFolderResponse toResponse(
+            WatchlistFolder folder,
+            List<WatchlistFolderResponse.Player> playerList
+    ) {
         return new WatchlistFolderResponse(
                 folder.getId(),
                 folder.getName(),
-                folder.getSortOrder());
+                folder.getSortOrder(),
+                List.copyOf(playerList));
+    }
+
+    private WatchlistFolderResponse.Player toPlayerResponse(Player player) {
+        return new WatchlistFolderResponse.Player(
+                player.getId(),
+                player.getName(),
+                player.getPhotoUrl(),
+                player.getTeam(),
+                player.getPosition());
     }
 }

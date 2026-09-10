@@ -3,6 +3,9 @@ package com.dfkef.footballstock.feed.provider;
 import com.dfkef.footballstock.bot.engine.BotContextFactory;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.provider.dto.NormalizedEvent;
+import com.dfkef.footballstock.feed.provider.dto.ReplayRatingSnapshot;
+import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.service.EventIngestService;
 import com.dfkef.footballstock.feed.service.StatIngestService;
@@ -116,9 +119,9 @@ public class ReplayProvider implements MatchEventProvider {
                 .toList();
 
         // FT에 저장할 최종 스탯과 JSON에 명시한 평점 큐를 함께 읽는다.
-        List<MatchStatProvider.StatLine> finalStatLineList =
+        List<StatLine> finalStatLineList =
                 replayMatchStatProvider.readFromFixtureFile(externalFixtureId + ".json");
-        List<ReplayMatchStatProvider.ReplayRatingSnapshot> ratingSnapshotList =
+        List<ReplayRatingSnapshot> ratingSnapshotList =
                 replayMatchStatProvider.readRatingSnapshotList(externalFixtureId + ".json");
 
         // 경기를 LIVE로 열고, 이벤트·평점 두 큐가 모두 끝날 때까지 재생 대상으로 유지한다.
@@ -176,7 +179,7 @@ public class ReplayProvider implements MatchEventProvider {
 
             // 같은 시각이면 이벤트보다 평점이 먼저 도착하도록 평점 큐를 먼저 비운다.
             while (isDue(session.pendingRatingSnapshotList().peek(), elapsedMatchMinute)) {
-                ReplayMatchStatProvider.ReplayRatingSnapshot ratingSnapshot =
+                ReplayRatingSnapshot ratingSnapshot =
                         session.pendingRatingSnapshotList().poll();
                 if (ratingSnapshot == null) {
                     continue;
@@ -228,7 +231,7 @@ public class ReplayProvider implements MatchEventProvider {
     }
 
     /** JSON 평점은 명시한 경기 분에 이벤트보다 먼저 공급한다. */
-    private boolean isDue(ReplayMatchStatProvider.ReplayRatingSnapshot snapshot, long elapsedMatchMinute) {
+    private boolean isDue(ReplayRatingSnapshot snapshot, long elapsedMatchMinute) {
         return snapshot != null && snapshot.minute() <= elapsedMatchMinute;
     }
 
@@ -240,8 +243,8 @@ public class ReplayProvider implements MatchEventProvider {
      */
     private record ReplaySession(
             Deque<NormalizedEvent> pendingEventList,
-            Deque<ReplayMatchStatProvider.ReplayRatingSnapshot> pendingRatingSnapshotList,
-            List<MatchStatProvider.StatLine> finalStatLineList,
+            Deque<ReplayRatingSnapshot> pendingRatingSnapshotList,
+            List<StatLine> finalStatLineList,
             Instant startedAt,
             int speedMultiplier
     ) {

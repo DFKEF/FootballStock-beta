@@ -1,6 +1,14 @@
 package com.dfkef.footballstock.bot.engine;
 
 import com.dfkef.footballstock.bot.domain.BotConfig;
+import com.dfkef.footballstock.bot.dto.BotContext;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.AssetSnapshot;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.EventSnapshot;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.PlayerAlphaKey;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingKey;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingSnapshot;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot;
+import com.dfkef.footballstock.bot.dto.BotVisibleEvent;
 import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
 import com.dfkef.footballstock.bot.strategy.BotStrategy;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
@@ -8,7 +16,6 @@ import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
 import com.dfkef.footballstock.global.common.MarketConfigService;
-import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
@@ -35,7 +42,16 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-/** 봇의 틱 공통 데이터를 한 번 읽고, 반응 지연을 적용해 {@link BotContext}를 만든다 (D31). */
+/**
+ * 봇 엔진 한 틱의 공통 데이터를 한 번 읽고, 봇별 반응 지연을 적용해 {@link BotContext}를 만든다.
+ * <p>
+ * {@link #loadTickSnapshot(List)}는 지갑·재고·가격·이벤트·평점을 공통 스냅샷으로 묶는다.
+ * {@link #create(BotConfig, TickSnapshot)}는 그 스냅샷에서 봇 하나가 이번 틱에 볼 수 있는
+ * 데이터만 골라낸다. 이렇게 나누면 봇 수만큼 같은 DB 조회를 반복하지 않는다.
+ * <p>
+ * 이벤트와 평점의 노출 여부, 평점 워터마크는 틱 사이에 이어져야 하므로 이 Factory의
+ * 메모리 상태로 관리한다. 종료 경기의 평점 상태는 마지막 반응 시간을 보장한 뒤 제거한다.
+ */
 @Component
 public class BotContextFactory {
 
@@ -67,6 +83,19 @@ public class BotContextFactory {
     private final Map<WatermarkKey, Integer> sellWatermarkMilliMap = new ConcurrentHashMap<>();
     private final Map<Long, Deque<Long>> referencePriceHistoryMap = new HashMap<>();
 
+    /**
+     * 봇 컨텍스트가 사용하는 저장소·계산기와 서버 기동 시각을 초기화한다.
+     *
+     * @param eventRepository 활성 경기 이벤트와 뉴스 조회 저장소
+     * @param dividendPayoutRepository 정산된 경기 기대치 이력 조회 저장소
+     * @param tradeRepository 선수별 기준 체결가 조회 저장소
+     * @param holdingRepository 봇 보유 수량 조회 저장소
+     * @param walletRepository 봇 가용 현금 조회 저장소
+     * @param marketConfigService 현재 수수료율 조회 서비스
+     * @param botExpectationCalculator VALUE 전략 기대치 계산기
+     * @param objectMapper 전략 JSON 파라미터 파서
+     * @param clock 틱 시각과 서버 기동 시각을 고정할 시계
+     */
     public BotContextFactory(
             PlayerMatchEventRepository eventRepository,
             DividendPayoutRepository dividendPayoutRepository,
@@ -93,6 +122,12 @@ public class BotContextFactory {
     /**
      * 한 틱에서 모든 봇이 공유할 지갑·재고·현재 기준가·틱 가격 이력·활성 이벤트와 E[s]를 읽는다.
      * E[s]는 정산 경기·활성 뉴스 이력을 T0에 고정한 시각 기준으로 한 번만 fold한다.
+     * <p>
+     * 이 메서드가 만든 스냅샷의 {@code now}를 모든 봇이 공유하므로, 같은 틱 안에서
+     * 시각이 흐르더라도 반응 지연 판정 결과가 달라지지 않는다.
+     *
+     * @param activeBotList 이번 틱에 평가할 활성 봇 목록
+     * @return 봇별 {@link #create(BotConfig, TickSnapshot)}가 DB 재조회 없이 사용할 공통 입력
      */
     @Transactional(readOnly = true)
     public TickSnapshot loadTickSnapshot(List<BotConfig> activeBotList) {
@@ -213,7 +248,17 @@ public class BotContextFactory {
         );
     }
 
-    /** 공유 스냅샷에서 봇 하나가 이번 틱에 처음 볼 데이터만 조립한다. */
+    /**
+     * 공유 스냅샷에서 봇 하나가 이번 틱에 처음 볼 데이터만 조립한다.
+     * <p>
+     * 평점과 이벤트마다 {@code receivedAt + latency + deterministic jitter <= snapshot.now}
+     * 조건을 적용한다. 이미 본 입력은 다시 넣지 않으며, 같은 봇·같은 입력에는 같은 지터가
+     * 계산돼 재실행 결과가 달라지지 않는다.
+     *
+     * @param botConfig 담당 선수와 전략 파라미터가 포함된 봇 설정
+     * @param snapshot 이번 틱에서 모든 봇이 공유하는 입력
+     * @return 전략이 바로 평가할 수 있도록 평탄화한 봇 컨텍스트
+     */
     public BotContext create(BotConfig botConfig, TickSnapshot snapshot) {
         // 담당 종목과 전략 파라미터에서 이 봇의 식별자·반응 지연을 확정한다.
         long botId = botConfig.getBotId();
@@ -348,7 +393,19 @@ public class BotContextFactory {
         );
     }
 
-    /** provider가 받은 팀·평점 스냅샷을 자연키별 이력으로 공급한다. */
+    /**
+     * provider가 받은 선수 팀·평점 스냅샷을 봇 반응용 메모리 이력에 추가한다.
+     * <p>
+     * 키는 경기·선수·스냅샷 ID 조합이다. 같은 키가 다시 오면 최초 값만 유지한다.
+     * FT 뒤 정리 대기 상태가 된 경기에는 새 스냅샷을 추가하지 않는다.
+     *
+     * @param fixtureId 내부 경기 ID
+     * @param externalPlayerId API 공급자의 선수 번호
+     * @param externalTeamId 해당 스냅샷에서 선수가 속한 팀 번호
+     * @param ratingMilli 선수 평점 × 1,000. 평점이 없으면 {@code null}
+     * @param ratingSnapshotId 같은 외부 스냅샷을 식별하는 결정론적 자연키
+     * @param receivedAt provider가 이 스냅샷을 받은 시각
+     */
     public void updateRating(
             long fixtureId,
             long externalPlayerId,
@@ -368,7 +425,18 @@ public class BotContextFactory {
         ratingMap.putIfAbsent(key, new RatingSnapshot(externalTeamId, ratingMilli, receivedAt));
     }
 
-    /** 이전 호출부 호환용 — 새 공급 경로는 반드시 자연키를 명시한다. */
+    /**
+     * 스냅샷 ID를 받지 않는 기존 공급 경로용 오버로드.
+     * <p>
+     * 경기·선수·수신 시각으로 호환용 키를 만든다. 새 공급 경로는 중복 판정을 명확히
+     * 하기 위해 스냅샷 ID를 직접 넘기는 오버로드를 사용한다.
+     *
+     * @param fixtureId 내부 경기 ID
+     * @param externalPlayerId API 공급자의 선수 번호
+     * @param externalTeamId 해당 스냅샷에서 선수가 속한 팀 번호
+     * @param ratingMilli 선수 평점 × 1,000. 평점이 없으면 {@code null}
+     * @param receivedAt provider가 이 스냅샷을 받은 시각
+     */
     public void updateRating(
             long fixtureId,
             long externalPlayerId,
@@ -385,12 +453,28 @@ public class BotContextFactory {
                 receivedAt);
     }
 
-    /** FT 뒤 마지막 스냅샷의 지연 노출을 위해 55초 뒤 정리 대상으로 표시한다. */
+    /**
+     * FT 뒤 마지막 평점 스냅샷을 55초 동안 유지한 뒤 정리 대상으로 표시한다.
+     * <p>
+     * FT 트랜잭션이 끝나자마자 지우면 반응 지연과 지터가 있는 봇은 마지막 평점을 한 번도
+     * 보지 못할 수 있다. 실제 제거는 이후 {@link #loadTickSnapshot(List)}가 시작될 때
+     * 보존 시각이 지난 경기를 확인하면서 수행한다.
+     *
+     * @param fixtureId 종료된 내부 경기 ID
+     * @param finishedAt 마지막 스냅샷을 받은 폴링 회차의 고정 시각
+     */
     public void markFixtureClosing(long fixtureId, Instant finishedAt) {
         closingFixtureCleanupAtMap.putIfAbsent(fixtureId, finishedAt.plus(CLOSED_FIXTURE_RETENTION));
     }
 
-    /** VOID 경기처럼 노출할 마지막 스냅샷이 없는 경우 즉시 제거한다. */
+    /**
+     * 경기 하나에 속한 평점·노출 기록·워터마크를 봇 메모리에서 즉시 제거한다.
+     * <p>
+     * 마지막 평점을 노출할 필요가 없는 {@code VOID} 경기와, FT 보존 시간이 끝난 경기에
+     * 사용한다. DB의 경기·이벤트·스탯 행은 삭제하지 않는다.
+     *
+     * @param fixtureId 메모리 상태를 제거할 내부 경기 ID
+     */
     public void clearFixture(long fixtureId) {
         ratingMap.keySet().removeIf(key -> key.fixtureId() == fixtureId);
         seenRatingKeySetMap.values().forEach(seen -> seen.removeIf(key -> key.fixtureId() == fixtureId));
@@ -597,8 +681,6 @@ public class BotContextFactory {
         );
     }
 
-    public record PlayerAlphaKey(long playerId, int alphaBp) {
-    }
 
     private record ExpectationInput(long es0BaselineMilli, NewsFactorMilli newsFactorMilli) {
     }
@@ -634,44 +716,6 @@ public class BotContextFactory {
         private static ExpectationHistory news(Instant occurredAt, long id, EventType eventType) {
             return new ExpectationHistory(occurredAt, false, id, null, eventType);
         }
-    }
-
-    public record TickSnapshot(
-            Instant now,
-            Map<Long, AssetSnapshot> assetMap,
-            Map<Long, Long> referencePriceMap,
-            Map<Long, List<Long>> referencePriceHistoryMap,
-            Map<Long, Long> listingPriceMap,
-            List<EventSnapshot> activeEventList,
-            Map<PlayerAlphaKey, Long> esRelativeMilliMap,
-            Map<RatingKey, RatingSnapshot> ratingMap,
-            int feeRateBp
-    ) {
-
-    }
-    public record AssetSnapshot(long balanceUnit, long quantity) {
-    }
-
-    public record EventSnapshot(
-            long eventId,
-            Long fixtureId,
-            Long playerId,
-            EventType eventType,
-            Long externalPlayerId,
-            Long externalTeamId,
-            EventType supersededEventType,
-            Long supersededExternalPlayerId,
-            Instant receivedAt
-    ) {
-    }
-
-    public record RatingKey(long fixtureId, long externalPlayerId, String ratingSnapshotId) {
-        public RatingKey(long fixtureId, long externalPlayerId) {
-            this(fixtureId, externalPlayerId, "legacy");
-        }
-    }
-
-    public record RatingSnapshot(Long externalTeamId, Integer ratingMilli, Instant receivedAt) {
     }
 
     private record BotPlayerKey(long botId, long playerId) {

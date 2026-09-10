@@ -9,6 +9,18 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface FixtureListedPlayerRepository
         extends JpaRepository<FixtureListedPlayer, FixtureListedPlayerId> {
 
-    /** 그 경기의 배당 대상 명단을 선수 오름차순으로 조회한다 — 결장 행 생성 순서를 고정한다. */
+    /**
+     * 경기의 배당 대상 명단을 선수 ID 오름차순으로 조회한다.
+     *
+     * @param fixtureId 내부 경기 ID
+     * @return 결장 행 생성과 선수별 정산 순서가 고정된 명단
+     */
     List<FixtureListedPlayer> findByFixtureIdOrderByPlayerIdAsc(long fixtureId);
+
+    /**
+     * 자동 일정 재동기화 전에 한 경기의 기존 대상 명단을 비운다.
+     *
+     * @param fixtureId 명단을 다시 만들 내부 경기 ID
+     */
+    void deleteByFixtureId(long fixtureId);
 }

@@ -3,13 +3,14 @@ package com.dfkef.footballstock.market.service;
 import com.dfkef.footballstock.market.domain.Order;
 import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.domain.Trade;
+import com.dfkef.footballstock.market.event.TradeExecutedEvent;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
-
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
@@ -21,6 +22,7 @@ import org.springframework.stereotype.Component;
  * {@code @Transactional}을 붙이지 않는다. 트랜잭션의 주인은 항상 {@code OrderService}다.
  */
 @Component
+@Slf4j
 public class MatchingEngine {
 
     private final OrderRepository orderRepository;
@@ -165,6 +167,10 @@ public class MatchingEngine {
                     now));
         }
 
+        if (!executedTradeList.isEmpty()) {
+            log.info("Order matching completed. orderId={}, playerId={}, tradeCount={}",
+                    incoming.getId(), incoming.getPlayer().getId(), executedTradeList.size());
+        }
         return executedTradeList;
     }
 }

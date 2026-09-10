@@ -26,9 +26,9 @@ import lombok.NoArgsConstructor;
  * {@code /fixtures/lineups}는 선발·교체만 주므로 명단에서 아예 빠진 상장 선수를
  * 잡지 못한다. 결장 사실 자체가 응답에 없는 것이 문제라 더 파싱해도 해결되지 않는다.
  * <p>
- * <b>생성 시점은 소스마다 다르다</b> — API-Football은 관리자가 경기를 등록할 때 그
- * 경기에 해당하는 상장 선수만 지정하고, 리플레이는 픽스처 JSON의 {@code stats} 명단으로
- * 만들고, 수기는 관리자가 입력한다.
+ * <b>생성 시점은 소스마다 다르다</b> — API-Football은 현재 소속 팀과 지원 일정을
+ * 대조해 그 경기에 해당하는 상장 선수만 넣고, 리플레이는 픽스처 JSON의 {@code stats}
+ * 명단으로 만들며, 수기는 관리자가 입력한다.
  * <p>
  * 연관관계 매핑 대신 스칼라 ID를 쓴다 — {@code PlayerMatchStat}과 같은 이유로,
  * 이 행에서 {@code Fixture}·{@code Player} 객체로 타고 갈 일이 없다.

@@ -1,6 +1,5 @@
 package com.dfkef.footballstock.user.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -12,6 +11,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import com.dfkef.footballstock.global.auth.JwtTokenProvider;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.market.repository.WatchlistFolderRepository;
 import com.dfkef.footballstock.global.error.ErrorCode;
@@ -20,6 +21,7 @@ import com.dfkef.footballstock.user.domain.Role;
 import com.dfkef.footballstock.user.dto.LoginRequest;
 import com.dfkef.footballstock.user.dto.SignupRequest;
 import com.dfkef.footballstock.user.repository.MemberRepository;
+import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -27,29 +29,15 @@ import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * {@link AuthService#signup}·{@link AuthService#login} 스펙 테스트 (TDD RED).
  * <p>
  * 테스트 전용 운영 메서드에 의존하던 중복 {@code AuthServiceTest}는 제거하고, 이 파일에
  * 가입 검증·저장 규칙 (§3.1), 중복 이메일/닉네임, 로그인 실패(LOGIN_FAILED)를 보관한다.
- * <p>
- * <b>추가할 케이스 (현재 시그니처로 불가능 — 의존성 주입 후 작성):</b>
- * <ul>
- *   <li>가입 시 Wallet 생성(balance 0) + 시드머니 100,000pt 지급이
- *       {@code AccountTransactionService.record(reason=SEED, BONUS_POOL → USER)}로만
- *       기록되는지 (§4.3 — 잔액 직접 세팅 금지, Σ=0). 현재 생성자에
- *       {@code WalletRepository}·{@code AccountTransactionService}가 없다</li>
- *   <li>비밀번호가 해시로 저장·대조되는지의 정밀 검증 — {@code PasswordEncoder} 주입 후
- *       {@code encoder.encode}/{@code matches} 호출 verify</li>
- *   <li>로그인 성공 시 JWT 발급({@code TokenResponse.accessToken}) —
- *       {@code JwtTokenProvider}·{@code PasswordEncoder} 주입 후, "올바른 비밀번호"를
- *       encoder 목으로 정의할 수 있어야 성공 경로를 준비할 수 있다</li>
- *   <li>닉네임 중복의 전용 에러 코드 — 현재 {@code ErrorCode}에 DUPLICATE_NICKNAME이
- *       없다. 상수 추가 후 코드 단언 강화</li>
- * </ul>
  */
-@Disabled("7단계: 회원가입·로그인·비밀번호 해시 구현 후 활성화")
 class AuthServiceSpecTest {
 
     private static final Instant NOW = Instant.parse("2026-07-23T09:00:00Z");
@@ -58,14 +46,32 @@ class AuthServiceSpecTest {
 
     private final MemberRepository memberRepository = mock(MemberRepository.class);
     private final WatchlistFolderRepository watchlistFolderRepository = mock(WatchlistFolderRepository.class);
+    private final WalletRepository walletRepository = mock(WalletRepository.class);
+    private final PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
+    private final JwtTokenProvider jwtTokenProvider = mock(JwtTokenProvider.class);
+    private final AccountTransactionService accountTransactionService =
+            mock(AccountTransactionService.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-    private final AuthService service = new AuthService(memberRepository, watchlistFolderRepository, clock);
+    private final AuthService service = new AuthService(
+            memberRepository,
+            watchlistFolderRepository,
+            walletRepository,
+            passwordEncoder,
+            jwtTokenProvider,
+            accountTransactionService,
+            clock);
 
     /** 중복 검사가 exists 계열이든 findByEmail이든 같은 결과가 나오도록 둘 다 스텁한다. */
     private void givenNoDuplicates() {
         when(memberRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(memberRepository.existsByNickname("gunho")).thenReturn(false);
         when(memberRepository.findByEmail(EMAIL)).thenReturn(Optional.empty());
+        when(passwordEncoder.encode(RAW_PASSWORD)).thenReturn("encoded-password");
+        when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(invocation -> {
+            Member member = invocation.getArgument(0);
+            ReflectionTestUtils.setField(member, "id", 1L);
+            return member;
+        });
     }
 
     @Test
@@ -79,7 +85,7 @@ class AuthServiceSpecTest {
 
         // then
         ArgumentCaptor<Member> captor = ArgumentCaptor.forClass(Member.class);
-        verify(memberRepository).save(captor.capture());
+        verify(memberRepository).saveAndFlush(captor.capture());
         Member saved = captor.getValue();
         assertEquals(EMAIL, saved.getEmail());
         assertEquals("gunho", saved.getNickname());
@@ -108,7 +114,7 @@ class AuthServiceSpecTest {
                 () -> service.signup(new SignupRequest(EMAIL, RAW_PASSWORD, "gunho")));
         assertEquals(ErrorCode.DUPLICATE_EMAIL, ex.getErrorCode());
         // 예외로 끝났으면 회원도, 지갑도 만들어지면 안 된다 (@Transactional 롤백 대상)
-        verify(memberRepository, never()).save(any(Member.class));
+        verify(memberRepository, never()).saveAndFlush(any(Member.class));
     }
 
     @Test
@@ -119,10 +125,11 @@ class AuthServiceSpecTest {
         when(memberRepository.findByEmail(EMAIL)).thenReturn(Optional.empty());
         when(memberRepository.existsByNickname("gunho")).thenReturn(true);
 
-        // when · then — 전용 에러 코드는 ErrorCode에 아직 없어(javadoc 참조) 타입만 단언한다
-        assertThrows(BusinessException.class,
+        // when · then
+        BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.signup(new SignupRequest(EMAIL, RAW_PASSWORD, "gunho")));
-        verify(memberRepository, never()).save(any(Member.class));
+        assertEquals(ErrorCode.DUPLICATE_NICKNAME, ex.getErrorCode());
+        verify(memberRepository, never()).saveAndFlush(any(Member.class));
     }
 
     @Test
@@ -145,6 +152,8 @@ class AuthServiceSpecTest {
         // given — 저장된 해시는 올바른 비밀번호의 해시라고 가정하고, 다른 비밀번호로 시도
         Member member = new Member(EMAIL, "ENCODED(correct-password)", "gunho", Role.USER, NOW);
         when(memberRepository.findByEmail(EMAIL)).thenReturn(Optional.of(member));
+        when(passwordEncoder.matches(
+                "totally-wrong-password", member.getPasswordHash())).thenReturn(false);
 
         // when · then
         BusinessException ex = assertThrows(BusinessException.class,

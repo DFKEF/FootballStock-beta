@@ -1,17 +1,15 @@
 package com.dfkef.footballstock.feed.service;
 
-import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
-import com.dfkef.footballstock.economy.service.FixtureWeightCalculator.WeightPair;
 import com.dfkef.footballstock.feed.domain.Fixture;
-import com.dfkef.footballstock.feed.domain.FixtureStatus;
-import com.dfkef.footballstock.feed.provider.FixtureOddsProvider.OddsQuote;
+import com.dfkef.footballstock.feed.dto.FixtureDraft;
 import com.dfkef.footballstock.feed.provider.ManualFixtureOddsProvider;
-import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
 import java.time.Clock;
-import java.time.Instant;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,11 +23,11 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class ManualSyncService implements FixtureSyncService {
 
-    private final FixtureRepository fixtureRepository;
+    private final FixtureSaveService fixtureSaveService;
     private final ManualFixtureOddsProvider manualFixtureOddsProvider;
-    private final FixtureWeightCalculator fixtureWeightCalculator;
     private final Clock clock;
 
     @Override
@@ -40,8 +38,7 @@ public class ManualSyncService implements FixtureSyncService {
     /**
      * {@inheritDoc}
      * <p>
-     * 같은 정본 번호 재등록(예: API 장애로 수동 전환하며 이미 있는 경기를
-     * 다시 입력)은 UNIQUE 위반으로 시끄럽게 실패한다 — 의도된 동작 (§5).
+     * 공통 계약용 입구다. REST 경로는 odds를 함께 받는 {@link #registerFixture(FixtureDraft, OddsQuote)}를 쓴다.
      */
     @Override
     @Transactional
@@ -51,40 +48,33 @@ public class ManualSyncService implements FixtureSyncService {
             throw new BusinessException(ErrorCode.INVALID_FIXTURE);
         }
 
-        Fixture fixture = fixtureRepository.save(Fixture.builder()
-                .provider(sourceKey())
-                .externalFixtureId(draft.externalFixtureId())
-                .competition(draft.competition())
-                .homeTeam(draft.homeTeam())
-                .awayTeam(draft.awayTeam())
-                .kickoffAt(draft.kickoffAt())
-                .status(FixtureStatus.SCHEDULED)
-                .build());
-
-        return fixture.getId();
+        return fixtureSaveService.register(
+                sourceKey(), draft, draft.kickoffAt(), Optional.empty(), null).getId();
     }
 
-    /** 관리자가 입력한 1X2 odds를 홈·원정 {@code w}와 함께 킥오프 전에 고정한다. */
+    /**
+     * 수기 경기를 등록하고, 같은 트랜잭션에서 관리자가 입력한 1X2 odds를 {@code w}와 함께 동결한다.
+     * <p>
+     * 같은 정본 번호 재등록(예: API 장애로 수동 전환하며 이미 있는 경기를
+     * 다시 입력)은 UNIQUE 위반으로 시끄럽게 실패한다 — 의도된 동작 (§5).
+     *
+     * @param draft 정규화된 경기 정보
+     * @param odds 관리자가 확인한 홈 승·무승부·원정 승 배당률. 필수값
+     * @return 생성된 fixture ID
+     */
     @Transactional
-    public void snapshotOdds(long fixtureId, OddsQuote odds) {
-        Fixture fixture = fixtureRepository.findWithLockById(fixtureId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.FIXTURE_NOT_FOUND));
+    public long registerFixture(FixtureDraft draft, OddsQuote odds) {
+        if (odds == null) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+        validateDraft(draft);
+        if (!draft.kickoffAt().isAfter(clock.instant())) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
 
-        WeightPair weightPair = fixtureWeightCalculator.calculate(
-                odds.homeWinOddsMilli(),
-                odds.drawOddsMilli(),
-                odds.awayWinOddsMilli()
-        );
-        Instant now = clock.instant();
-
-        fixture.snapshotOdds(
-                odds.homeWinOddsMilli(),
-                odds.drawOddsMilli(),
-                odds.awayWinOddsMilli(),
-                weightPair.homeWeightMilli(),
-                weightPair.awayWeightMilli(),
-                manualFixtureOddsProvider.providerKey(),
-                now
-        );
+        Fixture fixture = fixtureSaveService.register(
+                sourceKey(), draft, draft.kickoffAt(),
+                Optional.of(odds), manualFixtureOddsProvider.providerKey());
+        return fixture.getId();
     }
 }

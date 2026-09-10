@@ -1,21 +1,32 @@
 package com.dfkef.footballstock.feed.api;
 
+import com.dfkef.footballstock.feed.dto.ApiFootballFixtureRegisterRequest;
+import com.dfkef.footballstock.feed.dto.FixtureDraft;
+import com.dfkef.footballstock.feed.dto.ManualFixtureRegisterRequest;
+import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
 import com.dfkef.footballstock.feed.service.APIbasedSyncService;
 import com.dfkef.footballstock.feed.service.FixtureSettlementService;
-import com.dfkef.footballstock.feed.service.FixtureSyncService.FixtureDraft;
 import com.dfkef.footballstock.feed.service.ManualSyncService;
+import com.dfkef.footballstock.global.config.OpenApiConfig;
+import com.dfkef.footballstock.player.domain.MatchSide;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** 관리자가 경기를 등록하고 정산 상태를 관리하는 API. */
 @RestController
 @RequestMapping("/api/admin/fixtures")
 @RequiredArgsConstructor
+@Tag(name = "관리자 - 경기", description = "경기 등록과 배당 정산 보류 관리")
+@SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)
 public class AdminFixtureController {
 
     private final ManualSyncService manualSyncService;
@@ -25,26 +36,34 @@ public class AdminFixtureController {
     /**
      * 수기 운영할 경기를 등록한다 — {@code ManualSyncService}의 REST 입구.
      * <p>
-     * {@link ManualSyncService#registerFixture}로 위임하고 생성된 fixture ID를 반환한다.
+     * {@link ManualSyncService#registerFixture(FixtureDraft, OddsQuote)}로 위임하고 생성된 fixture ID를 반환한다.
+     * 경기 정보와 킥오프 전 odds를 한 요청으로 받아 같은 트랜잭션에서 동결한다 (§5.5).
      * 같은 정본 번호 재등록은 UNIQUE 위반으로 실패한다 — 조용히 덮어쓰지 않는다 (§5).
      *
-     * @param draft 등록할 경기 정보 (정본 번호·대회·팀·킥오프)
+     * @param request 등록할 경기 정보 (정본 번호·대회·팀·킥오프)와 1X2 odds
      * @return 생성된 fixture ID
      */
-    @PostMapping("/manual")
-    public long registerManualFixture(@RequestBody FixtureDraft draft) {
-        return manualSyncService.registerFixture(draft);
+    @PostMapping("/register/manual")
+    @Operation(summary = "수기 경기 등록", description = "관리자가 직접 운영할 경기를 배당률과 함께 등록합니다.")
+    public long registerManualFixture(@RequestBody ManualFixtureRegisterRequest request) {
+        return manualSyncService.registerFixture(request.draft(), request.odds());
     }
 
     /**
-     * 알려진 API-Football 경기를 라이브 폴링 대상으로 등록한다.
+     * 자동 수집에서 빠진 API-Football 경기와 초기 배당 대상 명단을 등록한다.
+     * <p>
+     * 관리자는 경기 번호와 선수별 홈·원정만 지정한다. 대진·대회·팀 번호·킥오프는
+     * API-Football에서 조회하며, 새 경기와 명단은 같은 트랜잭션에서 저장한다.
      *
-     * @param draft 등록할 경기 정보
-     * @return 생성된 fixture ID
+     * @param request API-Football 경기 번호와 초기 배당 대상 명단
+     * @return 새로 등록했거나 기존에 존재하던 fixture ID
      */
-    @PostMapping("/api-football")
-    public long registerApiFootballFixture(@RequestBody FixtureDraft draft) {
-        return apiBasedSyncService.registerFixture(draft);
+    @PostMapping("/register/api")
+    @Operation(summary = "API-Football 경기 등록", description = "경기 번호로 공식 정보를 조회하고 초기 배당 대상 명단과 함께 등록합니다.")
+    public long registerApiFootballFixture(
+            @RequestBody ApiFootballFixtureRegisterRequest request
+    ) {
+        return apiBasedSyncService.registerFixture(request);
     }
 
     /**
@@ -53,6 +72,7 @@ public class AdminFixtureController {
      * @param fixtureId 정산을 보류할 경기 ID
      */
     @PostMapping("/{fixtureId}/settlement-hold")
+    @Operation(summary = "배당 정산 보류", description = "종료 경기의 피드 검토가 끝날 때까지 배당 정산을 보류합니다.")
     public void holdSettlement(@PathVariable long fixtureId) {
         fixtureSettlementService.holdSettlement(fixtureId);
     }
@@ -63,7 +83,28 @@ public class AdminFixtureController {
      * @param fixtureId 정산 보류를 해제할 경기 ID
      */
     @DeleteMapping("/{fixtureId}/settlement-hold")
+    @Operation(summary = "배당 정산 보류 해제", description = "검토가 끝난 경기를 다시 정산 대상으로 돌립니다.")
     public void releaseSettlementHold(@PathVariable long fixtureId) {
         fixtureSettlementService.releaseSettlementHold(fixtureId);
+    }
+
+    /**
+     * 종료 처리에서 빠진 선수 한 명을 기존 경기 명단과 배당 처리에 보완한다.
+     * <p>
+     * 경기 전체를 다시 종료 처리하지 않는다. 이미 지급된 선수는 기존 결과를 유지하고,
+     * 아직 지급되지 않은 선수만 기존 스탯과 경기 종료 시점의 지급 대상 수량을 사용한다.
+     *
+     * @param fixtureId 보완할 내부 경기 ID
+     * @param playerId 보완할 내부 선수 ID
+     * @param teamSide 해당 경기에서 선수의 홈·원정 구분
+     */
+    @PostMapping("/{fixtureId}/players/{playerId}/supplement")
+    @Operation(summary = "누락 선수 보완", description = "종료 경기에서 빠진 선수 한 명의 명단과 배당 처리를 보완합니다.")
+    public void supplementPlayer(
+            @PathVariable long fixtureId,
+            @PathVariable long playerId,
+            @RequestParam MatchSide teamSide
+    ) {
+        fixtureSettlementService.supplementPlayer(fixtureId, playerId, teamSide);
     }
 }

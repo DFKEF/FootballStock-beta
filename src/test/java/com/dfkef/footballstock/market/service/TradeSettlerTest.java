@@ -24,6 +24,7 @@ import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Member;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import java.util.Optional;
 import java.lang.reflect.Constructor;
 import java.util.List;
@@ -230,17 +231,17 @@ class TradeSettlerTest {
         );
         verify(trade).recordSellerCostBasis(50_000_000L);
 
-        ArgumentCaptor<List<AccountTransactionService.EntryLine>> transactionCaptor =
+        ArgumentCaptor<List<EntryLine>> transactionCaptor =
                 ArgumentCaptor.forClass(List.class);
         verify(accountTransactionService).record(eq(99L), transactionCaptor.capture());
-        List<AccountTransactionService.EntryLine> lines = transactionCaptor.getValue();
+        List<EntryLine> lines = transactionCaptor.getValue();
 
         assertAll(
                 () -> assertEquals(5, lines.size()),
                 () -> assertEquals(0L, lines.stream()
-                        .mapToLong(AccountTransactionService.EntryLine::cashDelta).sum()),
+                        .mapToLong(EntryLine::cashDelta).sum()),
                 () -> assertEquals(0L, lines.stream()
-                        .mapToLong(AccountTransactionService.EntryLine::shareDelta).sum()),
+                        .mapToLong(EntryLine::shareDelta).sum()),
                 () -> assertEquals(TransactionReason.TRADE, lines.get(0).reason()),
                 () -> assertEquals(AccountType.USER, lines.get(0).accountType()),
                 () -> assertEquals(-50_000_000L, lines.get(0).cashDelta()),
@@ -261,10 +262,10 @@ class TradeSettlerTest {
 
         settler.settle(tradeOf(100L), buyOrder, sellOrder, 5_000L, 10L);
 
-        ArgumentCaptor<List<AccountTransactionService.EntryLine>> transactionCaptor =
+        ArgumentCaptor<List<EntryLine>> transactionCaptor =
                 ArgumentCaptor.forClass(List.class);
         verify(accountTransactionService).record(eq(100L), transactionCaptor.capture());
-        List<AccountTransactionService.EntryLine> lines = transactionCaptor.getValue();
+        List<EntryLine> lines = transactionCaptor.getValue();
 
         assertAll(
                 () -> assertEquals(-125_000L, lines.get(2).cashDelta()),

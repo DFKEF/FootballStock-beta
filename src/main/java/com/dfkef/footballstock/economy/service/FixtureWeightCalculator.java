@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.economy.service;
 
+import com.dfkef.footballstock.economy.dto.WeightPair;
 import org.springframework.stereotype.Component;
 
 /**
@@ -25,8 +26,6 @@ public class FixtureWeightCalculator {
      * @param homeWeightMilli 홈팀 {@code w × 1,000} — 범위 [500, 2000]
      * @param awayWeightMilli 원정팀 {@code w × 1,000}
      */
-    public record WeightPair(long homeWeightMilli, long awayWeightMilli) {
-    }
 
     /**
      * 1X2 odds에서 홈·원정 팀별 {@code w}를 계산한다.

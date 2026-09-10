@@ -14,6 +14,17 @@ spring:
     username: ${DB_USERNAME:footballstock}
     # 값을 여기 적지 않는다. application-local.yml 또는 환경변수 DB_PASSWORD로 주입.
     password: ${DB_PASSWORD:}
+  servlet:
+    multipart:
+      # 서비스 검증 전에 Spring이 같은 업로드 상한을 적용한다.
+      max-file-size: 5MB
+      # multipart 경계 문자열의 크기를 고려해 파일 상한보다 조금 크게 둔다.
+      max-request-size: 6MB
+  task:
+    scheduling:
+      # 외부 API 동기화가 진행돼도 봇·라이브 폴링·정산 스케줄이 함께 실행될 수 있게 한다.
+      pool:
+        size: 4
 
 api-football:
   base-url: https://v3.football.api-sports.io
@@ -23,3 +34,15 @@ api-football:
   # 키 없이도 뜨게 하려면 그 Bean을 지연 생성으로 바꿔야 한다 — 대신 CI·부팅 테스트에
   # 이 키가 필요해진다.
   key: ${API_FOOTBALL_KEY:}
+
+jwt:
+  # openssl rand -base64 32로 만든 최소 256bit 키를 로컬 설정이나 환경변수에서 주입한다.
+  secret: ${JWT_SECRET:}
+  # Access Token은 기본 1시간, 일반 회원용 Refresh Token은 기본 14일이다.
+  access-expiration-seconds: ${JWT_ACCESS_EXPIRATION_SECONDS:3600}
+  refresh-expiration-seconds: ${JWT_REFRESH_EXPIRATION_SECONDS:1209600}
+
+file:
+  # 실제 이미지 저장소와 공개 URL은 아직 정하지 않았다.
+  profile-img: /unknown
+  config-file: /unknown

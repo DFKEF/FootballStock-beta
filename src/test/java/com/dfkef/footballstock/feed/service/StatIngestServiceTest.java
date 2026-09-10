@@ -9,7 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
-import com.dfkef.footballstock.feed.provider.MatchStatProvider.StatLine;
+import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerMatchStat;
@@ -83,7 +83,7 @@ class StatIngestServiceTest {
                 .thenReturn(List.of(listed(ABSENT_PLAYER_ID, MatchSide.AWAY)));
 
         // when
-        service.ingest(FIXTURE_ID, List.of());
+        service.ingest(FIXTURE_ID, List.of(statLine(0, 0, 0, null)));
 
         // then
         assertEquals(MatchSide.AWAY, capturedSaveAll().get(1).getFirst().getTeamSide());
@@ -118,6 +118,20 @@ class StatIngestServiceTest {
 
         // then
         assertTrue(capturedSaveAll().get(1).isEmpty());
+    }
+
+    @Test
+    @DisplayName("명단에 확정한 홈·원정은 API 스탯의 방향보다 우선한다")
+    void manualRosterSideOverridesProviderSide() {
+        when(playerRepository.findByExternalPlayerIdIn(anyList()))
+                .thenReturn(playedPlayerList);
+        when(fixtureRosterService.findRoster(FIXTURE_ID))
+                .thenReturn(List.of(listed(PLAYED_PLAYER_ID, MatchSide.AWAY)));
+
+        service.ingest(FIXTURE_ID, List.of(statLine(90, 1, 0, 7_500)));
+
+        assertEquals(MatchSide.AWAY,
+                capturedSaveAll().getFirst().getFirst().getTeamSide());
     }
 
     private List<List<PlayerMatchStat>> capturedSaveAll() {

@@ -3,6 +3,7 @@ package com.dfkef.footballstock.player.service;
 import com.dfkef.footballstock.bot.service.BotProvisioningService;
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.economy.service.AccountTransactionService;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.error.BusinessException;
@@ -15,30 +16,35 @@ import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerStatus;
 import com.dfkef.footballstock.player.domain.Team;
 import com.dfkef.footballstock.player.dto.ListingRequest;
+import com.dfkef.footballstock.player.dto.SeasonAdjustedScoreSummary;
 import com.dfkef.footballstock.player.provider.ListingDataProvider;
 import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider;
+import com.dfkef.footballstock.player.provider.dto.ListingData.CompetitionCalendar;
+import com.dfkef.footballstock.player.provider.dto.ListingData.PlayerListingInfo;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
+import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
 import com.dfkef.footballstock.player.repository.CompetitionClassificationRepository;
 import com.dfkef.footballstock.player.repository.Es0SeasonInputSnapshotRepository;
 import com.dfkef.footballstock.player.repository.LeagueStrengthSnapshotRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import com.dfkef.footballstock.player.repository.TeamRepository;
+import jakarta.validation.constraints.Positive;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
-import java.util.stream.IntStream;
-import java.util.stream.Stream;
-
-import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 선수 상장(IPO)과 봇 강도 조절을 담당한다. */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class ListingService {
 
     private final PlayerRepository playerRepository;
@@ -55,8 +61,6 @@ public class ListingService {
     private final StatScoreCalculator statScoreCalculator;
     private final HistoricalScoreNormalizer historicalScoreNormalizer;
     private final Es0Calculator es0Calculator;
-    private final PlayerSeasonStatsProvider playerSeasonStatsProvider;
-    private final ListingDataProvider listingDataProvider;
     private final Clock clock;
 
     private final String strengthSource = "OPTA";
@@ -112,11 +116,17 @@ public class ListingService {
      * {@code LIQUIDITY_POOL → 시장조성 봇}({@code reason=MM_FUNDING})이다. 국고에서
      * 현금을 빼면 국고 잔고가 "매도 대금 − 지원액"으로 뭉개져 통화 지표가 안 보인다 (D44).
      *
-     * @param request 상장 요청(API-Football 선수 ID·표시 정보·몸값)
+     * @param request 상장할 선수 표시 정보와 몸값
+     * @param playerSeasonStatsProvider 시즌별 선수 통계 공급자
+     * @param listingDataProvider 팀·이적·경기·시즌 기간 공급자
      * @return 생성된 선수 ID
      */
     @Transactional
-    public long listPlayer(ListingRequest request) {
+    public long listPlayer(
+            ListingRequest request,
+            PlayerSeasonStatsProvider playerSeasonStatsProvider,
+            ListingDataProvider listingDataProvider
+    ) {
         long playerId = request.externalPlayerId();
 
         // 중복 상장은 외부 데이터 조회와 자산 변동 전에 막는다.
@@ -152,7 +162,7 @@ public class ListingService {
         }
 
         // 시즌 및 대회별 스텟 Fetch,
-        Map<Integer, List<PlayerSeasonStatsProvider.SeasonCompetitionStats>> seasonStatsListMap =
+        Map<Integer, List<SeasonCompetitionStats>> seasonStatsListMap =
                 prevSeasons.parallelStream()
                         .collect(Collectors.toMap(
                                 seasonYear -> seasonYear,
@@ -166,47 +176,17 @@ public class ListingService {
                 .orElseThrow(() -> new IllegalStateException(
                         "league strength snapshot not found. source=" + strengthSource));
 
-        // 조각 필터는 한 번만 돌리고 분자와 분모가 같은 목록을 쓴다
-        Map<Integer, List<PlayerSeasonStatsProvider.SeasonCompetitionStats>> includedStatsMap =
-                prevSeasons.stream()
-                        .collect(Collectors.toMap(
-                                seasonYear -> seasonYear,
-                                seasonYear -> includedStats(seasonStatsListMap.get(seasonYear))
-                        ));
-
-        // 분자 구하기
-        Map<Integer, Long> adjustedScoreSumMilliMap = prevSeasons.stream()
-                .collect(Collectors.toMap(
-                        seasonYear -> seasonYear,
-                        seasonYear -> adjustedScoreSumMilli(
-                                includedStatsMap.get(seasonYear), strengthAsOfDate)
-                ));
-
-        // 분모 구하기
-        Map<Integer, Integer> teamGamesMap = prevSeasons.stream()
-                .collect(Collectors.toMap(
-                        seasonYear -> seasonYear,
-                        seasonYear -> teamGames(playerId, seasonYear, includedStatsMap.get(seasonYear))
-                ));
-        
-        // 시즌별 ΣS* 계산 -> List에 저장
-        // 더 최신 시즌을 앞으로 오게 설정
-        List<SeasonAdjustedScoreSummary> adjustedStatScores = new ArrayList<>(
-                prevSeasons.stream().map(seasonYear -> {
-                            Long adjustedSumScoreMilli = adjustedScoreSumMilliMap.get(seasonYear);
-                            Integer teamGames = teamGamesMap.get(seasonYear);
-
-                            // 해당 시즌 ΣS* 반환
-                            return new SeasonAdjustedScoreSummary(seasonYear, adjustedSumScoreMilli, teamGames);
-                        }).sorted((a, b) ->
-                                Integer.compare(b.seasonYear(), a.seasonYear()))
-                        .toList());
+        // 시즌별 보정 점수 합계와 소속 팀 경기 수를 최신 시즌 순으로 준비한다.
+        List<SeasonAdjustedScoreSummary> adjustedStatScores =
+                calculateSeasonAdjustedScores(
+                        playerId, prevSeasons, seasonStatsListMap, strengthAsOfDate,
+                        listingDataProvider);
 
         // E[S]₀ 최종 계산
         SeasonAdjustedScoreSummary prevSeason = adjustedStatScores.getFirst();
         SeasonAdjustedScoreSummary prevPrevSeason = adjustedStatScores.getLast();
-        long es0_value = es0Calculator.calculateMilli(prevSeason.adjustedScoreSumMilli, prevSeason.teamGames,
-                                                      prevPrevSeason.adjustedScoreSumMilli, prevPrevSeason.teamGames);
+        long es0_value = es0Calculator.calculateMilli(prevSeason.adjustedScoreSumMilli(), prevSeason.teamGames(),
+                                                      prevPrevSeason.adjustedScoreSumMilli(), prevPrevSeason.teamGames());
 
         // 상장가, 발행량, 배당 단가 설정
         long playerMarketValue = request.marketValueEurM();
@@ -236,10 +216,10 @@ public class ListingService {
 
         // 주식 발행: SHARE_ISSUER -> TREASURY 전량
         accountTransactionService.record(null, List.of(
-                new AccountTransactionService.EntryLine(
+                new EntryLine(
                         TransactionReason.SHARE_ISSUE, AccountType.SHARE_ISSUER,
                         null, player, 0L, -totalShares),
-                new AccountTransactionService.EntryLine(
+                new EntryLine(
                         TransactionReason.SHARE_ISSUE, AccountType.TREASURY,
                         null, player, 0L, totalShares)));
 
@@ -259,6 +239,8 @@ public class ListingService {
                         .build())
                 .toList());
 
+        log.info("Player listing completed. playerId={}, externalPlayerId={}, listingPrice={}",
+                player.getId(), request.externalPlayerId(), listingPrice);
         return player.getId();
     }
 
@@ -289,6 +271,8 @@ public class ListingService {
                 || (previousIntensity == BotIntensity.HIGH && targetIntensity == BotIntensity.LOW)) {
             orderService.cancelActiveBotOrders(playerId);
         }
+        log.info("Bot intensity changed. playerId={}, previousIntensity={}, targetIntensity={}",
+                playerId, previousIntensity, targetIntensity);
     }
 
     /**
@@ -296,20 +280,22 @@ public class ListingService {
      * <p>
      * 이름·사진·최근 시즌의 팀·포지션은 API 응답에서 채우고, 몸값은 관리자가 입력한 값을
      * 사용한다. 관리자가 선수 정보를 확인한 뒤 같은 {@link ListingRequest}를
-     * {@link #listPlayer(ListingRequest)}에 전달한다.
+     * {@link #listPlayer(ListingRequest, PlayerSeasonStatsProvider, ListingDataProvider)}에 전달한다.
      *
      * @param externalPlayerId API-Football {@code player.id}
      * @param marketValueEurM 관리자 입력 몸값(백만 유로 단위)
+     * @param listingDataProvider 선수 표시 정보 공급자
      * @return 관리자 확인 화면에 표시할 상장 요청
      */
     @Transactional(readOnly = true)
     public ListingRequest getListingRequest(
             @Positive long externalPlayerId,
-            @Positive int marketValueEurM
+            @Positive int marketValueEurM,
+            ListingDataProvider listingDataProvider
     ) {
 
         // api에서 관리자가 알아온 playerId로 GET요청 날려서 받아와야함
-        ListingDataProvider.PlayerListingInfo playerInfo =
+        PlayerListingInfo playerInfo =
                 listingDataProvider.fetchPlayerListingInfo(externalPlayerId);
 
         return new ListingRequest(
@@ -322,16 +308,86 @@ public class ListingService {
     }
     
     /**
+     * E[S]₀ 계산에 사용할 시즌별 보정 점수 합계와 소속 팀 경기 수를 준비한다.
+     *
+     * <ol>
+     *   <li>포함 대회 기록을 골라 점수와 경기 수 계산에 같은 목록을 사용한다.</li>
+     *   <li>시즌별 보정 점수 합계를 계산한다.</li>
+     *   <li>시즌별 소속 구간의 팀 경기 수를 계산한다.</li>
+     *   <li>두 값을 묶어 최신 시즌부터 반환한다.</li>
+     * </ol>
+     *
+     * <p>대회 분류와 리그 강도 조회, 팀 저장이 포함되므로 호출한 상장 트랜잭션에서
+     * 순차 실행한다. 리그 강도 기준일은 호출 전에 한 번 고정한 값을 사용한다.</p>
+     *
+     * @param playerId API-Football 선수 ID
+     * @param prevSeasons 상장 계산 대상으로 선택한 두 시즌
+     * @param seasonStatsListMap 시즌별로 조회한 대회 기록
+     * @param strengthAsOfDate 이번 상장에 사용할 리그 강도 묶음의 기준일
+     * @param listingDataProvider 팀·이적·경기·시즌 기간 공급자
+     * @return 최신 시즌이 앞에 오는 시즌별 계산 결과
+     */
+    private List<SeasonAdjustedScoreSummary> calculateSeasonAdjustedScores(
+            long playerId,
+            List<Integer> prevSeasons,
+            Map<Integer, List<SeasonCompetitionStats>> seasonStatsListMap,
+            LocalDate strengthAsOfDate,
+            ListingDataProvider listingDataProvider
+    ) {
+        // 조각 필터는 한 번만 돌리고 분자와 분모가 같은 목록을 쓴다
+        Map<Integer, List<SeasonCompetitionStats>> includedStatsMap =
+                prevSeasons.stream()
+                        .collect(Collectors.toMap(
+                                seasonYear -> seasonYear,
+                                seasonYear -> includedStats(
+                                        seasonStatsListMap.get(seasonYear), listingDataProvider)
+                        ));
+
+        // 분자 구하기
+        Map<Integer, Long> adjustedScoreSumMilliMap = prevSeasons.stream()
+                .collect(Collectors.toMap(
+                        seasonYear -> seasonYear,
+                        seasonYear -> adjustedScoreSumMilli(
+                                includedStatsMap.get(seasonYear), strengthAsOfDate)
+                ));
+
+        // 분모 구하기
+        Map<Integer, Integer> teamGamesMap = prevSeasons.stream()
+                .collect(Collectors.toMap(
+                        seasonYear -> seasonYear,
+                        seasonYear -> teamGames(
+                                playerId, seasonYear, includedStatsMap.get(seasonYear),
+                                listingDataProvider)
+                ));
+
+        // 시즌별 ΣS* 계산 -> List에 저장
+        // 더 최신 시즌을 앞으로 오게 설정
+        List<SeasonAdjustedScoreSummary> adjustedStatScores = new ArrayList<>(
+                prevSeasons.stream().map(seasonYear -> {
+                            Long adjustedSumScoreMilli = adjustedScoreSumMilliMap.get(seasonYear);
+                            Integer teamGames = teamGamesMap.get(seasonYear);
+
+                            // 해당 시즌 ΣS* 반환
+                            return new SeasonAdjustedScoreSummary(seasonYear, adjustedSumScoreMilli, teamGames);
+                        }).sorted((a, b) ->
+                                Integer.compare(b.seasonYear(), a.seasonYear()))
+                        .toList());
+
+        return adjustedStatScores;
+    }
+
+    /**
      * 상장 계산에 쓸 조각만 남긴다 — 분자와 분모가 이 목록 하나를 같이 쓴다.
      * <p>
      * 순서가 계약이다: 국가대표 제외 → 제외 대회 제외 → 남은 포함 대회에서만 평점 결측 검사.
      * 뒤집으면 제외될 조각의 결측이 상장을 막는다 (케인 프리시즌 조각).
      */
-    private List<PlayerSeasonStatsProvider.SeasonCompetitionStats> includedStats(
-            List<PlayerSeasonStatsProvider.SeasonCompetitionStats> stats) {
+    private List<SeasonCompetitionStats> includedStats(
+            List<SeasonCompetitionStats> stats,
+            ListingDataProvider listingDataProvider) {
 
-        List<PlayerSeasonStatsProvider.SeasonCompetitionStats> included = stats.stream()
-                .filter(stat -> !loadTeam(stat.teamId()).isNational())
+        List<SeasonCompetitionStats> included = stats.stream()
+                .filter(stat -> !loadTeam(stat.teamId(), listingDataProvider).isNational())
                 .filter(stat -> competitionTypeOf(stat.leagueId()) != CompetitionType.EXCLUDED_FROM_ES0)
                 .toList();
 
@@ -347,10 +403,10 @@ public class ListingService {
     }
 
     /** 팀 카탈로그에 없으면 받아와서 저장한다 — {@code national} 판정에 쓴다. */
-    private Team loadTeam(long teamId) {
+    private Team loadTeam(long teamId, ListingDataProvider listingDataProvider) {
         return teamRepository.findById(teamId)
                 .orElseGet(() -> {
-                    ListingDataProvider.TeamInfo teamInfo = listingDataProvider.fetchTeam(teamId);
+                    TeamInfo teamInfo = listingDataProvider.fetchTeam(teamId);
 
                     return teamRepository.save(Team.builder()
                             .apiFootballTeamId(teamInfo.apiFootballTeamId())
@@ -375,15 +431,15 @@ public class ListingService {
      * UEFA 대회는 리그 강도를 아예 쓰지 않아서 스냅샷을 조회하지 않는다.
      */
     private long adjustedScoreSumMilli(
-            List<PlayerSeasonStatsProvider.SeasonCompetitionStats> includedStats,
+            List<SeasonCompetitionStats> includedStats,
             LocalDate strengthAsOfDate) {
 
         // <teamId, leagueId>
         Map<Long, Long> domesticLeagueIdByTeam = includedStats.stream()
                 .filter(stat -> competitionTypeOf(stat.leagueId()) == CompetitionType.DOMESTIC_LEAGUE)
                 .collect(Collectors.toMap(
-                        PlayerSeasonStatsProvider.SeasonCompetitionStats::teamId,
-                        PlayerSeasonStatsProvider.SeasonCompetitionStats::leagueId,
+                        SeasonCompetitionStats::teamId,
+                        SeasonCompetitionStats::leagueId,
                         (first, second) -> first));
 
         return includedStats.stream()
@@ -406,10 +462,11 @@ public class ListingService {
                             yield strengthMultiplierMilli(domesticLeagueId, strengthAsOfDate);
                         }
 
-                        // 챔스는 어느 나라 팀이 나오든 챔스다 — 비UEFA 대륙 대항전도 같은 논리로 계수가 이 값을 안 쓴다
+                        // 챔스는 어느 나라 팀이 나오든 챔스다 — 비UEFA 대륙 대항전과 클럽월드컵도 같은 논리로 계수가 이 값을 안 쓴다
                         case UEFA_CHAMPIONS_LEAGUE, UEFA_EUROPA_LEAGUE, UEFA_CONFERENCE_LEAGUE,
                                 CONMEBOL_LIBERTADORES, AFC_CHAMPIONS_LEAGUE, CAF_CHAMPIONS_LEAGUE,
-                                CONCACAF_CHAMPIONS_CUP, OFC_CHAMPIONS_LEAGUE -> 0L;
+                                CONCACAF_CHAMPIONS_CUP, OFC_CHAMPIONS_LEAGUE,
+                                FIFA_CLUB_WORLD_CUP -> 0L;
 
                         case EXCLUDED_FROM_ES0 -> throw new IllegalStateException(
                                 "EXCLUDED_FROM_ES0 must be filtered out before coefficient lookup.");
@@ -436,20 +493,21 @@ public class ListingService {
 
     /** 한 시즌의 분모 G — 소속 구간별 팀 경기 수를 더한다. 브라이턴 28 + 웨스트햄 15 = 43. */
     private int teamGames(long playerId, int seasonYear,
-                          List<PlayerSeasonStatsProvider.SeasonCompetitionStats> includedStats) {
+                          List<SeasonCompetitionStats> includedStats,
+                          ListingDataProvider listingDataProvider) {
 
         Set<Long> includedLeagueIds = includedStats.stream()
-                .map(PlayerSeasonStatsProvider.SeasonCompetitionStats::leagueId)
+                .map(SeasonCompetitionStats::leagueId)
                 .collect(Collectors.toSet());
 
         // 한 시즌에 두 팀 이상에 소속된 경우가 있다
         Set<Long> playedTeamIds = includedStats.stream()
                 .filter(stat -> stat.appearances() > 0)
-                .map(PlayerSeasonStatsProvider.SeasonCompetitionStats::teamId)
+                .map(SeasonCompetitionStats::teamId)
                 .collect(Collectors.toSet());
 
         // 시즌 범위 = 포함 대회 달력의 min(시작) ~ max(종료)
-        List<ListingDataProvider.CompetitionCalendar> calendar =
+        List<CompetitionCalendar> calendar =
                 listingDataProvider.fetchSeasonCalendar(seasonYear).stream()
                         .filter(c -> includedLeagueIds.contains(c.leagueId()))
                         .toList();
@@ -459,17 +517,17 @@ public class ListingService {
 
         // 팀의 시즌 시작일과 종료일을 알아낸다.
         LocalDate seasonStart = calendar.stream()
-                .map(ListingDataProvider.CompetitionCalendar::startDate)
+                .map(CompetitionCalendar::startDate)
                 .min(Comparator.naturalOrder()).orElseThrow();
         LocalDate seasonEnd = calendar.stream()
-                .map(ListingDataProvider.CompetitionCalendar::endDate)
+                .map(CompetitionCalendar::endDate)
                 .max(Comparator.naturalOrder()).orElseThrow();
 
         // 한 시즌에 두 개 이상의 팀에 소속되었는지 판단한다.
-        List<ListingDataProvider.TransferRecord> transfers =
+        List<TransferRecord> transfers =
                 listingDataProvider.fetchTransfers(playerId).stream()
                         .filter(t -> !t.date().isBefore(seasonStart) && !t.date().isAfter(seasonEnd))
-                        .sorted(Comparator.comparing(ListingDataProvider.TransferRecord::date))
+                        .sorted(Comparator.comparing(TransferRecord::date))
                         .toList();
         if (transfers.isEmpty() && playedTeamIds.size() != 1) {
             throw new IllegalStateException("cannot resolve affiliation. teamIds=" + playedTeamIds);
@@ -480,7 +538,7 @@ public class ListingService {
                 ? playedTeamIds
                 : Stream.concat(
                         Stream.of(transfers.getFirst().teamOutId()),
-                        transfers.stream().map(ListingDataProvider.TransferRecord::teamInId))
+                        transfers.stream().map(TransferRecord::teamInId))
                 .collect(Collectors.toSet());
         if (!periodTeamIds.containsAll(playedTeamIds)) {
             throw new IllegalStateException("stat teams not covered by affiliation periods. statTeams="
@@ -501,13 +559,20 @@ public class ListingService {
                             ? transfers.get(i).date().minusDays(1)
                             : seasonEnd;
 
-                    return countFixtures(periodTeamId, seasonYear, from, to);
+                    return countFixtures(
+                            periodTeamId, seasonYear, from, to, listingDataProvider);
                 })
                 .sum();
     }
 
     /** 한 소속 구간의 경기 수 — 끝난 경기·구간 안·포함 대회만 센다. */
-    private int countFixtures(long teamId, int seasonYear, LocalDate from, LocalDate to) {
+    private int countFixtures(
+            long teamId,
+            int seasonYear,
+            LocalDate from,
+            LocalDate to,
+            ListingDataProvider listingDataProvider
+    ) {
         Set<String> finished = Set.of("FT", "AET", "PEN");  // 정규·연장·승부차기 종료
 
         return (int) listingDataProvider.fetchTeamSeasonFixtures(teamId, seasonYear).stream()
@@ -517,10 +582,4 @@ public class ListingService {
                 .count();
     }
 
-    private record SeasonAdjustedScoreSummary(
-            int seasonYear,
-            long adjustedScoreSumMilli,
-            int teamGames
-    ) {
-    }
 }

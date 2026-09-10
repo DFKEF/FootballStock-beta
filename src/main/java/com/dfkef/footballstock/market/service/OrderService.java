@@ -10,6 +10,7 @@ import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.domain.OrderStatus;
 import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.dto.OrderRequest;
+import com.dfkef.footballstock.market.dto.OrderModifyRequest;
 import com.dfkef.footballstock.market.dto.OrderResponse;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.OrderRepository;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -41,6 +43,7 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class OrderService {
 
     private final PlayerRepository playerRepository;
@@ -144,10 +147,15 @@ public class OrderService {
 
         matchingEngine.match(order);
 
-        return new OrderResponse(
-                order.getId(), order.getStatus().toString(),
-                order.getQuantity() - order.getRemainingQuantity(), order.getRemainingQuantity()
-        );
+        if (member.getRole() == Role.BOT) {
+            log.debug("Bot order processed. orderId={}, playerId={}, status={}",
+                    order.getId(), request.playerId(), order.getStatus());
+        } else {
+            log.info("Member order processed. memberId={}, orderId={}, playerId={}, side={}, status={}",
+                    memberId, order.getId(), request.playerId(), request.side(), order.getStatus());
+        }
+
+        return toOrderResponse(order);
     }
 
     /**
@@ -159,13 +167,29 @@ public class OrderService {
      *
      * @param memberId 수정을 요청한 회원 ID
      * @param orderId 취소할 기존 주문 ID
-     * @param request 새로 접수할 주문 내용
+     * @param request 새 가격·수량
      * @return 새 주문의 접수 결과
      */
     @Transactional
-    public OrderResponse modifyOrder(long memberId, long orderId, OrderRequest request) {
-        cancelOrder(memberId, orderId);
-        return placeOrder(memberId, request);
+    public OrderResponse modifyOrder(long memberId, long orderId, OrderModifyRequest request) {
+        long playerId = orderRepository.findPlayerIdByOrderId(orderId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
+        playerRepository.findWithLockById(playerId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
+
+        Order previousOrder = orderRepository.findWithLockById(orderId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
+        verifyOrderOwner(previousOrder, memberId);
+
+        OrderRequest replacementRequest = new OrderRequest(
+                playerId,
+                previousOrder.getSide(),
+                request.price(),
+                request.quantity()
+        );
+
+        cancelOrderAndRelease(previousOrder, memberId, playerId);
+        return placeOrder(memberId, replacementRequest);
     }
 
     /**
@@ -187,13 +211,19 @@ public class OrderService {
 
         Order order = orderRepository.findWithLockById(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
+        verifyOrderOwner(order, memberId);
+        cancelOrderAndRelease(order, memberId, playerId);
+        log.info("Member order cancelled. memberId={}, orderId={}, playerId={}", memberId, orderId, playerId);
+    }
 
+    private void verifyOrderOwner(Order order, long memberId) {
         if (order.getMember().getId() != memberId) {
             throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
         }
+    }
 
-        Instant now = clock.instant();
-        order.cancel(now);
+    private void cancelOrderAndRelease(Order order, long memberId, long playerId) {
+        order.cancel(clock.instant());
 
         if (order.getSide() == OrderSide.BUY) {
             Wallet wallet = walletRepository.findWithLockByMemberId(memberId)
@@ -301,6 +331,8 @@ public class OrderService {
                     ));
             holding.releaseReserved(sellReservationQuantity);
         }
+        log.debug("Active orders cancelled. memberId={}, playerId={}, orderCount={}",
+                memberId, playerId, activeOrderList.size());
     }
 
     /** 종목의 모든 봇 활성 주문을 취소하고 회원별 예약 자산을 해제한다. */
@@ -371,6 +403,8 @@ public class OrderService {
                 holding.releaseReserved(sellReservationQuantity);
             }
         }
+        log.info("Active bot orders cancelled. playerId={}, orderCount={}, memberCount={}",
+                playerId, activeOrderList.size(), memberIdSet.size());
     }
 
     /**
@@ -379,6 +413,7 @@ public class OrderService {
      * @param memberId 조회할 회원 ID
      * @return 해당 회원의 주문 목록
      */
+    @Transactional(readOnly = true)
     public List<OrderResponse> getMyOrders(long memberId) {
         return getMyOrders(memberId, List.of());
     }
@@ -393,6 +428,7 @@ public class OrderService {
      * @param statusList 조회할 상태 목록. {@code null} 또는 빈 목록이면 전체 조회
      * @return 조건에 해당하는 회원 주문 목록
      */
+    @Transactional(readOnly = true)
     public List<OrderResponse> getMyOrders(long memberId, List<OrderStatus> statusList) {
         List<Order> orderList = statusList == null || statusList.isEmpty()
                 ? orderRepository.findByMemberIdOrderByCreatedAtDesc(memberId)
@@ -401,10 +437,10 @@ public class OrderService {
                         statusList
                 );
 
-        return orderList.parallelStream().map(order -> new OrderResponse(
-                order.getId(), order.getStatus().toString(),
-                order.getQuantity() - order.getRemainingQuantity(), order.getRemainingQuantity()
-        )).toList();
+        // 선수 메타데이터까지 같은 응답으로 변환해 주문 화면의 추가 조회를 없앤다.
+        return orderList.stream()
+                .map(this::toOrderResponse)
+                .toList();
     }
 
     /**
@@ -415,14 +451,12 @@ public class OrderService {
      * @return 체결 수량과 잔량을 포함한 주문 정보
      * @throws BusinessException 주문이 없거나 다른 회원의 주문이면 {@code ORDER_NOT_FOUND}
      */
+    @Transactional(readOnly = true)
     public OrderResponse getMyOrderById(long memberId, long orderId) {
         Order order = orderRepository.findByMemberIdAndId(memberId, orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
 
-        return new OrderResponse(
-                order.getId(), order.getStatus().toString(),
-                order.getQuantity() - order.getRemainingQuantity(), order.getRemainingQuantity()
-        );
+        return toOrderResponse(order);
     }
 
     /*
@@ -436,14 +470,12 @@ public class OrderService {
      * @return 체결 수량과 잔량을 포함한 주문 정보
      * @throws BusinessException 주문이 없으면 {@code ORDER_NOT_FOUND}
      */
+    @Transactional(readOnly = true)
     public OrderResponse getOrderById(long orderId) {
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.findWithPlayerById(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
 
-        return new OrderResponse(
-                order.getId(), order.getStatus().toString(),
-                order.getQuantity() - order.getRemainingQuantity(), order.getRemainingQuantity()
-        );
+        return toOrderResponse(order);
     }
 
     /**
@@ -451,12 +483,29 @@ public class OrderService {
      *
      * @return 전체 주문 목록
      */
+    @Transactional(readOnly = true)
     public List<OrderResponse> getAllOrders() {
-        List<Order> orderList = orderRepository.findAll();
+        List<Order> orderList = orderRepository.findAllWithPlayerOrderByCreatedAtDesc();
 
-        return orderList.parallelStream().map(order -> new OrderResponse(
-                order.getId(), order.getStatus().toString(),
-                order.getQuantity() - order.getRemainingQuantity(), order.getRemainingQuantity()
-        )).toList();
+        return orderList.stream()
+                .map(this::toOrderResponse)
+                .toList();
+    }
+
+    /** 주문 엔티티를 주문 내역 화면의 단일 응답 계약으로 변환한다. */
+    private OrderResponse toOrderResponse(Order order) {
+        Player player = order.getPlayer();
+        return new OrderResponse(
+                order.getId(),
+                player.getId(),
+                player.getName(),
+                order.getSide().name(),
+                order.getPrice(),
+                order.getQuantity(),
+                order.getStatus().name(),
+                order.getQuantity() - order.getRemainingQuantity(),
+                order.getRemainingQuantity(),
+                order.getCreatedAt()
+        );
     }
 }

@@ -1,8 +1,10 @@
 package com.dfkef.footballstock.player.provider;
 
+import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
 import java.util.List;
-
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
@@ -27,8 +29,10 @@ import tools.jackson.databind.JsonNode;
  * <p>
  * API 키는 환경변수로만 주입한다 — 소스·문서 어디에도 평문 커밋 금지.
  */
+@Primary
 @Component
 @RequiredArgsConstructor
+@Slf4j
 public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider {
 
 
@@ -68,6 +72,8 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
                     "API-Football returned errors: " + responseBody.path("errors"));
         }
 
+        log.debug("API-Football player seasons received. externalPlayerId={}, seasonCount={}",
+                externalPlayerId, responseBody.path("response").size());
         return responseBody.path("response").valueStream()
                 .map(JsonNode::asInt)
                 .toList();
@@ -116,6 +122,8 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
                 .path(0)
                 .path("statistics");
 
+        log.debug("API-Football player stats received. externalPlayerId={}, season={}, statCount={}",
+                externalPlayerId, season, statistics.size());
         return statistics.valueStream()
                 .filter(jsonNode -> jsonNode.path("games").path("appearences").asInt() > 0)
                 .map(jsonNode -> {

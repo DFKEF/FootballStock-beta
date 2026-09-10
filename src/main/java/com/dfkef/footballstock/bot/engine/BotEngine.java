@@ -2,11 +2,14 @@ package com.dfkef.footballstock.bot.engine;
 
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.domain.BotLifecycleStatus;
+import com.dfkef.footballstock.bot.dto.BotContext;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.AssetSnapshot;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot;
+import com.dfkef.footballstock.bot.dto.OrderIntent;
 import com.dfkef.footballstock.bot.repository.BotConfigRepository;
 import com.dfkef.footballstock.bot.strategy.BotStrategy;
 import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
 import com.dfkef.footballstock.bot.strategy.MomentumStrategy;
-import com.dfkef.footballstock.bot.strategy.OrderIntent;
 import com.dfkef.footballstock.bot.strategy.PanicStrategy;
 import com.dfkef.footballstock.bot.strategy.ValueInvestorStrategy;
 import com.dfkef.footballstock.global.common.MarketConfigService;
@@ -96,7 +99,7 @@ public class BotEngine {
                   활성 봇이 비어 있어도 스냅샷은 항상 읽는다. 가격 이력 리셋을 담당하기 때문이다
          */
         List<BotConfig> activeBots = botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE);
-        BotContextFactory.TickSnapshot sharedSnapshot = botContextFactory.loadTickSnapshot(activeBots);
+        TickSnapshot sharedSnapshot = botContextFactory.loadTickSnapshot(activeBots);
         if (activeBots.isEmpty()) {
             return;
         }
@@ -216,8 +219,8 @@ public class BotEngine {
      * @param snapshot 이번 틱의 공유 스냅샷 — 재고는 {@code quantity + lockedQuantity} 합계다
      * @return 재고가 0이면 참
      */
-    private boolean isDrained(BotConfig botConfig, BotContextFactory.TickSnapshot snapshot) {
-        BotContextFactory.AssetSnapshot asset = snapshot.assetMap().get(botConfig.getBotId());
+    private boolean isDrained(BotConfig botConfig, TickSnapshot snapshot) {
+        AssetSnapshot asset = snapshot.assetMap().get(botConfig.getBotId());
 
         return asset != null && asset.quantity() == 0L;
     }

@@ -55,4 +55,22 @@ public class Member {
         this.role = role;
         this.createdAt = createdAt;
     }
+
+    /**
+     * 화면에서 사용할 프로필 이미지 주소를 교체한다.
+     *
+     * @param profileImgURL 서버가 저장을 끝낸 프로필 이미지 공개 주소
+     */
+    public void changeProfileImgURL(String profileImgURL) {
+        this.profileImgURL = profileImgURL;
+    }
+
+    /**
+     * 검증과 인코딩을 끝낸 새 비밀번호 해시로 교체한다.
+     *
+     * @param passwordHash {@code PasswordEncoder}로 만든 새 비밀번호 해시
+     */
+    public void changePasswordHash(String passwordHash) {
+        this.passwordHash = passwordHash;
+    }
 }

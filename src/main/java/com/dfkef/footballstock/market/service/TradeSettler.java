@@ -2,6 +2,7 @@ package com.dfkef.footballstock.market.service;
 
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.economy.service.AccountTransactionService;
 import com.dfkef.footballstock.global.common.Money;
 import com.dfkef.footballstock.market.domain.Holding;
@@ -11,11 +12,11 @@ import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
-import lombok.RequiredArgsConstructor;
-import org.springframework.stereotype.Component;
-
 import java.util.*;
 import java.util.stream.Stream;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
 
 /**
  * 체결 1건의 정산 — 4단계 체결 경로의 핵심 서비스.
@@ -23,6 +24,7 @@ import java.util.stream.Stream;
  */
 @Component
 @RequiredArgsConstructor
+@Slf4j
 public class TradeSettler {
 
     private final WalletRepository walletRepository;
@@ -53,7 +55,7 @@ public class TradeSettler {
     public void settle(Trade trade, Order buyOrder, Order sellOrder, long price, long quantity) {
         Map<OrderSide, Wallet> walletBySide = new EnumMap<>(OrderSide.class);
         Map<OrderSide, Holding> holdingBySide = new EnumMap<>(OrderSide.class);
-        List<AccountTransactionService.EntryLine> transactionList = new ArrayList<>();
+        List<EntryLine> transactionList = new ArrayList<>();
 
         Stream.of(buyOrder, sellOrder)
                 .sorted(Comparator.comparingLong(order -> order.getMember().getId()))
@@ -127,7 +129,7 @@ public class TradeSettler {
         long sellerCostBasisUnit = sellerHolding.removeSold(quantity);
         trade.recordSellerCostBasis(sellerCostBasisUnit);
 
-        AccountTransactionService.EntryLine buyerTradeTransaction = new AccountTransactionService.EntryLine(
+        EntryLine buyerTradeTransaction = new EntryLine(
                 TransactionReason.TRADE,
                 AccountType.USER,
                 buyOrder.getMember(),
@@ -137,7 +139,7 @@ public class TradeSettler {
         );
         transactionList.add(buyerTradeTransaction);
 
-        AccountTransactionService.EntryLine sellerTradeTransaction = new AccountTransactionService.EntryLine(
+        EntryLine sellerTradeTransaction = new EntryLine(
                 TransactionReason.TRADE,
                 AccountType.USER,
                 sellOrder.getMember(),
@@ -155,7 +157,7 @@ public class TradeSettler {
                 sellOrder.getFeeRateSnapshotBp()
         );
 
-        AccountTransactionService.EntryLine buyerFeeTransaction = new AccountTransactionService.EntryLine(
+        EntryLine buyerFeeTransaction = new EntryLine(
                 TransactionReason.FEE,
                 AccountType.USER,
                 buyOrder.getMember(),
@@ -166,7 +168,7 @@ public class TradeSettler {
         transactionList.add(buyerFeeTransaction);
 
         sellerWallet.withdraw(sellerFeeUnit);
-        AccountTransactionService.EntryLine sellerFeeTransaction = new AccountTransactionService.EntryLine(
+        EntryLine sellerFeeTransaction = new EntryLine(
                 TransactionReason.FEE,
                 AccountType.USER,
                 sellOrder.getMember(),
@@ -176,7 +178,7 @@ public class TradeSettler {
         );
         transactionList.add(sellerFeeTransaction);
 
-        AccountTransactionService.EntryLine feeSinkTransaction = new AccountTransactionService.EntryLine(
+        EntryLine feeSinkTransaction = new EntryLine(
                 TransactionReason.FEE,
                 AccountType.FEE_SINK,
                 null,
@@ -192,5 +194,8 @@ public class TradeSettler {
          */
 
         accountTransactionService.record(trade.getId(), transactionList);
+        log.info(
+                "Trade settlement completed. tradeId={}, buyOrderId={}, sellOrderId={}, price={}, quantity={}",
+                trade.getId(), buyOrder.getId(), sellOrder.getId(), price, quantity);
     }
 }

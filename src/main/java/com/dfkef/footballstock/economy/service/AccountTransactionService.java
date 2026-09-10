@@ -1,19 +1,19 @@
 package com.dfkef.footballstock.economy.service;
 
 import com.dfkef.footballstock.economy.domain.AccountTransaction;
-import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
 import com.dfkef.footballstock.economy.dto.AccountTransactionResponse;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
 import com.dfkef.footballstock.global.common.Money;
-import com.dfkef.footballstock.player.domain.Player;
-import com.dfkef.footballstock.user.domain.Member;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
-
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class AccountTransactionService {
 
     private final AccountTransactionRepository accountTransactionRepository;
@@ -33,7 +34,16 @@ public class AccountTransactionService {
 
     /** 내 계좌 원장 조회 범위. */
     public enum TransactionFilter {
+        /** 날짜 범위 안의 모든 원장 행. */
         ALL,
+
+        /** 현금이 증가한 원장 행({@code cashDelta > 0}). */
+        DEPOSIT,
+
+        /** 현금이 감소한 원장 행({@code cashDelta < 0}). */
+        WITHDRAWAL,
+
+        /** 배당 지급 원장 행({@code reason = DIVIDEND}). */
         DIVIDEND
     }
 
@@ -51,30 +61,71 @@ public class AccountTransactionService {
      * @param cashDelta   현금 증감(unit)
      * @param shareDelta  주식 증감(주)
      */
-    public record EntryLine(TransactionReason reason, AccountType accountType, Member member, Player player,
-                            long cashDelta, long shareDelta) {
-    }
 
     /**
-     * 회원 한 명의 계좌 원장을 최신순으로 조회한다.
+     * 회원 한 명의 계좌 원장을 필터와 UTC 날짜 범위로 조회한다.
+     * <p>
+     * 입금은 현금 증감이 양수인 행, 출금은 음수인 행이다. 배당은 현금 부호와 관계없이
+     * {@link TransactionReason#DIVIDEND}인 행만 고른다. 종료일은 다음 날 UTC 자정 미만으로
+     * 바꿔 비교하므로 그 날짜의 마지막 시각까지 포함된다.
+     * 시작일과 종료일을 모두 생략하면 오늘부터 최근 1개월을 조회하며, 둘 중 하나만
+     * 전달하면 조회 범위가 불완전하므로 거부한다.
      *
      * @param memberId 조회할 회원 ID
-     * @param filter 전체 원장 또는 배당 원장 필터
-     * @return 화면에 표시할 계좌 원장 목록
+     * @param filter 전체·입금·출금·배당 필터
+     * @param from 조회 시작 UTC 날짜(포함), 기본 최근 1개월이면 {@code null}
+     * @param to 조회 종료 UTC 날짜(포함), 기본 최근 1개월이면 {@code null}
+     * @return 조건에 맞는 최신순 계좌 원장
      */
     @Transactional(readOnly = true)
     public List<AccountTransactionResponse> getMyTransactions(
             long memberId,
-            TransactionFilter filter
+            TransactionFilter filter,
+            LocalDate from,
+            LocalDate to
     ) {
-        List<AccountTransaction> transactionList = switch (filter) {
-            case ALL -> accountTransactionRepository.findByMemberIdOrderByIdDesc(memberId);
-            case DIVIDEND -> accountTransactionRepository.findByMemberIdAndReasonOrderByIdDesc(
-                    memberId,
-                    TransactionReason.DIVIDEND);
+        // 날짜를 모두 생략하면 최근 1개월을 적용하고, 한쪽만 전달된 불완전한 범위는 거부한다.
+        if ((from == null) != (to == null)) {
+            throw new IllegalArgumentException("from and to must be provided together");
+        }
+
+        LocalDate effectiveTo = to;
+        LocalDate effectiveFrom = from;
+        if (from == null) {
+            LocalDate today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+            effectiveTo = today;
+            effectiveFrom = today.minusMonths(1);
+        }
+
+        // 시작일이 종료일보다 뒤인 잘못된 조회 범위를 거부한다.
+        if (effectiveFrom.isAfter(effectiveTo)) {
+            throw new IllegalArgumentException("from must not be after to");
+        }
+
+        // 화면 필터를 원장 사건 종류와 현금 증감 방향 조건으로 바꾼다.
+        TransactionReason reason = filter == TransactionFilter.DIVIDEND
+                ? TransactionReason.DIVIDEND
+                : null;
+        int cashDirection = switch (filter) {
+            case ALL, DIVIDEND -> 0;
+            case DEPOSIT -> 1;
+            case WITHDRAWAL -> -1;
         };
 
-        // JPA 관리 엔티티와 선수 참조는 현재 트랜잭션 스레드에서 응답으로 변환한다.
+        // 양 끝을 포함하는 UTC 날짜 범위를 DB의 [시작 시각, 다음 날 시작 시각)으로 바꾼다.
+        Instant fromInclusive = effectiveFrom.atStartOfDay(ZoneOffset.UTC).toInstant();
+        Instant toExclusive = effectiveTo.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+
+        // 회원·사건 종류·현금 방향·시각 범위에 맞는 원장 행을 최신순으로 조회한다.
+        List<AccountTransaction> transactionList =
+                accountTransactionRepository.findMyTransactions(
+                        memberId,
+                        reason,
+                        cashDirection,
+                        fromInclusive,
+                        toExclusive);
+
+        // 내부 금액 단위와 JPA 선수 참조를 현재 트랜잭션 안에서 API 응답값으로 변환한다.
         return transactionList.stream()
                 .map(transaction -> new AccountTransactionResponse(
                         transaction.getGroupId(),
@@ -133,6 +184,8 @@ public class AccountTransactionService {
                 .toList();
 
         accountTransactionRepository.saveAll(transactionList);
+        log.debug("Account transaction group recorded. groupId={}, refId={}, entryCount={}",
+                groupId, refId, transactionList.size());
 
         return groupId;
     }

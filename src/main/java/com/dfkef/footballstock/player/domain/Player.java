@@ -33,8 +33,8 @@ public class Player {
     /**
      * provider 쪽 선수 번호 (API-Football이면 {@code player.id}).
      * <p>
-     * 이름으로 맞추면 이적·표기 차이에서 깨진다 — {@code /fixtures/events}는 축약형
-     * ({@code "E. Haaland"}), {@code /fixtures/players}는 풀네임을 준다.
+     * 이름으로 맞추면 이적·표기 차이에서 깨진다 — 통합 fixture 응답도 {@code events}
+     * 블록은 축약형({@code "E. Haaland"}), {@code players} 블록은 풀네임을 준다.
      * {@code PlayerSeasonStatsProvider.fetchSeasonStats}가 이 값을 받으므로 그 시그니처에
      * 맞춰 숫자로 둔다 ({@code Fixture.externalFixtureId}가 문자열인 것과 다름 — 경기는
      * 수기·리플레이가 임의 문자열을 붙이지만 선수 번호는 API 정본만 쓴다).
@@ -43,6 +43,10 @@ public class Player {
      */
     @Column(unique = true)
     private Long externalPlayerId;
+
+    /** API-Football 현재 소속 클럽의 {@code team.id}. 확인 전에는 null이다. */
+    @Column
+    private Long externalTeamId;
 
     @Column(nullable = false)
     private String name;
@@ -92,12 +96,26 @@ public class Player {
         this.botIntensity = botIntensity;
     }
 
+    /** 경기 일정 동기화에서 확인한 현재 소속팀과 표시용 프로필을 함께 갱신한다. */
+    public void updateCurrentProfile(long externalTeamId, String team, String position, String photoUrl) {
+        this.externalTeamId = externalTeamId;
+        this.team = team;
+        if (position != null && !position.isBlank()) {
+            this.position = position;
+        }
+        if (photoUrl != null && !photoUrl.isBlank()) {
+            this.photoUrl = photoUrl;
+        }
+    }
+
     @Builder
-    private Player(Long externalPlayerId, String name, String photoUrl, String team, String position,
+    private Player(Long externalPlayerId, Long externalTeamId, String name, String photoUrl,
+                   String team, String position,
                    int marketValueEurM, long listingPrice, long totalShares,
                    long es0BaselineMilli, long dividendUnit,
                    BotIntensity botIntensity, PlayerStatus status, Instant listedAt) {
         this.externalPlayerId = externalPlayerId;
+        this.externalTeamId = externalTeamId;
         this.name = name;
         this.photoUrl = photoUrl;
         this.team = team;

@@ -5,7 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.dfkef.footballstock.bot.domain.BotConfig;
-import com.dfkef.footballstock.feed.provider.NormalizedEvent;
+import com.dfkef.footballstock.feed.provider.dto.NormalizedEvent;
+import com.dfkef.footballstock.bot.dto.BotContext;
 import java.util.Arrays;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

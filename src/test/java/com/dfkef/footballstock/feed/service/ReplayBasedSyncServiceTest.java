@@ -10,12 +10,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
-import com.dfkef.footballstock.economy.service.FixtureWeightCalculator.WeightPair;
+import com.dfkef.footballstock.economy.dto.WeightPair;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureFileReader;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
+import com.dfkef.footballstock.feed.provider.ReplayMatchStatProvider;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
-import com.dfkef.footballstock.feed.service.FixtureSyncService.FixtureDraft;
+import com.dfkef.footballstock.feed.dto.FixtureDraft;
 import com.dfkef.footballstock.global.error.BusinessException;
 import java.time.Clock;
 import java.time.Instant;
@@ -47,15 +48,19 @@ class ReplayBasedSyncServiceTest {
     private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");
 
     private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+    private final ReplayMatchStatProvider replayMatchStatProvider = mock(ReplayMatchStatProvider.class);
     private final FixtureWeightCalculator fixtureWeightCalculator = mock(FixtureWeightCalculator.class);
+    private final FixtureRosterService fixtureRosterService = mock(FixtureRosterService.class);
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ReplayFixtureFileReader fixtureFileReader = new ReplayFixtureFileReader(objectMapper);
+    private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
     private final ReplayBasedSyncService service = new ReplayBasedSyncService(
-            fixtureRepository,
+            new FixtureSaveService(fixtureRepository, fixtureWeightCalculator, clock),
             new ReplayFixtureOddsProvider(fixtureFileReader),
-            fixtureWeightCalculator,
+            replayMatchStatProvider,
+            fixtureRosterService,
             fixtureFileReader,
-            Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
+            clock
     );
 
     @Test
@@ -78,7 +83,7 @@ class ReplayBasedSyncServiceTest {
         // 리플레이는 과거 경기이므로 킥오프는 과거로 둔다 — 여기서 깨는 조건은 대회 하나뿐
         FixtureDraft draft = new FixtureDraft(
                 "9999902", competition, "England", "Wales",
-                Instant.parse("2024-03-01T15:00:00Z"));
+                Instant.parse("2024-03-01T15:00:00Z"), null, null, null);
 
         assertThrows(BusinessException.class, () -> service.registerFixture(draft));
     }
@@ -102,14 +107,16 @@ class ReplayBasedSyncServiceTest {
     }
 
     @Test
-    @DisplayName("리플레이 파일에 odds가 없으면 경기만 등록한다")
-    void preparesFixtureWithoutOdds() {
-        Fixture fixture = mock(Fixture.class);
-        when(fixture.getId()).thenReturn(2L);
-        when(fixtureRepository.save(any(Fixture.class))).thenReturn(fixture);
+    @DisplayName("리플레이 파일에 odds가 없으면 경기 등록을 거부한다")
+    void rejectsFixtureWithoutOdds() {
+        IllegalStateException exception = assertThrows(
+                IllegalStateException.class,
+                () -> service.prepareFromFixtureFile("fixture-without-odds.json"));
 
-        assertEquals(2L, service.prepareFromFixtureFile("fixture-without-odds.json"));
-
+        assertEquals(
+                "Replay fixture has no odds block: fixture-without-odds.json",
+                exception.getMessage());
+        verify(fixtureRepository, never()).save(any(Fixture.class));
         verify(fixtureWeightCalculator, never()).calculate(anyLong(), anyLong(), anyLong());
     }
 }

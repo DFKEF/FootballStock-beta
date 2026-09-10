@@ -16,7 +16,7 @@ import com.dfkef.footballstock.economy.domain.AccountTransaction;
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
-import com.dfkef.footballstock.economy.service.AccountTransactionService.EntryLine;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Member;
 import java.time.Clock;

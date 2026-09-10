@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.player.domain;
 
+import com.dfkef.footballstock.player.dto.StatScoreData.Stat;
+import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -15,7 +17,7 @@ import lombok.NoArgsConstructor;
 /**
  * 경기별 선수 스탯 라인 — 배당 계산 S의 입력 (테이블 {@code player_match_stat}).
  * <p>
- * {@code StatScoreCalculator.Stat} 레코드와 계산 입력이 1:1이고,
+ * {@code Stat} 레코드와 계산 입력이 1:1이고,
  * 배당 가중치 선택용 {@code teamSide}를 추가로 가진다. 그래서
  * {@code DividendService.settle}은 이 행 하나를 읽어 {@code calculateMilli}에
  * 넘길 수 있다. 시즌 집계 경로의 {@code SeasonCompetitionStats}에 대응하는
@@ -30,7 +32,7 @@ import lombok.NoArgsConstructor;
  * 평점도 이벤트가 아니다 — 그래서 스탯 라인이 별도로 필요하다.
  * <p>
  * <b>쓰는 쪽:</b> provider가 FT 시점에 기록한다 — 리플레이는 픽스처 JSON,
- * 수기는 관리자 입력, API-Football은 {@code /fixtures/players} 응답. 세 소스 모두
+ * 수기는 관리자 입력, API-Football은 통합 {@code /fixtures} 응답의 {@code players} 블록. 세 소스 모두
  * 원래 이 모양으로 데이터를 준다. 구체 경로는 5단계에서 붙인다.
  * <p>
  * <b>결장자도 전부 0인 행을 만든다</b> — 결장은 0점으로 포함하며(D26), 행이 항상

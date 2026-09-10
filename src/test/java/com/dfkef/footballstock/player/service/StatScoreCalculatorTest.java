@@ -2,9 +2,9 @@ package com.dfkef.footballstock.player.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider.SeasonCompetitionStats;
-import com.dfkef.footballstock.player.service.StatScoreCalculator.Stat;
-import com.dfkef.footballstock.player.service.StatScoreCalculator.StatScore;
+import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
+import com.dfkef.footballstock.player.dto.StatScoreData.Stat;
+import com.dfkef.footballstock.player.dto.StatScoreData.StatScore;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;

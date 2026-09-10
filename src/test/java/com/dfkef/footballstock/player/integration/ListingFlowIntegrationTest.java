@@ -29,7 +29,7 @@ import com.dfkef.footballstock.economy.domain.TransactionReason;
 import com.dfkef.footballstock.economy.dto.IntegrityReport;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
 import com.dfkef.footballstock.economy.service.AccountTransactionService;
-import com.dfkef.footballstock.economy.service.AccountTransactionService.EntryLine;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.economy.service.TransactionReplayVerifier;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.common.Money;
@@ -58,12 +58,12 @@ import com.dfkef.footballstock.player.domain.PlayerStatus;
 import com.dfkef.footballstock.player.domain.Team;
 import com.dfkef.footballstock.player.dto.ListingRequest;
 import com.dfkef.footballstock.player.provider.ListingDataProvider;
-import com.dfkef.footballstock.player.provider.ListingDataProvider.CompetitionCalendar;
-import com.dfkef.footballstock.player.provider.ListingDataProvider.TeamInfo;
-import com.dfkef.footballstock.player.provider.ListingDataProvider.TeamSeasonFixture;
-import com.dfkef.footballstock.player.provider.ListingDataProvider.TransferRecord;
+import com.dfkef.footballstock.player.provider.dto.ListingData.CompetitionCalendar;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamSeasonFixture;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
 import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider;
-import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider.SeasonCompetitionStats;
+import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
 import com.dfkef.footballstock.player.repository.CompetitionClassificationRepository;
 import com.dfkef.footballstock.player.repository.CompetitionRepository;
 import com.dfkef.footballstock.player.repository.Es0SeasonInputSnapshotRepository;
@@ -82,6 +82,7 @@ import com.dfkef.footballstock.user.domain.Role;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.MemberRepository;
 import com.dfkef.footballstock.user.repository.WalletRepository;
+import com.dfkef.footballstock.player.provider.dto.ListingData.PlayerListingInfo;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -157,7 +158,7 @@ class ListingFlowIntegrationTest {
     @ServiceConnection
     static final MySQLContainer MYSQL = new MySQLContainer(
             DockerImageName.parse("mysql:8.4")
-    );
+    ).withCommand("--log-bin-trust-function-creators=1");
 
     @Autowired
     private CompetitionImporter competitionImporter;
@@ -167,6 +168,12 @@ class ListingFlowIntegrationTest {
 
     @Autowired
     private ListingService listingService;
+
+    @Autowired
+    private PlayerSeasonStatsProvider playerSeasonStatsProvider;
+
+    @Autowired
+    private ListingDataProvider listingDataProvider;
 
     @Autowired
     private OrderService orderService;
@@ -333,7 +340,7 @@ class ListingFlowIntegrationTest {
                 "Manchester City",
                 "FW",
                 50
-        ));
+        ), playerSeasonStatsProvider, listingDataProvider);
     }
 
     private Player assertCurrentStageThreeState(long playerId) {
@@ -706,6 +713,18 @@ class ListingFlowIntegrationTest {
                 @Override
                 public String providerKey() {
                     return "API_FOOTBALL";
+                }
+
+                @Override
+                public PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId) {
+                    requireExpectedPlayer(externalPlayerId);
+                    return new PlayerListingInfo(
+                            EXTERNAL_PLAYER_ID,
+                            "Erling Haaland",
+                            "https://media.api-sports.io/football/players/276.png",
+                            "Manchester City",
+                            "FW"
+                    );
                 }
 
                 @Override

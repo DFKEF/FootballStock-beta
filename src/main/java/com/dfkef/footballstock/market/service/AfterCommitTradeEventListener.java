@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.market.service;
 
+import com.dfkef.footballstock.market.event.TradeExecutedEvent;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -11,6 +13,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
  * 같은 트랜잭션이 커밋된 뒤에만 호출되므로, 롤백된 체결이 화면용 봉에 남지 않는다.</p>
  */
 @Component
+@Slf4j
 public class AfterCommitTradeEventListener {
 
     private final LiveCandleAggregator liveCandleAggregator;
@@ -32,5 +35,7 @@ public class AfterCommitTradeEventListener {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void handle(TradeExecutedEvent event) {
         liveCandleAggregator.aggregate(event);
+        log.debug("Committed trade applied to live candle. playerId={}, price={}, quantity={}, executedAt={}",
+                event.playerId(), event.price(), event.quantity(), event.executedAt());
     }
 }

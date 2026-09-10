@@ -1,21 +1,19 @@
 package com.dfkef.footballstock.feed.provider;
 
 import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.stream.Stream;
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 
-/** API-Football {@code /fixtures/players} 선수 스탯 어댑터. */
+/** API-Football {@code /fixtures} 응답의 선수 스탯 변환기. */
 @Component
-@RequiredArgsConstructor
+@Slf4j
 public class ApiFootballMatchStatProvider implements MatchStatProvider {
-
-    private final RestClient apiFootballRestClient;
 
     @Override
     public String providerKey() {
@@ -23,35 +21,37 @@ public class ApiFootballMatchStatProvider implements MatchStatProvider {
     }
 
     /**
-     * 경기 하나의 현재 선수별 팀·평점을 조회한다.
-     * 라이브 결과는 저장하지 않고 호출부가 봇용 인메모리 평점 맵에 공급한다.
+     * 경기 하나의 선수 스탯 배열을 표준 {@link StatLine} 목록으로 변환한다.
+     * 저장과 봇 평점 반영은 호출부가 같은 목록으로 처리한다.
+     *
+     * @param fixture 내부 경기
+     * @param playerStatListNode {@code /fixtures} 응답 한 건의 {@code players} 배열
+     * @return 홈·원정 방향과 평점을 붙인 선수별 표준 스탯 목록
      */
-    public List<StatLine> fetchLiveStats(Fixture fixture) {
-        // 등록된 경기의 외부 번호로 현재 선수별 스탯을 조회한다.
-        JsonNode responseBody = apiFootballRestClient.get()
-                .uri("/fixtures/players?fixture={fixture}", fixture.getExternalFixtureId())
-                .retrieve()
-                .onStatus(status -> !status.is2xxSuccessful(),
-                        (request, response) -> {
-                            throw new IllegalStateException(
-                                    "API-Football request failed with status: " + response.getStatusCode());
-                        })
-                .body(JsonNode.class);
-
-        validateResponse(responseBody);
-
+    public List<StatLine> normalize(Fixture fixture, JsonNode playerStatListNode) {
         // 홈·원정 팀 블록을 선수별 표준 StatLine 하나로 평탄화한다.
-        return responseBody.path("response").valueStream()
+        List<StatLine> statLineList = playerStatListNode.valueStream()
                 .flatMap(teamItem -> normalizeTeam(teamItem, fixture))
                 .toList();
+        log.debug("API-Football live stats received. fixtureId={}, statCount={}",
+                fixture.getId(), statLineList.size());
+        return statLineList;
     }
 
+    /**
+     * 홈 또는 원정 팀 블록 하나를 선수별 표준 스탯 행으로 펼친다.
+     * <p>
+     * 팀 방향은 팀 이름이 아니라 변하지 않는 외부 팀 번호로 판정한다.
+     *
+     * @param teamItem {@code /fixtures} 응답의 팀별 선수 스탯 블록
+     * @param fixture 홈·원정 외부 팀 번호를 가진 내부 경기
+     * @return 해당 팀 선수들의 표준 스탯 Stream
+     */
     private Stream<StatLine> normalizeTeam(JsonNode teamItem, Fixture fixture) {
         // 응답 팀을 내부 경기의 홈·원정 중 어느 쪽인지 먼저 확정한다.
         JsonNode team = teamItem.path("team");
         long externalTeamId = requiredLong(team, "id");
-        String teamName = requiredText(team, "name");
-        MatchSide teamSide = resolveTeamSide(fixture, teamName);
+        MatchSide teamSide = resolveTeamSide(fixture, externalTeamId);
 
         // 같은 팀의 선수 행에 팀 번호와 확정된 홈·원정 방향을 함께 붙인다.
         return teamItem.path("players").valueStream()
@@ -71,18 +71,33 @@ public class ApiFootballMatchStatProvider implements MatchStatProvider {
                 });
     }
 
-    private MatchSide resolveTeamSide(Fixture fixture, String teamName) {
-        if (fixture.getHomeTeam().equals(teamName)) {
+    /**
+     * 외부 팀 번호가 현재 경기의 홈·원정 중 어느 쪽인지 확정하고, 불일치하면 실패시킨다.
+     *
+     * @param fixture 홈·원정 외부 팀 번호를 가진 내부 경기
+     * @param externalTeamId API 선수 스탯 블록의 팀 번호
+     * @return 내부 홈·원정 방향
+     */
+    private MatchSide resolveTeamSide(Fixture fixture, long externalTeamId) {
+        if (Long.valueOf(externalTeamId).equals(fixture.getHomeExternalTeamId())) {
             return MatchSide.HOME;
         }
-        if (fixture.getAwayTeam().equals(teamName)) {
+        if (Long.valueOf(externalTeamId).equals(fixture.getAwayExternalTeamId())) {
             return MatchSide.AWAY;
         }
         throw new IllegalStateException(
                 "API-Football team does not match fixture. fixtureId=" + fixture.getId()
-                        + ", team=" + teamName);
+                        + ", externalTeamId=" + externalTeamId);
     }
 
+    /**
+     * API의 소수 평점을 프로젝트 표준인 1,000배 정수로 바꾼다.
+     * <p>
+     * 아직 평점이 없는 라이브 행은 {@code null}로 유지하고, 잘못된 숫자는 실패시킨다.
+     *
+     * @param ratingNode API의 선수 평점 값
+     * @return 1,000배 정수 평점 또는 아직 없으면 {@code null}
+     */
     private Integer parseRatingMilli(JsonNode ratingNode) {
         // 라이브 중 아직 산출되지 않은 평점은 null로 보존한다.
         if (ratingNode.isMissingNode() || ratingNode.isNull() || ratingNode.asString().isBlank()) {
@@ -98,16 +113,13 @@ public class ApiFootballMatchStatProvider implements MatchStatProvider {
         }
     }
 
-    private void validateResponse(JsonNode responseBody) {
-        if (responseBody == null || responseBody.isEmpty()) {
-            throw new IllegalStateException("No response from API-FOOTBALL.");
-        }
-        if (!responseBody.path("errors").isEmpty()) {
-            throw new IllegalStateException(
-                    "API-Football returned errors: " + responseBody.path("errors"));
-        }
-    }
-
+    /**
+     * 선수·팀 식별에 필요한 양수 번호를 읽고 누락이나 0 이하 값은 즉시 실패시킨다.
+     *
+     * @param node 필드가 들어 있는 JSON 객체
+     * @param fieldName 읽을 필드 이름
+     * @return 검증된 양수 값
+     */
     private long requiredLong(JsonNode node, String fieldName) {
         JsonNode value = node.path(fieldName);
         if (!value.isNumber() || value.asLong() <= 0) {
@@ -116,11 +128,4 @@ public class ApiFootballMatchStatProvider implements MatchStatProvider {
         return value.asLong();
     }
 
-    private String requiredText(JsonNode node, String fieldName) {
-        String value = node.path(fieldName).asString();
-        if (value.isBlank()) {
-            throw new IllegalStateException("API-Football field is missing: " + fieldName);
-        }
-        return value;
-    }
 }

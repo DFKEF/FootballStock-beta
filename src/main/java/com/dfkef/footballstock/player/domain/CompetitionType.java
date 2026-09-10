@@ -10,8 +10,8 @@ package com.dfkef.footballstock.player.domain;
  * <ul>
  *   <li>{@link #DOMESTIC_LEAGUE} — 해당 API-Football {@code league.id}의 multiplier 사용
  *   <li>국내 컵 3종 — 같은 팀·시즌의 국내 리그 multiplier <b>×</b> 대회 factor
- *   <li>UEFA 대회 3종, 비UEFA 대륙 대항전 5종 — 리그 강도를 무시하고 대회 factor <b>만</b> 사용
- *       (챔스는 어느 나라 팀이 나오든 챔스라는 판단, D41)
+ *   <li>UEFA 대회 3종, 비UEFA 대륙 대항전 5종, FIFA 클럽월드컵 — 리그 강도를 무시하고
+ *       대회 factor <b>만</b> 사용 (챔스는 어느 나라 팀이 나오든 챔스라는 판단, D41)
  * </ul>
  * 잉글랜드 매핑: {@code DOMESTIC_SUPER_CUP} = Community Shield,
  * {@code DOMESTIC_CUP_PRIMARY} = FA Cup, {@code DOMESTIC_CUP_SECONDARY} = EFL Cup.
@@ -53,6 +53,14 @@ public enum CompetitionType {
 
     /** OFC 챔피언스리그 (MVP 초기 factor 0.45). */
     OFC_CHAMPIONS_LEAGUE,
+
+    /**
+     * FIFA 클럽월드컵 (MVP 초기 factor 0.95).
+     * <p>
+     * 대륙 대항전이 아니라 각 대륙 챔피언이 모이는 대회라 참가 팀 수가 적다.
+     * 4년에 한 번 열리므로 대회가 끝날 때마다 그 판 구성으로 factor를 다시 본다.
+     */
+    FIFA_CLUB_WORLD_CUP,
 
     /**
      * E[S]₀ 산정에서 <b>의도적으로 제외</b>하는 대회 — 클럽 친선전 등.

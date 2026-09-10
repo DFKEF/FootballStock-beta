@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.feed.provider;
 
+import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
 import org.springframework.stereotype.Component;
 
 /**

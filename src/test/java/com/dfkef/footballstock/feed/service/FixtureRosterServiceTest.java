@@ -3,16 +3,20 @@ package com.dfkef.footballstock.feed.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
 import com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository;
-import com.dfkef.footballstock.feed.service.FixtureRosterService.RosterEntry;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.feed.dto.RosterEntry;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -38,9 +42,11 @@ class FixtureRosterServiceTest {
 
     private final FixtureListedPlayerRepository fixtureListedPlayerRepository =
             mock(FixtureListedPlayerRepository.class);
+    private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
     private final FixtureRosterService service =
-            new FixtureRosterService(fixtureListedPlayerRepository, playerRepository);
+            new FixtureRosterService(
+                    fixtureListedPlayerRepository, fixtureRepository, playerRepository);
 
     private final List<Player> listedPlayerList =
             playerList(PLAYER_ID, LISTED_EXTERNAL_PLAYER_ID);
@@ -101,6 +107,32 @@ class FixtureRosterServiceTest {
 
         // when & then
         assertEquals(roster, service.findRoster(FIXTURE_ID));
+    }
+
+    @Test
+    @DisplayName("수동 명단은 제외 선수를 지우고 선택 선수만 경기의 실제 홈·원정 팀으로 저장한다")
+    void manualRosterReplacesExistingPlayersAndConfirmsFixture() {
+        Fixture fixture = mock(Fixture.class);
+        when(fixture.getHomeExternalTeamId()).thenReturn(HOME_TEAM_ID);
+        when(fixture.getAwayExternalTeamId()).thenReturn(42L);
+        when(fixtureRepository.findWithLockById(FIXTURE_ID)).thenReturn(Optional.of(fixture));
+        when(playerRepository.findByExternalPlayerIdIn(List.of(LISTED_EXTERNAL_PLAYER_ID)))
+                .thenReturn(listedPlayerList);
+
+        service.registerManual(FIXTURE_ID, List.of(
+                new RosterEntry(LISTED_EXTERNAL_PLAYER_ID, 999L, MatchSide.HOME)));
+
+        ArgumentCaptor<List<FixtureListedPlayer>> captor = ArgumentCaptor.captor();
+        var order = inOrder(fixtureListedPlayerRepository, fixture);
+        order.verify(fixtureListedPlayerRepository).deleteByFixtureId(FIXTURE_ID);
+        order.verify(fixtureListedPlayerRepository).flush();
+        order.verify(fixtureListedPlayerRepository).saveAll(captor.capture());
+        order.verify(fixture).confirmManualRoster();
+
+        FixtureListedPlayer saved = captor.getValue().getFirst();
+        assertEquals(PLAYER_ID, saved.getPlayerId());
+        assertEquals(MatchSide.HOME, saved.getTeamSide());
+        assertEquals(HOME_TEAM_ID, saved.getExternalTeamId());
     }
 
     /*

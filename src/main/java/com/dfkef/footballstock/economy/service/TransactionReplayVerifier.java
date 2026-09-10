@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class TransactionReplayVerifier {
 
     private final AccountTransactionRepository accountTransactionRepository;
@@ -140,6 +142,13 @@ public class TransactionReplayVerifier {
         compareWallets(cashByMember, mismatches);
         compareHoldings(sharesByHolding, mismatches);
 
+        if (mismatches.isEmpty()) {
+            log.info("Transaction replay verification completed. transactionCount={}, consistent=true",
+                    transactions.size());
+        } else {
+            log.warn("Transaction replay mismatch detected. transactionCount={}, mismatchCount={}",
+                    transactions.size(), mismatches.size());
+        }
         return new IntegrityReport(
                 mismatches.isEmpty(),
                 List.copyOf(mismatches),

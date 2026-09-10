@@ -4,6 +4,7 @@ import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.repository.BotConfigRepository;
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.economy.service.AccountTransactionService;
 import com.dfkef.footballstock.global.common.Money;
 import com.dfkef.footballstock.market.domain.Holding;
@@ -23,11 +24,13 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /** 선수 상장 직후 시장조성·방향성 봇 계정과 초기 자산을 함께 만든다. */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class BotProvisioningService {
 
     private static final long ALLOCATION_BP_DENOMINATOR = 10_000L;
@@ -46,6 +49,8 @@ public class BotProvisioningService {
     /**
      * MM 1명과 방향성 봇 40명을 만들고, 초기 현금·재고와 그 원장을 같은 호출에서 남긴다.
      * 이 서비스는 호출자의 트랜잭션에 참여하며 별도 트랜잭션을 열지 않는다.
+     *
+     * @param player 상장이 끝나 봇 유동성을 공급할 선수 종목
      */
     public void provision(Player player) {
         // 한 번의 상장 프로비저닝에서 회원 생성 시각과 봇 상태 시각을 맞춘다.
@@ -86,8 +91,8 @@ public class BotProvisioningService {
                 Money.UNIT_PER_PT);
         List<Wallet> walletList = new ArrayList<>();
         List<BotConfig> botConfigList = new ArrayList<>();
-        List<AccountTransactionService.EntryLine> directionalFundingLines = new ArrayList<>();
-        directionalFundingLines.add(new AccountTransactionService.EntryLine(
+        List<EntryLine> directionalFundingLines = new ArrayList<>();
+        directionalFundingLines.add(new EntryLine(
                 TransactionReason.BOT_FUNDING,
                 AccountType.LIQUIDITY_POOL,
                 null,
@@ -144,7 +149,7 @@ public class BotProvisioningService {
                 ));
 
                 if (botBatch.directionalFundingBp() > 0L) {
-                    directionalFundingLines.add(new AccountTransactionService.EntryLine(
+                    directionalFundingLines.add(new EntryLine(
                             TransactionReason.BOT_FUNDING,
                             AccountType.USER,
                             member,
@@ -167,22 +172,24 @@ public class BotProvisioningService {
         // 세 초기 자산 사건을 정해진 원장 그룹 순서로 기록한다.
         Member marketMakerMember = botMemberList.getFirst();
         accountTransactionService.record(null, List.of(
-                new AccountTransactionService.EntryLine(
+                new EntryLine(
                         TransactionReason.IPO_ALLOC, AccountType.TREASURY, null, player,
                         0L, -marketMakerShares),
-                new AccountTransactionService.EntryLine(
+                new EntryLine(
                         TransactionReason.IPO_ALLOC, AccountType.USER, marketMakerMember, player,
                         0L, marketMakerShares)
         ));
         accountTransactionService.record(null, List.of(
-                new AccountTransactionService.EntryLine(
+                new EntryLine(
                         TransactionReason.MM_FUNDING, AccountType.LIQUIDITY_POOL, null, player,
                         -marketMakerFundingUnit, 0L),
-                new AccountTransactionService.EntryLine(
+                new EntryLine(
                         TransactionReason.MM_FUNDING, AccountType.USER, marketMakerMember, player,
                         marketMakerFundingUnit, 0L)
         ));
         accountTransactionService.record(null, directionalFundingLines);
+        log.info("Bot provisioning completed. playerId={}, botCount={}, marketMakerShares={}",
+                player.getId(), botMemberList.size(), marketMakerShares);
     }
 
     private static List<BotBatch> botBatches() {

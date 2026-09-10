@@ -14,7 +14,12 @@ public enum ErrorCode {
 
     // 인증
     DUPLICATE_EMAIL(HttpStatus.CONFLICT, "Email is already registered"),
+    DUPLICATE_NICKNAME(HttpStatus.CONFLICT, "Nickname is already registered"),
+    DUPLICATE_MEMBER(HttpStatus.CONFLICT, "Email or nickname is already registered"),
     LOGIN_FAILED(HttpStatus.UNAUTHORIZED, "Invalid email or password"),
+    INVALID_REFRESH_TOKEN(HttpStatus.UNAUTHORIZED, "Invalid or expired refresh token"),
+    MEMBER_NOT_FOUND(HttpStatus.NOT_FOUND, "Member not found"),
+    INVALID_PROFILE_IMAGE(HttpStatus.BAD_REQUEST, "Profile image must be a JPEG or PNG up to 5 MB"),
 
     DUPLICATE_LISTING(HttpStatus.CONFLICT, "Player is already listed"),
     INVALID_BOT_INTENSITY(HttpStatus.BAD_REQUEST, "Bot intensity must be exactly HIGH, LOW, or OFF"),
@@ -32,9 +37,10 @@ public enum ErrorCode {
     PLAYER_NOT_FOUND(HttpStatus.NOT_FOUND, "Player not found"),
     HOLDING_NOT_FOUND(HttpStatus.NOT_FOUND, "Holding not found"),
     WATCHLIST_FOLDER_NOT_FOUND(HttpStatus.NOT_FOUND, "Watchlist folder not found"),
+    LEADERBOARD_ENTRY_NOT_FOUND(HttpStatus.NOT_FOUND, "Leaderboard entry not found"),
+    NOTIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "Notification not found"),
     FIXTURE_NOT_FOUND(HttpStatus.NOT_FOUND, "Fixture not found"),
     INVALID_FIXTURE(HttpStatus.BAD_REQUEST, "Fixture data is invalid or unsupported"),
-    ODDS_SNAPSHOT_NOT_ALLOWED(HttpStatus.CONFLICT, "Fixture odds cannot be snapshotted"),
     BONUS_NOT_ELIGIBLE(HttpStatus.CONFLICT, "Not eligible for daily bonus (total assets above threshold or already claimed, D25)");
 
     private final HttpStatus status;

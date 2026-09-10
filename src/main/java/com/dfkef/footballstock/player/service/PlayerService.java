@@ -77,6 +77,7 @@ public class PlayerService {
      * 선수 목록에 선택 필터를 적용한 뒤 화면 지표로 정렬하고 페이지로 나눈다.
      * 대회 필터는 현재 소속팀이 아니라 정산된 경기의 대회 이력을 기준으로 한다.
      *
+     * @param query 선수 이름 일부. null 또는 빈 문자열이면 전체
      * @param position 포지션. null 또는 빈 문자열이면 전체
      * @param competition 대회 이름. null 또는 빈 문자열이면 전체
      * @param team 현재 소속팀. null 또는 빈 문자열이면 전체
@@ -85,12 +86,14 @@ public class PlayerService {
      */
     @Transactional(readOnly = true)
     public Page<PlayerResponse> getPlayers(
+            String query,
             String position,
             String competition,
             String team,
             Pageable pageable
     ) {
         List<Player> playerList = playerRepository.findForDiscovery(
+                normalizeFilter(query),
                 normalizeFilter(position),
                 normalizeFilter(competition),
                 normalizeFilter(team));

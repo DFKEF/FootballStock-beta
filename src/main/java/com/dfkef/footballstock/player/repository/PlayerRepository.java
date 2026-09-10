@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.player.repository;
 
 import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.player.domain.PlayerStatus;
 import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
@@ -31,14 +32,25 @@ public interface PlayerRepository extends JpaRepository<Player, Long> {
     /** 경기 한 건의 스탯 라인 전원을 한 번에 상장 종목으로 옮길 때 쓴다 — 선수당 1콜을 막는다. */
     List<Player> findByExternalPlayerIdIn(Collection<Long> externalPlayerIdList);
 
+    /** 자동 일정 동기화 대상 선수를 외부 번호·내부 번호의 결정적인 순서로 조회한다. */
+    List<Player> findByStatusInOrderByExternalPlayerIdAscIdAsc(
+            Collection<PlayerStatus> statusList);
+
     /**
-     * 선수 목록 화면의 포지션·대회·팀 필터를 한 번에 적용한다.
+     * 선수 목록 화면의 이름 검색·포지션·대회·팀 필터를 한 번에 적용한다.
      * 대회는 선수의 현재 소속값이 아니라 실제로 정산된 경기 이력으로 판정한다.
+     *
+     * @param query 대소문자를 구분하지 않는 선수 이름 일부
+     * @param position 포지션
+     * @param competition 정산된 경기의 대회 이름
+     * @param team 현재 소속팀
+     * @return 모든 조건을 만족하는 선수 목록
      */
     @Query(value = """
             SELECT player.*
             FROM player
-            WHERE (:position IS NULL OR player.position = :position)
+            WHERE (:query IS NULL OR LOWER(player.name) LIKE CONCAT('%', LOWER(:query), '%'))
+              AND (:position IS NULL OR player.position = :position)
               AND (:team IS NULL OR player.team = :team)
               AND (:competition IS NULL OR EXISTS (
                     SELECT 1
@@ -50,6 +62,7 @@ public interface PlayerRepository extends JpaRepository<Player, Long> {
             ORDER BY player.id
             """, nativeQuery = true)
     List<Player> findForDiscovery(
+            @Param("query") String query,
             @Param("position") String position,
             @Param("competition") String competition,
             @Param("team") String team);

@@ -10,7 +10,12 @@ import org.springframework.data.repository.query.Param;
 /** 봇 설정 저장소. */
 public interface BotConfigRepository extends JpaRepository<BotConfig, Long> {
 
-    /** player와 member를 함께 로딩해 지정 상태의 봇을 botId 오름차순으로 조회한다. */
+    /**
+     * 선수와 회원을 fetch join해 지정 상태의 봇을 결정적인 ID 순서로 조회한다.
+     *
+     * @param status 조회할 봇 생명주기 상태
+     * @return 선수·회원이 함께 로딩된 봇 설정 목록
+     */
     @Query("""
             select botConfig
             from BotConfig botConfig

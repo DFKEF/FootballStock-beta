@@ -43,7 +43,8 @@ import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
 import com.dfkef.footballstock.feed.service.EventIngestService;
 import com.dfkef.footballstock.feed.service.FixtureRosterService;
-import com.dfkef.footballstock.feed.service.FixtureRosterService.RosterEntry;
+import com.dfkef.footballstock.feed.service.FixtureSaveService;
+import com.dfkef.footballstock.feed.dto.RosterEntry;
 import com.dfkef.footballstock.feed.service.FixtureSettlementScheduler;
 import com.dfkef.footballstock.feed.service.FixtureSettlementService;
 import com.dfkef.footballstock.feed.service.ReplayBasedSyncService;
@@ -75,6 +76,13 @@ import com.dfkef.footballstock.player.service.ListingService;
 import com.dfkef.footballstock.player.service.StatScoreCalculator;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
+import com.dfkef.footballstock.player.provider.dto.ListingData.CompetitionCalendar;
+import com.dfkef.footballstock.player.provider.dto.ListingData.PlayerListingInfo;
+import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamSeasonFixture;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
+import com.dfkef.footballstock.player.dto.StatScoreData.Stat;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -158,6 +166,7 @@ import tools.jackson.databind.ObjectMapper;
         ReplayFixtureFileReader.class,
         ReplayFixtureOddsProvider.class,
         ReplayMatchStatProvider.class,
+        FixtureSaveService.class,
         ReplayBasedSyncService.class,
         ReplayProvider.class,
         FixtureSettlementService.class,
@@ -208,6 +217,12 @@ class ReplayMarketFlowIntegrationTest {
 
     @Autowired
     private ListingService listingService;
+
+    @Autowired
+    private PlayerSeasonStatsProvider playerSeasonStatsProvider;
+
+    @Autowired
+    private ListingDataProvider listingDataProvider;
 
     @Autowired
     private ReplayBasedSyncService replayBasedSyncService;
@@ -298,7 +313,7 @@ class ReplayMarketFlowIntegrationTest {
                 "Manchester City",
                 "FW",
                 50
-        ));
+        ), playerSeasonStatsProvider, listingDataProvider);
         Player listedPlayer = playerRepository.findById(playerId).orElseThrow();
         List<BotConfig> activeBotList = botConfigRepository
                 .findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE);
@@ -442,7 +457,7 @@ class ReplayMarketFlowIntegrationTest {
                 .filter(row -> Objects.equals(playerId, row.getPlayerId()))
                 .findFirst()
                 .orElseThrow();
-        long expectedStatScoreMilli = statScoreCalculator.calculateMilli(new StatScoreCalculator.Stat(
+        long expectedStatScoreMilli = statScoreCalculator.calculateMilli(new Stat(
                 finalStat.getMinutes(),
                 finalStat.getGoals(),
                 finalStat.getAssists(),
@@ -718,6 +733,18 @@ class ReplayMarketFlowIntegrationTest {
                 @Override
                 public String providerKey() {
                     return "API_FOOTBALL";
+                }
+
+                @Override
+                public PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId) {
+                    requireExpectedPlayer(externalPlayerId);
+                    return new PlayerListingInfo(
+                            EXTERNAL_PLAYER_ID,
+                            "Erling Haaland",
+                            "https://media.api-sports.io/football/players/276.png",
+                            "Manchester City",
+                            "FW"
+                    );
                 }
 
                 @Override

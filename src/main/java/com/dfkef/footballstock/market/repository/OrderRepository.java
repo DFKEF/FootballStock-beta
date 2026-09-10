@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -26,6 +27,7 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
      * @param memberId 조회할 회원 ID
      * @return 상태와 관계없이 생성 시각 내림차순으로 정렬된 주문 목록
      */
+    @EntityGraph(attributePaths = "player")
     List<Order> findByMemberIdOrderByCreatedAtDesc(Long memberId);
 
     /**
@@ -35,10 +37,20 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
      * @param statusList 조회할 주문 상태 목록
      * @return 지정한 상태에 해당하는 주문 목록
      */
+    @EntityGraph(attributePaths = "player")
     List<Order> findByMemberIdAndStatusInOrderByCreatedAtDesc(
             Long memberId,
             List<OrderStatus> statusList
     );
+
+    /** 선수 정보와 함께 주문 한 건을 조회한다. */
+    @Query("select o from Order o join fetch o.player where o.id = :orderId")
+    Optional<Order> findWithPlayerById(Long orderId);
+
+    /** 관리자 주문 목록에 표시할 선수 정보를 포함해 최근 주문부터 조회한다. */
+    @EntityGraph(attributePaths = "player")
+    @Query("select o from Order o order by o.createdAt desc, o.id desc")
+    List<Order> findAllWithPlayerOrderByCreatedAtDesc();
 
     /**
      * 신규 주문과 교차할 수 있는 본인의 반대편 최우선 호가를 조회한다.
@@ -245,6 +257,7 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
             nativeQuery = true)
     List<OrderBookLevel> findTopNByPlayerId(long playerId, long N);
 
+    @EntityGraph(attributePaths = "player")
     Optional<Order> findByMemberIdAndId(long memberId, long orderId);
 
     /** 가격별로 합산된 호가창 한 줄. */

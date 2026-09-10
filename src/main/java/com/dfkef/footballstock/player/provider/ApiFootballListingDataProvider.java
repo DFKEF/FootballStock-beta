@@ -1,10 +1,17 @@
 package com.dfkef.footballstock.player.provider;
 
+import com.dfkef.footballstock.player.provider.dto.ListingData.CompetitionCalendar;
+import com.dfkef.footballstock.player.provider.dto.ListingData.PlayerListingInfo;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamSeasonFixture;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
@@ -23,8 +30,10 @@ import tools.jackson.databind.JsonNode;
  *   <li>무료 티어의 시즌 창이 {@code /players}와 같은지 — {@code /fixtures} 단독 실측이 없다
  * </ul>
  */
+@Primary
 @Component
 @RequiredArgsConstructor
+@Slf4j
 public class ApiFootballListingDataProvider implements ListingDataProvider {
 
     private final RestClient apiFootballRestClient;
@@ -177,6 +186,7 @@ public class ApiFootballListingDataProvider implements ListingDataProvider {
                     "API-Football returned errors: " + responseBody.path("errors"));
         }
 
+        log.debug("API-Football listing data received. uri={}", uri);
         return responseBody;
     }
 }

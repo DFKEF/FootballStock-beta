@@ -10,10 +10,10 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withNoContent;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
-import com.dfkef.footballstock.player.provider.ListingDataProvider.CompetitionCalendar;
-import com.dfkef.footballstock.player.provider.ListingDataProvider.TeamInfo;
-import com.dfkef.footballstock.player.provider.ListingDataProvider.TeamSeasonFixture;
-import com.dfkef.footballstock.player.provider.ListingDataProvider.TransferRecord;
+import com.dfkef.footballstock.player.provider.dto.ListingData.CompetitionCalendar;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamSeasonFixture;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
 import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;

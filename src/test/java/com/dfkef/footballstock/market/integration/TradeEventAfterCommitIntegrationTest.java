@@ -12,7 +12,7 @@ import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.market.service.LiveCandleAggregator;
-import com.dfkef.footballstock.market.service.LiveCandleSnapshot;
+import com.dfkef.footballstock.market.dto.LiveCandleSnapshot;
 import com.dfkef.footballstock.market.service.MatchingEngine;
 import com.dfkef.footballstock.market.service.TradeSettler;
 import com.dfkef.footballstock.player.domain.Player;

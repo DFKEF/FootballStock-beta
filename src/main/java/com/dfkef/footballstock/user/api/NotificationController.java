@@ -1,7 +1,15 @@
 package com.dfkef.footballstock.user.api;
 
 import com.dfkef.footballstock.user.dto.NotificationResponse;
+import com.dfkef.footballstock.global.config.OpenApiConfig;
+import com.dfkef.footballstock.user.service.NotificationService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -14,52 +22,81 @@ import org.springframework.web.bind.annotation.RestController;
 /** 내 알림 조회·읽음·삭제 API (D47). */
 @RestController
 @RequestMapping("/api/notifications")
+@RequiredArgsConstructor
+@Tag(name = "알림", description = "내 알림 조회·읽음·삭제")
+@SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)
 public class NotificationController {
+
+    private final NotificationService notificationService;
 
     /**
      * 내 알림을 최신순으로 조회한다.
-     * <p>
-     * TODO 6단계: {@code NotificationService} 구현 후 연결한다.
-     *
+     * @param memberId JWT에서 확인한 회원 ID
      * @return 내 알림 목록
      */
     @GetMapping
-    public List<NotificationResponse> getMyNotifications() {
-        throw new UnsupportedOperationException("TODO 6단계");
+    @Operation(summary = "내 알림 목록 조회", description = "내 알림을 생성 시각과 ID 기준 최신순으로 반환합니다.")
+    public List<NotificationResponse> getMyNotifications(
+            @Parameter(hidden = true) @AuthenticationPrincipal long memberId
+    ) {
+        return notificationService.getNotifications(memberId);
     }
 
-    /** @return 읽지 않은 내 알림 수 */
+    /**
+     * @param memberId JWT에서 확인한 회원 ID
+     * @return 읽지 않은 내 알림 수
+     */
     @GetMapping("/unread-count")
-    public long getUnreadCount() {
-        throw new UnsupportedOperationException("TODO 6단계");
+    @Operation(summary = "미읽음 알림 수 조회", description = "내 알림 중 readAt이 없는 행의 수를 반환합니다.")
+    public long getUnreadCount(
+            @Parameter(hidden = true) @AuthenticationPrincipal long memberId
+    ) {
+        return notificationService.getUnreadCount(memberId);
     }
 
     /**
      * 내 알림 한 건을 읽음 처리한다.
      *
+     * @param memberId JWT에서 확인한 회원 ID
      * @param id 읽을 알림 ID
      */
     @PatchMapping("/{id}/read")
+    @Operation(summary = "알림 읽음 처리", description = "내 알림 한 건에 최초 읽음 시각을 기록합니다.")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void read(@PathVariable long id) {
-        throw new UnsupportedOperationException("TODO 6단계");
+    public void read(
+            @Parameter(hidden = true) @AuthenticationPrincipal long memberId,
+            @PathVariable long id
+    ) {
+        notificationService.read(memberId, id);
     }
 
     /**
      * 내 알림 한 건을 삭제한다.
      *
+     * @param memberId JWT에서 확인한 회원 ID
      * @param id 삭제할 알림 ID
      */
     @DeleteMapping("/{id}")
+    @Operation(summary = "알림 삭제", description = "내 알림 한 건을 실제 삭제합니다.")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@PathVariable long id) {
-        throw new UnsupportedOperationException("TODO 6단계");
+    public void delete(
+            @Parameter(hidden = true) @AuthenticationPrincipal long memberId,
+            @PathVariable long id
+    ) {
+        notificationService.delete(memberId, id);
     }
 
-    /** 내 알림을 모두 삭제한다. */
+    /**
+     * 내 알림을 모두 삭제한다.
+     *
+     * @param memberId JWT에서 확인한 회원 ID
+     */
     @DeleteMapping
+    @Operation(summary = "알림 전체 삭제", description = "내 알림 행을 모두 실제 삭제합니다.")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void deleteAll() {
-        throw new UnsupportedOperationException("TODO 6단계");
+    public void deleteAll(
+            @Parameter(hidden = true) @AuthenticationPrincipal long memberId
+    ) {
+        notificationService.deleteAll(memberId);
     }
 }

@@ -31,7 +31,11 @@ public enum CandleInterval {
         this.length = length;
     }
 
-    /** 봉 하나가 담당하는 구간의 길이 — 구간은 {@code [bucketStart, bucketStart + length)} */
+    /**
+     * 봉 하나가 담당하는 시간 길이를 반환한다.
+     *
+     * @return {@code [bucketStart, bucketStart + length)} 구간의 길이
+     */
     public Duration length() {
         return length;
     }

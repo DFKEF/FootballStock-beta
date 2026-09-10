@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 public class MarketConfigService {
 
     private static final String FEE_RATE_BP = "fee_rate_bp";
+    private static final String DAILY_BONUS_THRESHOLD_PT = "daily_bonus_threshold_pt";
 
     private final MarketConfigRepository marketConfigRepository;
 
@@ -19,6 +20,15 @@ public class MarketConfigService {
      */
     public int getFeeRateBp() {
         return Math.toIntExact(getLong(FEE_RATE_BP));
+    }
+
+    /**
+     * 저자산 충전 보너스가 보장하는 총자산 기준선을 조회한다(D25).
+     *
+     * @return 보너스 기준 총자산(pt)
+     */
+    public long getDailyBonusThresholdPt() {
+        return getLong(DAILY_BONUS_THRESHOLD_PT);
     }
 
     /**

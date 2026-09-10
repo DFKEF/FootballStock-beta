@@ -4,17 +4,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
-import com.dfkef.footballstock.feed.provider.FixtureOddsProvider.OddsQuote;
+import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
 import com.dfkef.footballstock.feed.provider.ManualFixtureOddsProvider;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
-import com.dfkef.footballstock.feed.service.FixtureSyncService.FixtureDraft;
+import com.dfkef.footballstock.feed.dto.FixtureDraft;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.economy.dto.WeightPair;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -44,11 +47,13 @@ class ManualSyncServiceTest {
 
     private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
     private final FixtureWeightCalculator fixtureWeightCalculator = new FixtureWeightCalculator();
+    private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
+    private final FixtureSaveService fixtureSaveService =
+            new FixtureSaveService(fixtureRepository, fixtureWeightCalculator, clock);
     private final ManualSyncService service = new ManualSyncService(
-            fixtureRepository,
+            fixtureSaveService,
             new ManualFixtureOddsProvider(),
-            fixtureWeightCalculator,
-            Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
+            clock
     );
 
     /** 확실히 미래인 킥오프 — 대회 필터만 깨는 케이스에서 다른 조건은 전부 통과시킨다. */
@@ -69,7 +74,8 @@ class ManualSyncServiceTest {
         when(fixtureRepository.save(any(Fixture.class))).thenReturn(savedFixture);
 
         FixtureDraft draft = new FixtureDraft(
-                "1208037", "Premier League", "Manchester City", "Ipswich Town", FUTURE_KICKOFF);
+                "1208037", "Premier League", "Manchester City", "Ipswich Town", FUTURE_KICKOFF,
+                null, null, null);
 
         assertEquals(1L, service.registerFixture(draft));
 
@@ -88,7 +94,8 @@ class ManualSyncServiceTest {
         // 대회는 통과 대상(EPL)으로 두고 킥오프 조건만 깬다 — 조건은 하나씩만 깬다 (TESTING-GUIDE §2)
         FixtureDraft pastDraft = new FixtureDraft(
                 "1208037", "Premier League", "Manchester City", "Ipswich Town",
-                Instant.parse("2024-08-24T14:00:00Z"));   // API-FOOTBALL-NOTES §6의 실측 과거 경기
+                Instant.parse("2024-08-24T14:00:00Z"),   // API-FOOTBALL-NOTES §6의 실측 과거 경기
+                null, null, null);
 
         // 서비스 계층 예외 규약은 BusinessException (global.error javadoc).
         BusinessException exception =
@@ -106,7 +113,7 @@ class ManualSyncServiceTest {
         // D36 포함 목록: EPL·FA컵·EFL컵·UCL·UEL·UECL. 포함 대회의 통과(저장) 단언은
         // 의존성 주입 후 추가한다 (클래스 javadoc — 지금은 거부 쪽 분기만 검증 가능)
         FixtureDraft draft = new FixtureDraft(
-                "9999901", competition, "England", "Wales", FUTURE_KICKOFF);
+                "9999901", competition, "England", "Wales", FUTURE_KICKOFF, null, null, null);
 
         assertThrows(BusinessException.class, () -> service.registerFixture(draft));
     }
@@ -126,15 +133,30 @@ class ManualSyncServiceTest {
         when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(fixture));
 
         OddsQuote odds = new OddsQuote(1_500L, 4_500L, 7_000L);
-        FixtureWeightCalculator.WeightPair expected = fixtureWeightCalculator.calculate(
+        WeightPair expected = fixtureWeightCalculator.calculate(
                 odds.homeWinOddsMilli(), odds.drawOddsMilli(), odds.awayWinOddsMilli());
 
-        service.snapshotOdds(1L, odds);
+        fixtureSaveService.snapshotOdds(1L, odds, "MANUAL");
 
         assertEquals(1_500L, fixture.getHomeWinOddsMilli());
         assertEquals(expected.homeWeightMilli(), fixture.getHomeDifficultyWeightMilli());
         assertEquals(expected.awayWeightMilli(), fixture.getAwayDifficultyWeightMilli());
         assertEquals("MANUAL", fixture.getOddsSource());
         assertEquals(FIXED_NOW, fixture.getOddsSnapshottedAt());
+    }
+
+    @Test
+    @DisplayName("수기 등록 요청에 odds가 없으면 경기 저장 전에 거부한다")
+    void rejectsMissingManualOddsBeforeSavingFixture() {
+        FixtureDraft draft = new FixtureDraft(
+                "1208037", "Premier League", "Manchester City", "Ipswich Town", FUTURE_KICKOFF,
+                null, null, null);
+
+        BusinessException exception = assertThrows(
+                BusinessException.class,
+                () -> service.registerFixture(draft, null));
+
+        assertEquals(ErrorCode.INVALID_FIXTURE, exception.getErrorCode());
+        verify(fixtureRepository, never()).save(any(Fixture.class));
     }
 }

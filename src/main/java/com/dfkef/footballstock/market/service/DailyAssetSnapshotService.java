@@ -10,6 +10,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 회원별 예약 포함 총자산을 UTC 하루 마감 값으로 적재한다. */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class DailyAssetSnapshotService {
 
     private final MemberRepository memberRepository;
@@ -49,5 +51,7 @@ public class DailyAssetSnapshotService {
                 .toList();
 
         memberDailyAssetSnapshotRepository.saveAll(snapshotList);
+        log.info("Daily asset snapshots saved. snapshotDate={}, snapshotCount={}",
+                snapshotDate, snapshotList.size());
     }
 }

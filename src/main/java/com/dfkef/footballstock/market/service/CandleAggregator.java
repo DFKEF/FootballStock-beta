@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class CandleAggregator {
 
     /** 늦게 커밋된 체결을 다음 실행에서 반영하기 위해 다시 계산할 닫힌 봉 개수. */
@@ -98,6 +100,7 @@ public class CandleAggregator {
                 CandleInterval.WEEK_1,
                 now,
                 recalculationStartMap.get(CandleInterval.WEEK_1));
+        log.debug("Recent candle aggregation completed. aggregatedAt={}", now);
     }
 
     /**
@@ -120,6 +123,7 @@ public class CandleAggregator {
         priceCandleRepository.deleteOlderThan(
                 CandleInterval.MIN_15,
                 todayStart.minus(CandleInterval.DAY_1.length().multipliedBy(7)));
+        log.info("Expired short candles purged. retentionBase={}", todayStart);
     }
 
     /*
@@ -159,6 +163,8 @@ public class CandleAggregator {
 
         // 체결이 있었던 시간 칸만 저장해 빈 구간의 가짜 봉 생성을 막는다.
         candleMap.forEach(this::upsert);
+        log.info("Initial candle backfill completed. tradeCount={}, candleCount={}",
+                tradeList.size(), candleMap.size());
     }
 
     /**

@@ -6,10 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.dfkef.footballstock.bot.engine.BotContext;
-import com.dfkef.footballstock.bot.engine.BotVisibleEvent;
+import com.dfkef.footballstock.bot.dto.BotContext;
+import com.dfkef.footballstock.bot.dto.BotVisibleEvent;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.market.domain.OrderSide;
+import com.dfkef.footballstock.bot.dto.OrderIntent;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

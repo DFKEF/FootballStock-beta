@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.player.domain;
 
+import com.dfkef.footballstock.player.dto.SeasonAdjustedScoreSummary;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -27,7 +28,7 @@ import lombok.NoArgsConstructor;
  * 사람이 근거를 물을 때만 조회한다. 그래서 선수당 두 행으로 끝난다.
  * <p>
  * 이름이 {@code ...Snapshot}인 이유: 계산 과정에서 쓰는 값 객체
- * {@code ListingService.SeasonAdjustedScoreSummary}와 어순만 다른 이름이 되면
+ * {@code SeasonAdjustedScoreSummary}와 어순만 다른 이름이 되면
  * import 단계에서 헷갈린다. 계산용 값과 영속 스냅샷을 이름으로 갈라둔다.
  */
 @Entity

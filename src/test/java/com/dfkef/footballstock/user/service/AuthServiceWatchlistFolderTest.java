@@ -5,16 +5,20 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
+import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import com.dfkef.footballstock.global.auth.JwtTokenProvider;
 import com.dfkef.footballstock.market.domain.WatchlistFolder;
 import com.dfkef.footballstock.market.repository.WatchlistFolderRepository;
 import com.dfkef.footballstock.user.domain.Member;
 import com.dfkef.footballstock.user.dto.SignupRequest;
 import com.dfkef.footballstock.user.repository.MemberRepository;
+import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
 class AuthServiceWatchlistFolderTest {
 
@@ -25,6 +29,10 @@ class AuthServiceWatchlistFolderTest {
         AuthService service = new AuthService(
                 memberRepository,
                 watchlistFolderRepository,
+                mock(WalletRepository.class),
+                mock(PasswordEncoder.class),
+                mock(JwtTokenProvider.class),
+                mock(AccountTransactionService.class),
                 Clock.fixed(Instant.parse("2026-08-22T00:00:00Z"), ZoneOffset.UTC)
         );
 

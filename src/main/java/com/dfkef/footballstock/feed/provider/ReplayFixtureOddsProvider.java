@@ -1,16 +1,16 @@
 package com.dfkef.footballstock.feed.provider;
 
+import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
 /**
- * 리플레이 픽스처 odds — <b>MVP 필수.</b> 픽스처 JSON에 구워진 odds를 읽는다.
- * <p>
- * 리플레이 경기(§8.1)는 이벤트뿐 아니라 그 경기의 실제 킥오프 전 odds도 JSON에
- * 함께 저장해 둔다. 재생 준비 단계에서 이 값을 읽어 스냅샷하면, 같은 픽스처를
- * 몇 번 재생해도 같은 {@code w}가 나온다 — 반복 테스트·밸런싱의 전제 조건.
+ * <h2>리플레이 JSON에 저장된 킥오프 전 배당률을 읽는다.</h2>
+ *
+ * <p>리플레이 경기는 이벤트와 실제 킥오프 전 배당률을 함께 보관한다.<br>
+ * 같은 파일을 다시 재생해도 동일한 {@code w}가 나오므로 테스트와 밸런싱 결과를 재현할 수 있다.</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -24,10 +24,10 @@ public class ReplayFixtureOddsProvider implements FixtureOddsProvider {
     }
 
     /**
-     * 픽스처 JSON에서 구워진 odds를 읽는다.
-     * <p>
-     * odds 블록이 없는 픽스처면 empty — 호출부({@code ReplayBasedSyncService})가
-     * Elo 폴백 또는 관리자 수기로 넘긴다.
+     * <h4>픽스처 JSON에서 저장된 배당률을 읽는다.</h4>
+     *
+     * <p>배당률 블록이 없으면 빈 값을 반환한다.<br>
+     * {@code ReplayBasedSyncService}는 빈 값을 경기 등록 거부로 처리한다.</p>
      *
      * @param fixtureFileName {@code resources/replay/} 아래 파일 이름
      * @return JSON에 구워진 킥오프 전 odds. 없으면 empty

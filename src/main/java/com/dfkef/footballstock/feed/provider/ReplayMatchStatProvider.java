@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.feed.provider;
 
+import com.dfkef.footballstock.feed.provider.dto.ReplayRatingSnapshot;
+import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -71,8 +73,5 @@ public class ReplayMatchStatProvider implements MatchStatProvider {
                 .toList();
     }
 
-    /** 리플레이 JSON에 명시한 평점 한 장. */
-    public record ReplayRatingSnapshot(String ratingSnapshotId, int minute, List<StatLine> statLineList) {
-    }
 
 }

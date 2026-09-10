@@ -187,6 +187,9 @@ public class HoldingQueryService {
         return new HoldingQueryResponse.Holding(
                 holding.getPlayerId(),
                 player.getName(),
+                player.getTeam(),
+                player.getPosition(),
+                player.getPhotoUrl(),
                 holding.getQuantity(),
                 holding.getLockedQuantity(),
                 lastPricePt,

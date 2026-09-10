@@ -15,6 +15,9 @@ public final class HoldingQueryResponse {
      *
      * @param playerId 선수 ID
      * @param playerName 선수 이름
+     * @param team 현재 소속팀
+     * @param position 포지션
+     * @param photoUrl 선수 사진 주소
      * @param quantity 주문에 예약되지 않은 수량
      * @param lockedQuantity 매도 주문에 예약된 수량
      * @param lastPricePt 최근 체결가 또는 상장가(pt)
@@ -28,6 +31,9 @@ public final class HoldingQueryResponse {
     public record Holding(
             long playerId,
             String playerName,
+            String team,
+            String position,
+            String photoUrl,
             long quantity,
             long lockedQuantity,
             long lastPricePt,

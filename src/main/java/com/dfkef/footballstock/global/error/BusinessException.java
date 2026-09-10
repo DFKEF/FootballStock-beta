@@ -9,6 +9,8 @@ public class BusinessException extends RuntimeException {
     private final ErrorCode errorCode;
 
     /**
+     * 서비스 오류 코드를 HTTP 응답까지 전달할 비즈니스 예외로 만든다.
+     *
      * @param errorCode 이 예외에 대응하는 에러 코드
      */
     public BusinessException(ErrorCode errorCode) {

@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.player.provider;
 
+import com.dfkef.footballstock.player.provider.dto.AssociationCoefficient;
 import java.util.List;
 
 /**
@@ -26,13 +27,4 @@ public interface AssociationCoefficientProvider {
      */
     List<AssociationCoefficient> fetchByBaseYear(int baseYear);
 
-    /**
-     * provider가 반환하는 협회 1건 — 계수는 × 1,000 정수 (D22 부동소수점 금지).
-     *
-     * @param associationName 협회 이름
-     * @param rank 해당 기준 연도의 협회 순위
-     * @param rawCoefficientMilli 원본 UEFA 5년 계수 × 1,000
-     */
-    record AssociationCoefficient(String associationName, int rank, long rawCoefficientMilli) {
-    }
 }

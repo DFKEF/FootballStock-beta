@@ -1,11 +1,13 @@
 package com.dfkef.footballstock.global.auth;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -22,26 +24,25 @@ import org.junit.jupiter.api.Test;
  * JWT 페이로드(가운데 조각)는 서명만 됐지 암호화되진 않으므로, 표준 Base64URL
  * 디코딩만으로 claim 규칙을 라이브러리 무관하게 단언할 수 있다.
  * <p>
- * <b>추가할 케이스 (현재 시그니처로 불가능):</b>
- * <ul>
- *   <li>만료된 토큰 → validate false — 비밀키·만료시간·Clock이 생성자로 주입되면
- *       {@code Clock.fixed}를 과거로 돌려 작성한다. 현재는 주입 지점이 없다</li>
- *   <li>다른 비밀키로 서명된 토큰 거부 — 서로 다른 secret의 provider 2개 필요</li>
- * </ul>
  */
-@Disabled("7단계: JWT 발급·검증 구현 후 활성화")
 class JwtTokenProviderTest {
 
-    private final JwtTokenProvider provider = new JwtTokenProvider();
+    private static final String SECRET = Base64.getEncoder().encodeToString(
+            "01234567890123456789012345678901".getBytes(StandardCharsets.UTF_8));
+    private static final Clock CLOCK = Clock.fixed(
+            Instant.parse("2026-08-31T00:00:00Z"), ZoneOffset.UTC);
+
+    private final JwtTokenProvider provider =
+            new JwtTokenProvider(SECRET, 3_600L, 1_209_600L, CLOCK);
 
     @Test
     @DisplayName("발급-파싱 왕복: 발급한 토큰에서 원래 memberId가 나온다")
     void issueParseRoundTrip() {
         // given · when
-        String token = provider.createToken(42L, "USER");
+        String token = provider.createAccessToken(42L, "USER");
 
         // then — 왕복에서 값이 변하면 인증 주체가 바뀌는 것
-        assertTrue(provider.validate(token));
+        assertTrue(provider.validateAccessToken(token));
         assertEquals(42L, provider.getMemberId(token));
     }
 
@@ -49,7 +50,7 @@ class JwtTokenProviderTest {
     @DisplayName("페이로드 규칙: subject=memberId, role claim, 만료 시간(exp)이 모두 담긴다")
     void payloadContainsSubjectRoleAndExpiry() {
         // given
-        String token = provider.createToken(42L, "USER");
+        String token = provider.createAccessToken(42L, "USER");
 
         // when — JWT는 header.payload.signature 3조각. 가운데를 Base64URL 디코딩하면 claim JSON
         String[] parts = token.split("\\.");
@@ -66,7 +67,7 @@ class JwtTokenProviderTest {
     @DisplayName("위조 검증: 페이로드의 role을 ADMIN으로 바꾸면 서명이 깨져 거부된다")
     void tamperedRoleClaimIsRejected() {
         // given — USER 토큰을 받아 페이로드만 ADMIN으로 바꿔치기 (권한 상승 시도)
-        String token = provider.createToken(42L, "USER");
+        String token = provider.createAccessToken(42L, "USER");
         String[] parts = token.split("\\.");
         String payloadJson = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
         assertTrue(payloadJson.contains("\"role\":\"USER\"")); // 바꿔치기 전제 확인
@@ -76,36 +77,36 @@ class JwtTokenProviderTest {
         String forgedToken = parts[0] + "." + forgedPayload + "." + parts[2];
 
         // when · then — 서명 불일치는 예외 전파가 아니라 false (필터가 401로 변환하기 쉽게)
-        assertFalse(provider.validate(forgedToken));
+        assertFalse(provider.validateAccessToken(forgedToken));
     }
 
     @Test
     @DisplayName("위조 검증: 서명 끝 한 글자만 달라져도 거부된다")
     void tamperedSignatureIsRejected() {
         // given — 서명(마지막 조각)의 끝 문자 하나를 뒤집는다
-        String token = provider.createToken(7L, "USER");
+        String token = provider.createAccessToken(7L, "USER");
         char last = token.charAt(token.length() - 1);
         char flipped = (last == 'A') ? 'B' : 'A';
         String forged = token.substring(0, token.length() - 1) + flipped;
 
         // when · then
-        assertFalse(provider.validate(forged));
+        assertFalse(provider.validateAccessToken(forged));
     }
 
     @Test
     @DisplayName("깨진 입력: JWT 형식이 아닌 문자열은 예외 없이 false다")
     void malformedTokenReturnsFalse() {
         // 검증 실패가 예외로 새면 필터 단에서 500이 된다 — 항상 boolean으로 수렴해야 한다
-        assertFalse(provider.validate("not-a-jwt"));
-        assertFalse(provider.validate("still.not.a-jwt"));
-        assertFalse(provider.validate(""));
+        assertFalse(provider.validateAccessToken("not-a-jwt"));
+        assertFalse(provider.validateAccessToken("still.not.a-jwt"));
+        assertFalse(provider.validateAccessToken(""));
     }
 
     @Test
     @DisplayName("role 구분: BOT 토큰의 role claim은 BOT이다 (D9 — 봇도 같은 인증 경로)")
     void botRoleIsPreserved() {
         // given
-        String token = provider.createToken(1_001L, "BOT");
+        String token = provider.createAccessToken(1_001L, "BOT");
 
         // when
         String payload = new String(

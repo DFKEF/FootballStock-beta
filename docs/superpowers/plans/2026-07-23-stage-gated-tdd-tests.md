@@ -118,7 +118,7 @@ private static void assertRejectedWithoutTodoException(ThrowingCallable action) 
 
 - [x] **Step 2: Mockito 중첩 stubbing을 분리한다**
 
-```java
+```text
 Trade firstTrade = tradeOf(1_000L, 10L);
 Trade secondTrade = tradeOf(1_100L, 20L);
 when(tradeRepository.findAllByOrderByExecutedAtDesc())
@@ -182,7 +182,7 @@ Expected: `BUILD SUCCESSFUL`
 
 - [x] **Step 2: 비밀번호 해시 검증의 공백을 막는다**
 
-```java
+```text
 assertThat(savedMember.getPasswordHash()).isNotNull();
 assertThat(savedMember.getPasswordHash()).isNotBlank();
 assertThat(savedMember.getPasswordHash()).isNotEqualTo(rawPassword);
@@ -190,7 +190,7 @@ assertThat(savedMember.getPasswordHash()).isNotEqualTo(rawPassword);
 
 - [x] **Step 3: 시스템 배당 풀 행의 회원 참조를 제거한다**
 
-```java
+```text
 row(2L, AccountType.DIVIDEND_POOL, null, 1_000L)
 ```
 

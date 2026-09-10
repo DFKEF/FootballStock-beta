@@ -18,6 +18,14 @@ import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.AssetSnapshot;
+import com.dfkef.footballstock.bot.dto.BotContext;
+import com.dfkef.footballstock.bot.dto.BotVisibleEvent;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.EventSnapshot;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.PlayerAlphaKey;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingKey;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingSnapshot;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -104,12 +112,12 @@ class BotContextFactoryTest {
         stubWallet();
 
         BotContextFactory factory = factory();
-        BotContextFactory.TickSnapshot snapshot = factory.loadTickSnapshot(List.of(botConfig));
+        TickSnapshot snapshot = factory.loadTickSnapshot(List.of(botConfig));
         BotContext context = factory.create(botConfig, snapshot);
 
         // 1,000 → 경기 EWMA(α=10%, s_obs=1,500) 1,050 → 부상 뉴스 ×0.90 = 945.
         assertEquals(945L, snapshot.esRelativeMilliMap().get(
-                new BotContextFactory.PlayerAlphaKey(PLAYER_ID, 1_000)));
+                new PlayerAlphaKey(PLAYER_ID, 1_000)));
         assertEquals(945L, context.esRelativeMilli());
     }
     @Test
@@ -132,7 +140,7 @@ class BotContextFactoryTest {
 
         BotContextFactory factory = factory();
         factory.loadTickSnapshot(List.of(botConfig));
-        BotContextFactory.TickSnapshot secondTick = factory.loadTickSnapshot(List.of(botConfig));
+        TickSnapshot secondTick = factory.loadTickSnapshot(List.of(botConfig));
 
         assertEquals(
                 List.of(10_000L, 10_200L),
@@ -144,11 +152,11 @@ class BotContextFactoryTest {
     @DisplayName("담당 선수의 뉴스와 출전 경기 전체 이벤트를 중복 없이 노출한다")
     void exposesPlayerNewsAndWholeFixtureWithoutDuplicates() {
         BotConfig botConfig = botConfig(null);
-        BotContextFactory.EventSnapshot ownEvent = event(
+        EventSnapshot ownEvent = event(
                 1L, 900L, PLAYER_ID, EventType.GOAL, EXTERNAL_PLAYER_ID, 50L, STARTED_AT);
-        BotContextFactory.EventSnapshot teammateEvent = event(
+        EventSnapshot teammateEvent = event(
                 2L, 900L, null, EventType.ASSIST, 777L, 50L, STARTED_AT);
-        BotContextFactory.EventSnapshot news = event(
+        EventSnapshot news = event(
                 3L, null, PLAYER_ID, EventType.INJURY, EXTERNAL_PLAYER_ID, null, STARTED_AT);
 
         BotContext context = factory().create(
@@ -168,7 +176,7 @@ class BotContextFactoryTest {
     void excludesSeenEventFromNextTick() {
         BotConfig botConfig = botConfig(null);
         BotContextFactory factory = factory();
-        BotContextFactory.TickSnapshot snapshot = snapshot(
+        TickSnapshot snapshot = snapshot(
                 STARTED_AT.plusSeconds(300),
                 List.of(event(1L, null, PLAYER_ID, EventType.INJURY,
                         EXTERNAL_PLAYER_ID, null, STARTED_AT)),
@@ -187,11 +195,11 @@ class BotContextFactoryTest {
         BotConfig firstBot = botConfig(BOT_ID, null, 0L);
         BotConfig secondBot = botConfig(OTHER_BOT_ID, null, 0L);
         BotContextFactory factory = factory();
-        BotContextFactory.TickSnapshot snapshot = new BotContextFactory.TickSnapshot(
+        TickSnapshot snapshot = new TickSnapshot(
                 STARTED_AT.plusSeconds(300),
                 Map.of(
-                        BOT_ID, new BotContextFactory.AssetSnapshot(100_000L, 0L),
-                        OTHER_BOT_ID, new BotContextFactory.AssetSnapshot(100_000L, 0L)
+                        BOT_ID, new AssetSnapshot(100_000L, 0L),
+                        OTHER_BOT_ID, new AssetSnapshot(100_000L, 0L)
                 ),
                 Map.of(),
                 Map.of(),
@@ -215,7 +223,7 @@ class BotContextFactoryTest {
     @DisplayName("봇이 재활성화되기 전에 수신한 이벤트는 신규 노출하지 않는다")
     void excludesEventBeforeStatusChangedAt() {
         BotConfig botConfig = botConfig(STARTED_AT.plusSeconds(60));
-        List<BotContextFactory.EventSnapshot> events = List.of(
+        List<EventSnapshot> events = List.of(
                 event(1L, null, PLAYER_ID, EventType.INJURY,
                         EXTERNAL_PLAYER_ID, null, STARTED_AT.plusSeconds(59)),
                 event(2L, null, PLAYER_ID, EventType.RETURN,
@@ -236,7 +244,7 @@ class BotContextFactoryTest {
     @DisplayName("서버 기동 전에 수신한 이벤트는 상태 변경 시각이 없어도 노출하지 않는다")
     void excludesEventBeforeServerStartedAt() {
         BotConfig botConfig = botConfig(null);
-        List<BotContextFactory.EventSnapshot> events = List.of(
+        List<EventSnapshot> events = List.of(
                 event(1L, null, PLAYER_ID, EventType.INJURY,
                         EXTERNAL_PLAYER_ID, null, STARTED_AT.minusSeconds(1)),
                 event(2L, null, PLAYER_ID, EventType.RETURN,
@@ -258,7 +266,7 @@ class BotContextFactoryTest {
     void appliesReactionLatencyBeforeExposure() {
         BotConfig botConfig = botConfig(BOT_ID, null, 30L);
         BotContextFactory factory = factory();
-        List<BotContextFactory.EventSnapshot> events = List.of(
+        List<EventSnapshot> events = List.of(
                 event(1L, null, PLAYER_ID, EventType.INJURY,
                         EXTERNAL_PLAYER_ID, null, STARTED_AT)
         );
@@ -282,9 +290,9 @@ class BotContextFactoryTest {
     @DisplayName("담당 선수의 최신 평점과 당시 팀 ID를 BotContext에 전달한다")
     void suppliesLatestRatingAndFixtureTeam() {
         BotConfig botConfig = botConfig(null);
-        Map<BotContextFactory.RatingKey, BotContextFactory.RatingSnapshot> ratings = Map.of(
-                new BotContextFactory.RatingKey(900L, EXTERNAL_PLAYER_ID),
-                new BotContextFactory.RatingSnapshot(50L, 8_100, STARTED_AT.plusSeconds(1))
+        Map<RatingKey, RatingSnapshot> ratings = Map.of(
+                new RatingKey(900L, EXTERNAL_PLAYER_ID),
+                new RatingSnapshot(50L, 8_100, STARTED_AT.plusSeconds(1))
         );
 
         BotContext context = factory().create(
@@ -330,7 +338,7 @@ class BotContextFactoryTest {
     void exposesEarlierEventAfterLaterEventWhenJitterReversesOrder() {
         BotConfig botConfig = botConfig(null);
         BotContextFactory factory = factory();
-        List<BotContextFactory.EventSnapshot> events = List.of(
+        List<EventSnapshot> events = List.of(
                 event(1L, null, PLAYER_ID, EventType.GOAL,
                         EXTERNAL_PLAYER_ID, null, STARTED_AT),
                 event(100L, null, PLAYER_ID, EventType.ASSIST,
@@ -376,8 +384,8 @@ class BotContextFactoryTest {
         stubWallet();
 
         BotContextFactory factory = factory();
-        BotContextFactory.TickSnapshot loaded = factory.loadTickSnapshot(List.of(botConfig));
-        BotContext context = factory.create(botConfig, new BotContextFactory.TickSnapshot(
+        TickSnapshot loaded = factory.loadTickSnapshot(List.of(botConfig));
+        BotContext context = factory.create(botConfig, new TickSnapshot(
                 STARTED_AT.plusSeconds(300),
                 loaded.assetMap(), loaded.referencePriceMap(), loaded.referencePriceHistoryMap(),
                 loaded.listingPriceMap(),
@@ -429,14 +437,14 @@ class BotContextFactoryTest {
         when(wallet.getMemberId()).thenReturn(BOT_ID);
     }
 
-    private static BotContextFactory.TickSnapshot snapshot(
+    private static TickSnapshot snapshot(
             Instant now,
-            List<BotContextFactory.EventSnapshot> events,
-            Map<BotContextFactory.RatingKey, BotContextFactory.RatingSnapshot> ratings
+            List<EventSnapshot> events,
+            Map<RatingKey, RatingSnapshot> ratings
     ) {
-        return new BotContextFactory.TickSnapshot(
+        return new TickSnapshot(
                 now,
-                Map.of(BOT_ID, new BotContextFactory.AssetSnapshot(408_000_000L, 40L)),
+                Map.of(BOT_ID, new AssetSnapshot(408_000_000L, 40L)),
                 Map.of(),
                 Map.of(),
                 Map.of(PLAYER_ID, LISTING_PRICE_PT),
@@ -447,16 +455,16 @@ class BotContextFactoryTest {
         );
     }
 
-    private static Map<BotContextFactory.RatingKey, BotContextFactory.RatingSnapshot> rating(
+    private static Map<RatingKey, RatingSnapshot> rating(
             int ratingMilli
     ) {
         return Map.of(
-                new BotContextFactory.RatingKey(900L, EXTERNAL_PLAYER_ID),
-                new BotContextFactory.RatingSnapshot(50L, ratingMilli, STARTED_AT)
+                new RatingKey(900L, EXTERNAL_PLAYER_ID),
+                new RatingSnapshot(50L, ratingMilli, STARTED_AT)
         );
     }
 
-    private static BotContextFactory.EventSnapshot event(
+    private static EventSnapshot event(
             long eventId,
             Long fixtureId,
             Long playerId,
@@ -465,7 +473,7 @@ class BotContextFactoryTest {
             Long externalTeamId,
             Instant receivedAt
     ) {
-        return new BotContextFactory.EventSnapshot(
+        return new EventSnapshot(
                 eventId, fixtureId, playerId, eventType, externalPlayerId, externalTeamId,
                 null, null, receivedAt
         );

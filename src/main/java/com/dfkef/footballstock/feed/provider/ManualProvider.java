@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.feed.provider;
 
+import com.dfkef.footballstock.feed.provider.dto.NormalizedEvent;
 import com.dfkef.footballstock.feed.service.EventIngestService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -45,6 +46,8 @@ public class ManualProvider implements MatchEventProvider {
                 event.eventType(),
                 event.minute(),
                 event.supersedesExternalEventId()));
+        log.info("Manual fixture event submitted: fixtureId={}, externalEventId={}, eventType={}",
+                fixtureId, event.externalEventId(), event.eventType());
     }
 
     /**
@@ -70,5 +73,7 @@ public class ManualProvider implements MatchEventProvider {
                 event.eventType(),
                 null,
                 event.supersedesExternalEventId()));
+        log.info("Manual news submitted: externalPlayerId={}, externalEventId={}, eventType={}",
+                externalPlayerId, event.externalEventId(), event.eventType());
     }
 }

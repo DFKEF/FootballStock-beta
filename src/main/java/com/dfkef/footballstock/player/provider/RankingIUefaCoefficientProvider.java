@@ -1,12 +1,11 @@
 package com.dfkef.footballstock.player.provider;
 
+import com.dfkef.footballstock.player.provider.dto.AssociationCoefficient;
+import com.dfkef.footballstock.player.provider.dto.RankingIUefaData.RankingIUefaApiResponse;
+import java.util.Comparator;
+import java.util.List;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
-
-import java.math.BigDecimal;
-import java.util.Comparator;
-import java.util.Map;
-import java.util.List;
 
 /**
  * rankingiuefa.pl 어댑터 (D41) — 인증 없는 읽기 전용 공개 JSON.
@@ -61,27 +60,6 @@ public class RankingIUefaCoefficientProvider implements AssociationCoefficientPr
                 .toList();
     }
 
-    record RankingIUefaApiResponse(
-            int baseYear,
-            String seasonLabel,
-            List<SeasonColumn> columns,
-            List<CountryRow> rows
-    ) {
-    }
 
-    record SeasonColumn(
-            String key,
-            String title
-    ) {
-    }
 
-    record CountryRow(
-            int rank,
-            String country,
-            BigDecimal total,
-            Map<String, BigDecimal> years,
-            Integer totalParticipants,
-            Integer activeParticipants
-    ) {
-    }
 }

@@ -2,7 +2,7 @@ package com.dfkef.footballstock.economy.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.dfkef.footballstock.economy.service.FixtureWeightCalculator.WeightPair;
+import com.dfkef.footballstock.economy.dto.WeightPair;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

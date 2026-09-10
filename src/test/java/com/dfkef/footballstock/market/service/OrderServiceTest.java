@@ -52,6 +52,7 @@ class OrderServiceTest {
     private static final Instant FIXED_NOW = Instant.parse("2026-07-22T10:00:00Z");
     private static final long MEMBER_ID = 10L;
     private static final long PLAYER_ID = 1L;
+    private static final String PLAYER_NAME = "Erling Haaland";
 
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
     private final OrderRepository orderRepository = mock(OrderRepository.class);
@@ -81,6 +82,7 @@ class OrderServiceTest {
     private Player listedPlayer() {
         Player player = mock(Player.class);
         when(player.getId()).thenReturn(PLAYER_ID);
+        when(player.getName()).thenReturn(PLAYER_NAME);
         when(player.getListingPrice()).thenReturn(1_000L);
         when(player.getStatus()).thenReturn(PlayerStatus.LISTED);
         when(playerRepository.findWithLockById(PLAYER_ID)).thenReturn(Optional.of(player));
@@ -261,16 +263,20 @@ class OrderServiceTest {
         @Test
         @DisplayName("SELL 주문은 보유 수량을 예약하고 매칭을 시작한다")
         void sellOrderReservesHolding() {
-            listedPlayer();
+            Player player = listedPlayer();
             Holding holding = mock(Holding.class);
             when(holdingRepository.findWithLockByMemberIdAndPlayerId(MEMBER_ID, PLAYER_ID))
                     .thenReturn(Optional.of(holding));
 
             Order persisted = mock(Order.class);
             when(persisted.getId()).thenReturn(8L);
+            when(persisted.getPlayer()).thenReturn(player);
+            when(persisted.getSide()).thenReturn(OrderSide.SELL);
+            when(persisted.getPrice()).thenReturn(1_100L);
             when(persisted.getStatus()).thenReturn(OrderStatus.NEW);
             when(persisted.getQuantity()).thenReturn(10L);
             when(persisted.getRemainingQuantity()).thenReturn(10L);
+            when(persisted.getCreatedAt()).thenReturn(FIXED_NOW);
             when(orderRepository.save(any(Order.class))).thenReturn(persisted);
             when(matchingEngine.match(any(Order.class))).thenReturn(List.of());
 
@@ -281,7 +287,10 @@ class OrderServiceTest {
             verify(holding).reserve(10L);
             verify(orderValidator).validateSelfCross(OrderSide.SELL, 1_100L, null);
             verify(matchingEngine).match(any(Order.class));
-            assertEquals(new OrderResponse(8L, "NEW", 0L, 10L), response);
+            assertEquals(
+                    new OrderResponse(8L, PLAYER_ID, PLAYER_NAME, "SELL", 1_100L,
+                            10L, "NEW", 0L, 10L, FIXED_NOW),
+                    response);
         }
     }
 
@@ -504,17 +513,8 @@ class OrderServiceTest {
         @DisplayName("체결 수량 = quantity − remainingQuantity로 환산해 응답한다")
         void mapsOrdersToResponses() {
             // given — 10주 중 4주 남음 → 체결 6주 / 5주 전량 체결 → 체결 5주, 잔량 0
-            Order partial = mock(Order.class);
-            when(partial.getId()).thenReturn(7L);
-            when(partial.getStatus()).thenReturn(OrderStatus.PARTIALLY_FILLED);
-            when(partial.getQuantity()).thenReturn(10L);
-            when(partial.getRemainingQuantity()).thenReturn(4L);
-
-            Order filled = mock(Order.class);
-            when(filled.getId()).thenReturn(8L);
-            when(filled.getStatus()).thenReturn(OrderStatus.FILLED);
-            when(filled.getQuantity()).thenReturn(5L);
-            when(filled.getRemainingQuantity()).thenReturn(0L);
+            Order partial = responseOrder(7L, OrderStatus.PARTIALLY_FILLED, 10L, 4L);
+            Order filled = responseOrder(8L, OrderStatus.FILLED, 5L, 0L);
 
             when(orderRepository.findByMemberIdOrderByCreatedAtDesc(MEMBER_ID))
                     .thenReturn(List.of(partial, filled));
@@ -524,8 +524,8 @@ class OrderServiceTest {
 
             // then — 리포지토리가 준 순서(최신순) 그대로
             assertEquals(2, responses.size());
-            assertEquals(new OrderResponse(7L, "PARTIALLY_FILLED", 6L, 4L), responses.get(0));
-            assertEquals(new OrderResponse(8L, "FILLED", 5L, 0L), responses.get(1));
+            assertEquals(expectedResponse(7L, "PARTIALLY_FILLED", 6L, 4L), responses.get(0));
+            assertEquals(expectedResponse(8L, "FILLED", 5L, 0L), responses.get(1));
         }
     }
 
@@ -541,7 +541,7 @@ class OrderServiceTest {
 
             OrderResponse response = service.getMyOrderById(MEMBER_ID, 7L);
 
-            assertEquals(new OrderResponse(7L, "PARTIALLY_FILLED", 6L, 4L), response);
+            assertEquals(expectedResponse(7L, "PARTIALLY_FILLED", 6L, 4L), response);
         }
 
         @Test
@@ -566,7 +566,7 @@ class OrderServiceTest {
 
             OrderResponse response = service.getOrderById(8L);
 
-            assertEquals(new OrderResponse(8L, "FILLED", 5L, 0L), response);
+            assertEquals(expectedResponse(8L, "FILLED", 5L, 0L), response);
         }
 
         @Test
@@ -593,17 +593,43 @@ class OrderServiceTest {
             List<OrderResponse> responses = service.getAllOrders();
 
             assertEquals(2, responses.size());
-            assertTrue(responses.contains(new OrderResponse(7L, "PARTIALLY_FILLED", 6L, 4L)));
-            assertTrue(responses.contains(new OrderResponse(8L, "FILLED", 5L, 0L)));
+            assertTrue(responses.contains(expectedResponse(7L, "PARTIALLY_FILLED", 6L, 4L)));
+            assertTrue(responses.contains(expectedResponse(8L, "FILLED", 5L, 0L)));
         }
     }
 
+    /** 주문 내역 응답으로 변환될 주문 mock — 응답에 실리는 선수·방향·지정가·접수 시각까지 채운다. */
     private Order responseOrder(long id, OrderStatus status, long quantity, long remainingQuantity) {
+        Player player = mock(Player.class);
+        when(player.getId()).thenReturn(PLAYER_ID);
+        when(player.getName()).thenReturn(PLAYER_NAME);
+
         Order order = mock(Order.class);
         when(order.getId()).thenReturn(id);
+        when(order.getPlayer()).thenReturn(player);
+        when(order.getSide()).thenReturn(OrderSide.BUY);
+        when(order.getPrice()).thenReturn(1_100L);
         when(order.getStatus()).thenReturn(status);
         when(order.getQuantity()).thenReturn(quantity);
         when(order.getRemainingQuantity()).thenReturn(remainingQuantity);
+        when(order.getCreatedAt()).thenReturn(FIXED_NOW);
         return order;
+    }
+
+    /** {@link #responseOrder}로 만든 주문이 변환되어야 할 응답 — 원래 수량 = 체결 + 잔량. */
+    private OrderResponse expectedResponse(
+            long orderId, String status, long filledQuantity, long remainingQuantity) {
+        return new OrderResponse(
+                orderId,
+                PLAYER_ID,
+                PLAYER_NAME,
+                "BUY",
+                1_100L,
+                filledQuantity + remainingQuantity,
+                status,
+                filledQuantity,
+                remainingQuantity,
+                FIXED_NOW
+        );
     }
 }

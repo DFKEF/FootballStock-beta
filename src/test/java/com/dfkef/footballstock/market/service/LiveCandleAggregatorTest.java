@@ -10,6 +10,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import com.dfkef.footballstock.market.dto.LiveCandleSnapshot;
+import com.dfkef.footballstock.market.event.TradeExecutedEvent;
 
 /** {@code LiveCandleAggregator}의 실시간 1분봉 메모리 집계 계약을 검증한다. */
 class LiveCandleAggregatorTest {

@@ -1,6 +1,8 @@
 package com.dfkef.footballstock.feed.service;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -12,50 +14,91 @@ import com.dfkef.footballstock.bot.engine.BotContextFactory;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.provider.ApiFootballEventProvider;
-import com.dfkef.footballstock.feed.provider.ApiFootballFixtureStatusProvider;
+import com.dfkef.footballstock.feed.provider.ApiFootballFixtureProvider;
+import com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.FixtureSnapshot;
 import com.dfkef.footballstock.feed.provider.ApiFootballMatchStatProvider;
+import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.player.domain.MatchSide;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
 
 class LiveEventPollingSchedulerTest {
 
     private static final Instant NOW = Instant.parse("2026-08-13T12:00:00Z");
 
+    /** 프로덕션의 POLLING_LEAD_TIME과 같은 값 — 폴링 대상 조회 인자를 맞추기 위해 둔다. */
+    private static final Duration POLLING_LEAD_TIME = Duration.ofMinutes(4);
+
+    /** FT 경로는 빈 스탯을 허용하지 않으므로 최종 스탯 라인이 한 줄은 있어야 한다. */
+    private static final StatLine STAT_LINE =
+            new StatLine(306L, 50L, 90, 1, 0, 7_400, 0, MatchSide.HOME);
+
     private FixtureRepository fixtureRepository;
-    private ApiFootballFixtureStatusProvider fixtureStatusProvider;
+    private ApiFootballFixtureProvider fixtureProvider;
     private ApiFootballMatchStatProvider matchStatProvider;
     private ApiFootballEventProvider eventProvider;
     private EventIngestService eventIngestService;
     private StatIngestService statIngestService;
     private BotContextFactory botContextFactory;
+    private APIbasedSyncService apiBasedSyncService;
+    private FeedAdminAlertService feedAdminAlertService;
+    private ApplicationEventPublisher eventPublisher;
+    private TransactionTemplate transactionTemplate;
     private LiveEventPollingScheduler scheduler;
+
+    /* 같은 /fixtures 응답에서 함께 넘어오는 두 배열 — 그대로 전달되는지 확인하려고 따로 둔다. */
+    private JsonNode eventListNode;
+    private JsonNode playerStatListNode;
 
     @BeforeEach
     void setUp() {
         fixtureRepository = mock(FixtureRepository.class);
-        fixtureStatusProvider = mock(ApiFootballFixtureStatusProvider.class);
+        fixtureProvider = mock(ApiFootballFixtureProvider.class);
         matchStatProvider = mock(ApiFootballMatchStatProvider.class);
         eventProvider = mock(ApiFootballEventProvider.class);
         eventIngestService = mock(EventIngestService.class);
         statIngestService = mock(StatIngestService.class);
         botContextFactory = mock(BotContextFactory.class);
+        apiBasedSyncService = mock(APIbasedSyncService.class);
+        feedAdminAlertService = mock(FeedAdminAlertService.class);
+        eventPublisher = mock(ApplicationEventPublisher.class);
+        transactionTemplate = mock(TransactionTemplate.class);
+        eventListNode = mock(JsonNode.class);
+        playerStatListNode = mock(JsonNode.class);
+
+        // 경기 하나의 처리를 그 자리에서 실행해, 트랜잭션 경계 밖의 후처리까지 이어서 관찰한다.
+        when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
+            TransactionCallback<?> callback = invocation.getArgument(0);
+            return callback.doInTransaction(mock(TransactionStatus.class));
+        });
+
         scheduler = new LiveEventPollingScheduler(
                 fixtureRepository,
-                fixtureStatusProvider,
+                fixtureProvider,
                 matchStatProvider,
                 eventProvider,
                 eventIngestService,
                 statIngestService,
                 botContextFactory,
+                apiBasedSyncService,
+                feedAdminAlertService,
+                eventPublisher,
+                transactionTemplate,
                 Clock.fixed(NOW, ZoneOffset.UTC)
         );
     }
@@ -65,14 +108,13 @@ class LiveEventPollingSchedulerTest {
     void continuesEventPollingWhenStatsFail() {
         Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
         stubPollingCandidates(fixture);
-        when(fixtureStatusProvider.fetchStatuses(List.of("1001")))
-                .thenReturn(Map.of("1001", FixtureStatus.LIVE));
-        when(matchStatProvider.fetchLiveStats(fixture))
+        stubSnapshots(snapshot("1001", FixtureStatus.LIVE));
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
                 .thenThrow(new IllegalStateException("stats unavailable"));
 
         scheduler.pollLiveFixtures();
 
-        verify(eventProvider).pollFixture(1L);
+        verify(eventProvider).ingestSnapshot(1L, eventListNode);
     }
 
     @Test
@@ -81,17 +123,18 @@ class LiveEventPollingSchedulerTest {
         Fixture first = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
         Fixture second = pollingCandidate(2L, "1002", FixtureStatus.LIVE);
         stubPollingCandidates(first, second);
-        when(fixtureStatusProvider.fetchStatuses(List.of("1001", "1002")))
-                .thenReturn(Map.of("1001", FixtureStatus.LIVE, "1002", FixtureStatus.LIVE));
-        when(matchStatProvider.fetchLiveStats(any(Fixture.class))).thenReturn(List.of());
+        stubSnapshots(
+                snapshot("1001", FixtureStatus.LIVE),
+                snapshot("1002", FixtureStatus.LIVE));
+        when(matchStatProvider.normalize(any(Fixture.class), any())).thenReturn(List.of());
         doThrow(new IllegalStateException("first fixture failed"))
-                .when(eventProvider).pollFixture(1L);
+                .when(eventProvider).ingestSnapshot(1L, eventListNode);
 
         scheduler.pollLiveFixtures();
 
-        verify(eventProvider).pollFixture(1L);
-        verify(matchStatProvider).fetchLiveStats(second);
-        verify(eventProvider).pollFixture(2L);
+        verify(eventProvider).ingestSnapshot(1L, eventListNode);
+        verify(matchStatProvider).normalize(second, playerStatListNode);
+        verify(eventProvider).ingestSnapshot(2L, eventListNode);
     }
 
     @Test
@@ -99,19 +142,19 @@ class LiveEventPollingSchedulerTest {
     void marksScheduledFixtureLive() {
         Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.SCHEDULED);
         stubPollingCandidates(fixture);
-        when(fixtureStatusProvider.fetchStatuses(List.of("1001")))
-                .thenReturn(Map.of("1001", FixtureStatus.LIVE));
-        when(matchStatProvider.fetchLiveStats(fixture)).thenReturn(List.of());
+        stubSnapshots(snapshot("1001", FixtureStatus.LIVE));
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
+                .thenReturn(List.of(STAT_LINE));
 
         scheduler.pollLiveFixtures();
 
         InOrder order = inOrder(
-                fixtureStatusProvider, fixture, fixtureRepository, matchStatProvider, eventProvider);
-        order.verify(fixtureStatusProvider).fetchStatuses(List.of("1001"));
+                fixtureProvider, fixture, fixtureRepository, matchStatProvider, eventProvider);
+        order.verify(fixtureProvider).fetchByIds(List.of("1001"));
         order.verify(fixture).markLive();
         order.verify(fixtureRepository).save(fixture);
-        order.verify(matchStatProvider).fetchLiveStats(fixture);
-        order.verify(eventProvider).pollFixture(1L);
+        order.verify(matchStatProvider).normalize(fixture, playerStatListNode);
+        order.verify(eventProvider).ingestSnapshot(1L, eventListNode);
     }
 
     @Test
@@ -119,16 +162,18 @@ class LiveEventPollingSchedulerTest {
     void performsFinalDiffAndMarksFixtureClosingOnFullTime() {
         Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
         stubPollingCandidates(fixture);
-        when(fixtureStatusProvider.fetchStatuses(List.of("1001")))
-                .thenReturn(Map.of("1001", FixtureStatus.FINISHED));
-        when(matchStatProvider.fetchLiveStats(fixture)).thenReturn(List.of());
+        stubSnapshots(snapshot("1001", FixtureStatus.FINISHED));
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
+                .thenReturn(List.of(STAT_LINE));
 
         scheduler.pollLiveFixtures();
 
         InOrder order = inOrder(
-                matchStatProvider, eventProvider, eventIngestService, botContextFactory);
-        order.verify(matchStatProvider).fetchLiveStats(fixture);
-        order.verify(eventProvider).pollFixture(1L);
+                matchStatProvider, statIngestService, eventProvider,
+                eventIngestService, botContextFactory);
+        order.verify(matchStatProvider).normalize(fixture, playerStatListNode);
+        order.verify(statIngestService).ingest(1L, List.of(STAT_LINE));
+        order.verify(eventProvider).ingestSnapshot(1L, eventListNode);
         order.verify(eventIngestService).onFullTime(1L);
         order.verify(botContextFactory).markFixtureClosing(1L, NOW);
     }
@@ -138,35 +183,151 @@ class LiveEventPollingSchedulerTest {
     void voidFixtureSkipsAutomaticPayoutPath() {
         Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.SCHEDULED);
         stubPollingCandidates(fixture);
-        when(fixtureStatusProvider.fetchStatuses(List.of("1001")))
-                .thenReturn(Map.of("1001", FixtureStatus.VOID));
+        stubSnapshots(snapshot("1001", FixtureStatus.VOID));
 
         scheduler.pollLiveFixtures();
 
         verify(fixture).markVoid();
         verify(fixtureRepository).save(fixture);
         verify(botContextFactory).clearFixture(1L);
-        verify(matchStatProvider, never()).fetchLiveStats(any(Fixture.class));
-        verify(eventProvider, never()).pollFixture(1L);
+        verify(matchStatProvider, never()).normalize(any(Fixture.class), any());
+        verify(eventProvider, never()).ingestSnapshot(anyLong(), any());
         verify(eventIngestService, never()).onFullTime(1L);
     }
 
     @Test
-    @DisplayName("FT 처리가 실패해도 마지막 평점은 55초 정리 대상으로 남긴다")
-    void marksFixtureClosingEvenWhenFullTimeFails() {
+    @DisplayName("FT 트랜잭션이 실패하면 커밋 후 평점 정리를 예약하지 않는다")
+    void doesNotMarkFixtureClosingWhenFullTimeFails() {
         Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
         stubPollingCandidates(fixture);
-        when(fixtureStatusProvider.fetchStatuses(List.of("1001")))
-                .thenReturn(Map.of("1001", FixtureStatus.FINISHED));
-        when(matchStatProvider.fetchLiveStats(fixture)).thenReturn(List.of());
+        stubSnapshots(snapshot("1001", FixtureStatus.FINISHED));
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
+                .thenReturn(List.of(STAT_LINE));
         doThrow(new IllegalStateException("full time failed"))
                 .when(eventIngestService).onFullTime(1L);
 
         scheduler.pollLiveFixtures();
 
+        verify(botContextFactory, never()).markFixtureClosing(1L, NOW);
+    }
+
+    @Test
+    @DisplayName("FT 필수 스탯이 비어 있으면 이벤트·종료·배당 준비를 시작하지 않는다")
+    void emptyFinalStatsDoNotFinishFixture() {
+        Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.FINISHED));
+        when(matchStatProvider.normalize(fixture, playerStatListNode)).thenReturn(List.of());
+
+        scheduler.pollLiveFixtures();
+
+        verify(statIngestService, never()).ingest(anyLong(), any());
+        verify(eventProvider, never()).ingestSnapshot(anyLong(), any());
+        verify(eventIngestService, never()).onFullTime(anyLong());
+        verify(botContextFactory, never()).markFixtureClosing(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("FT 스탯 저장이 실패하면 이벤트·종료·배당 준비를 시작하지 않는다")
+    void statSaveFailureDoesNotFinishFixture() {
+        Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.FINISHED));
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
+                .thenReturn(List.of(STAT_LINE));
+        doThrow(new IllegalStateException("stat save failed"))
+                .when(statIngestService).ingest(1L, List.of(STAT_LINE));
+
+        scheduler.pollLiveFixtures();
+
+        verify(eventProvider, never()).ingestSnapshot(anyLong(), any());
+        verify(eventIngestService, never()).onFullTime(anyLong());
+        verify(botContextFactory, never()).markFixtureClosing(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("경기 API 조회 오류는 종료 처리나 배당 준비를 만들지 않는다")
+    void fixtureApiFailureDoesNotFinishFixture() {
+        Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
+        stubPollingCandidates(fixture);
+        when(fixtureProvider.fetchByIds(List.of("1001")))
+                .thenThrow(new IllegalStateException("fixture API failed"));
+
+        assertThrows(IllegalStateException.class, scheduler::pollLiveFixtures);
+
+        verify(matchStatProvider, never()).normalize(any(Fixture.class), any());
+        verify(eventProvider, never()).ingestSnapshot(anyLong(), any());
+        verify(eventIngestService, never()).onFullTime(anyLong());
+    }
+
+    @Test
+    @DisplayName("odds가 없는 예정 경기는 API가 LIVE여도 상태·평점·이벤트를 반영하지 않는다")
+    void keepsScheduledFixtureWithoutOddsOutOfLiveProcessing() {
+        Fixture fixture = pollingCandidateWithoutOdds(1L, "1001", FixtureStatus.SCHEDULED);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.LIVE));
+
+        scheduler.pollLiveFixtures();
+
+        verify(fixture, never()).markLive();
+        verify(matchStatProvider, never()).normalize(any(Fixture.class), any());
+        verify(eventProvider, never()).ingestSnapshot(anyLong(), any());
+        verify(apiBasedSyncService, never()).fetchAndSnapshotOdds(anyLong());
+    }
+
+    @Test
+    @DisplayName("odds가 없는 경기의 FT 재조회가 성공하면 마지막 데이터와 보유량을 확정한다")
+    void finishesFixtureWhenFullTimeOddsRecoverySucceeds() {
+        Fixture fixture = pollingCandidateWithoutOdds(1L, "1001", FixtureStatus.SCHEDULED);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.FINISHED));
+        when(apiBasedSyncService.fetchAndSnapshotOdds(1L))
+                .thenReturn(APIbasedSyncService.OddsFetchResult.RECEIVED);
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
+                .thenReturn(List.of(STAT_LINE));
+
+        scheduler.pollLiveFixtures();
+
+        verify(statIngestService).ingest(1L, List.of(STAT_LINE));
+        verify(eventProvider).ingestSnapshot(1L, eventListNode);
+        verify(eventIngestService).onFullTime(1L);
         verify(botContextFactory).markFixtureClosing(1L, NOW);
     }
 
+    @Test
+    @DisplayName("FT까지 모든 공급자에 odds가 없으면 VOID로 닫고 배당 흐름에 넣지 않는다")
+    void voidsFixtureWhenFullTimeOddsAreUnavailable() {
+        Fixture fixture = pollingCandidateWithoutOdds(1L, "1001", FixtureStatus.SCHEDULED);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.FINISHED));
+        when(apiBasedSyncService.fetchAndSnapshotOdds(1L))
+                .thenReturn(APIbasedSyncService.OddsFetchResult.ALL_EMPTY);
+
+        scheduler.pollLiveFixtures();
+
+        verify(fixture).markVoid();
+        verify(feedAdminAlertService).alert(any(String.class), any(Object[].class));
+        verify(eventIngestService, never()).onFullTime(anyLong());
+        verify(botContextFactory).clearFixture(1L);
+    }
+
+    @Test
+    @DisplayName("FT odds 조회가 실패하면 경기 상태를 확정하지 않고 다음 폴링을 기다린다")
+    void retriesLaterWhenFullTimeOddsLookupFails() {
+        Fixture fixture = pollingCandidateWithoutOdds(1L, "1001", FixtureStatus.SCHEDULED);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.FINISHED));
+        when(apiBasedSyncService.fetchAndSnapshotOdds(1L))
+                .thenReturn(APIbasedSyncService.OddsFetchResult.ERROR);
+
+        scheduler.pollLiveFixtures();
+
+        verify(fixture, never()).markVoid();
+        verify(eventIngestService, never()).onFullTime(anyLong());
+        verify(botContextFactory, never()).markFixtureClosing(anyLong(), any());
+    }
+
+    /** 폴링 대상으로 조회되고 잠금까지 되는 경기 하나를 만든다. */
     private Fixture pollingCandidate(long fixtureId, String externalFixtureId, FixtureStatus status) {
         Fixture fixture = mock(Fixture.class);
         when(fixture.getId()).thenReturn(fixtureId);
@@ -174,15 +335,57 @@ class LiveEventPollingSchedulerTest {
         when(fixture.getProvider()).thenReturn("API_FOOTBALL");
         when(fixture.getStatus()).thenReturn(status);
         when(fixture.getKickoffAt()).thenReturn(NOW.minusSeconds(60));
+        when(fixture.getOddsSnapshottedAt()).thenReturn(NOW.minusSeconds(120));
+        return fixture;
+    }
+
+    private Fixture pollingCandidateWithoutOdds(
+            long fixtureId,
+            String externalFixtureId,
+            FixtureStatus status
+    ) {
+        Fixture fixture = pollingCandidate(fixtureId, externalFixtureId, status);
+        when(fixture.getOddsSnapshottedAt()).thenReturn(null);
         return fixture;
     }
 
     private void stubPollingCandidates(Fixture... fixtureArray) {
-        when(fixtureRepository.findByProviderAndStatusInAndKickoffAtBetween(
+        when(fixtureRepository.findPollingCandidates(
                 "API_FOOTBALL",
-                List.of(FixtureStatus.SCHEDULED, FixtureStatus.LIVE),
-                NOW.minus(Duration.ofHours(4)),
-                NOW.plus(Duration.ofHours(1))
+                FixtureStatus.SCHEDULED,
+                FixtureStatus.LIVE,
+                NOW.plus(POLLING_LEAD_TIME)
         )).thenReturn(List.of(fixtureArray));
+
+        for (Fixture fixture : fixtureArray) {
+            when(fixtureRepository.findWithLockById(fixture.getId()))
+                    .thenReturn(Optional.of(fixture));
+        }
+    }
+
+    /** 통합 /fixtures 응답을 외부 경기 번호로 찾을 수 있게 묶어 준다. */
+    private void stubSnapshots(FixtureSnapshot... snapshotArray) {
+        List<String> externalFixtureIdList = java.util.Arrays.stream(snapshotArray)
+                .map(FixtureSnapshot::externalFixtureId)
+                .toList();
+        Map<String, FixtureSnapshot> snapshotMap = java.util.Arrays.stream(snapshotArray)
+                .collect(java.util.stream.Collectors.toMap(
+                        FixtureSnapshot::externalFixtureId, snapshot -> snapshot));
+
+        when(fixtureProvider.fetchByIds(externalFixtureIdList)).thenReturn(snapshotMap);
+    }
+
+    /** 상태만 바꿔 가며 쓰는 API 경기 응답 한 건. */
+    private FixtureSnapshot snapshot(String externalFixtureId, FixtureStatus status) {
+        return new FixtureSnapshot(
+                externalFixtureId,
+                39L, "Premier League",
+                50L, "Manchester City",
+                42L, "Arsenal",
+                NOW.minusSeconds(60),
+                status,
+                eventListNode,
+                playerStatListNode
+        );
     }
 }

@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.bot.strategy;
 
-import com.dfkef.footballstock.bot.engine.BotContext;
+import com.dfkef.footballstock.bot.dto.BotContext;
+import com.dfkef.footballstock.bot.dto.OrderIntent;
 import com.dfkef.footballstock.global.common.Money;
 import com.dfkef.footballstock.market.domain.OrderSide;
 import java.util.ArrayList;

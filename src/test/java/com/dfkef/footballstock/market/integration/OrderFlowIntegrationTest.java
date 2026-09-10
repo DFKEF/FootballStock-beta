@@ -71,7 +71,7 @@ class OrderFlowIntegrationTest {
     @ServiceConnection
     static final MySQLContainer MYSQL = new MySQLContainer(
             DockerImageName.parse("mysql:8.4")
-    );
+    ).withCommand("--log-bin-trust-function-creators=1");
 
     @Autowired
     private OrderService orderService;

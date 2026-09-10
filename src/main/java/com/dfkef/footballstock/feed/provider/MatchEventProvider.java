@@ -7,6 +7,8 @@ package com.dfkef.footballstock.feed.provider;
 public interface MatchEventProvider {
 
     /**
+     * 이벤트 공급자를 식별하는 안정적인 키를 반환한다.
+     *
      * @return provider를 식별하는 키 (예: {@code "REPLAY"}, {@code "MANUAL"})
      */
     String providerKey();

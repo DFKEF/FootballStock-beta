@@ -16,7 +16,7 @@ import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
-import com.dfkef.footballstock.feed.provider.NormalizedEvent;
+import com.dfkef.footballstock.feed.provider.dto.NormalizedEvent;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
 import com.dfkef.footballstock.player.domain.Player;
@@ -27,6 +27,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -53,11 +54,19 @@ class EventIngestServiceTest {
     private final PlayerMatchEventRepository eventRepository = mock(PlayerMatchEventRepository.class);
     private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
+    private final FixtureRosterService fixtureRosterService = mock(FixtureRosterService.class);
     private final DividendService dividendService = mock(DividendService.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
     private final EventIngestService service = new EventIngestService(
-            eventRepository, fixtureRepository, playerRepository, dividendService, clock);
+            eventRepository, fixtureRepository, playerRepository, fixtureRosterService,
+            dividendService, clock);
+
+    @BeforeEach
+    void returnSavedEventFromRepository() {
+        when(eventRepository.save(any(PlayerMatchEvent.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+    }
 
     /** 경기 이벤트 골격 — S6 시나리오의 67분 골. */
     private NormalizedEvent goalEvent(String externalEventId) {
@@ -249,8 +258,12 @@ class EventIngestServiceTest {
             Fixture live = mock(Fixture.class);
             when(live.getStatus()).thenReturn(FixtureStatus.LIVE);
             when(fixtureRepository.findById(1L)).thenReturn(Optional.of(live));
-            when(eventRepository.findListedPlayerIdsByFixtureId(1L))
-                    .thenReturn(List.of(7L, 8L));
+            var firstRosterEntry = mock(com.dfkef.footballstock.feed.domain.FixtureListedPlayer.class);
+            var secondRosterEntry = mock(com.dfkef.footballstock.feed.domain.FixtureListedPlayer.class);
+            when(firstRosterEntry.getPlayerId()).thenReturn(7L);
+            when(secondRosterEntry.getPlayerId()).thenReturn(8L);
+            when(fixtureRosterService.findRoster(1L))
+                    .thenReturn(List.of(firstRosterEntry, secondRosterEntry));
 
             // when
             assertDoesNotThrow(() -> service.onFullTime(1L));

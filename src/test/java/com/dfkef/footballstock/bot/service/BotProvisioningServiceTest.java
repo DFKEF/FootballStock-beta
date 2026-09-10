@@ -22,6 +22,7 @@ import com.dfkef.footballstock.user.domain.Role;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.MemberRepository;
 import com.dfkef.footballstock.user.repository.WalletRepository;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import java.lang.reflect.Field;
 import java.time.Clock;
 import java.time.Instant;
@@ -134,9 +135,9 @@ class BotProvisioningServiceTest {
         assertSequentialIndices(configs, "MOMENTUM", 14);
         assertSequentialIndices(configs, "PANIC", 10);
 
-        ArgumentCaptor<List<AccountTransactionService.EntryLine>> ledgerCaptor = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<List<EntryLine>> ledgerCaptor = ArgumentCaptor.forClass(List.class);
         verify(accountTransactionService, org.mockito.Mockito.times(3)).record(org.mockito.ArgumentMatchers.isNull(), ledgerCaptor.capture());
-        List<List<AccountTransactionService.EntryLine>> ledgerGroups = ledgerCaptor.getAllValues();
+        List<List<EntryLine>> ledgerGroups = ledgerCaptor.getAllValues();
         assertEquals(TransactionReason.IPO_ALLOC, ledgerGroups.get(0).getFirst().reason());
         assertEquals(AccountType.TREASURY, ledgerGroups.get(0).getFirst().accountType());
         assertEquals(-3_000L, ledgerGroups.get(0).getFirst().shareDelta());
@@ -152,13 +153,13 @@ class BotProvisioningServiceTest {
         assertEquals(41, ledgerGroups.get(2).size());
         Map<Long, Long> walletBalanceByMemberId = wallets.stream()
                 .collect(java.util.stream.Collectors.toMap(Wallet::getMemberId, Wallet::getBalance));
-        for (AccountTransactionService.EntryLine fundingLine : ledgerGroups.get(2).subList(1, 41)) {
+        for (EntryLine fundingLine : ledgerGroups.get(2).subList(1, 41)) {
             assertEquals(AccountType.USER, fundingLine.accountType());
             assertEquals(walletBalanceByMemberId.get(fundingLine.member().getId()), fundingLine.cashDelta());
         }
-        for (List<AccountTransactionService.EntryLine> ledgerGroup : ledgerGroups) {
-            assertEquals(0L, ledgerGroup.stream().mapToLong(AccountTransactionService.EntryLine::cashDelta).sum());
-            assertEquals(0L, ledgerGroup.stream().mapToLong(AccountTransactionService.EntryLine::shareDelta).sum());
+        for (List<EntryLine> ledgerGroup : ledgerGroups) {
+            assertEquals(0L, ledgerGroup.stream().mapToLong(EntryLine::cashDelta).sum());
+            assertEquals(0L, ledgerGroup.stream().mapToLong(EntryLine::shareDelta).sum());
         }
     }
 

@@ -3,26 +3,45 @@ package com.dfkef.footballstock.feed.service;
 import com.dfkef.footballstock.economy.service.DividendService;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
+import com.dfkef.footballstock.feed.domain.FixtureListedPlayerId;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
+import com.dfkef.footballstock.feed.provider.ApiFootballEventProvider;
+import com.dfkef.footballstock.feed.provider.ApiFootballFixtureProvider;
+import com.dfkef.footballstock.feed.provider.ApiFootballMatchStatProvider;
+import com.dfkef.footballstock.feed.provider.ApiFootballRequestLimitException;
+import com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.FixtureSnapshot;
+import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.player.domain.MatchSide;
+import com.dfkef.footballstock.player.domain.PlayerMatchStatId;
+import com.dfkef.footballstock.player.repository.PlayerMatchStatRepository;
+import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 정정 유예가 끝난 경기의 배당을 확정하고 경기를 {@code SETTLED}로 닫는다 (D23).
+ * 종료 처리와 실제 지급 사이의 정정 유예를 관리하고 배당을 확정한다 (D23).
  * <p>
- * FT 시점의 {@code EventIngestService.onFullTime}이 보유 스냅샷까지만 만들고 멈추는 이유는
- * VAR 정정이 유예 안에 스탯 라인을 덮기 때문이다 (§5.6). 그 유예가 지난 뒤 최종 스탯으로
- * 실제 지급을 하는 것이 여기다.
+ * {@link EventIngestService#onFullTime(long)}은 FT 수신 시점의 보유량만 확정한다.
+ * 이 서비스는 {@code settlement_grace_minutes}가 지난 {@code FINISHED} 경기를 찾아,
+ * 정산 직전 마지막 확인({@link #finalCheck})으로 덮은 선수 스탯으로 지급한 뒤 {@code SETTLED}로 닫는다.
+ * 마지막 확인은 API-Football 경기만 하며, 수기·리플레이 경기는 DB에 있는 스탯 그대로 지급한다.
+ * {@code SETTLEMENT_HELD} 경기는 조회 대상에서 빠지므로 관리자가 검토를 마칠 때까지
+ * 자동 지급되지 않는다.
  */
 @Slf4j
 @Service
@@ -32,14 +51,28 @@ public class FixtureSettlementService {
     /** 정정 유예(분) 설정 키 — FT 처리 시각으로부터 이 시간이 지나야 최종 배당을 계산한다. */
     private static final String SETTLEMENT_GRACE_MINUTES = "settlement_grace_minutes";
 
+    /** 정산 직전 마지막 확인을 하는 경기 공급자. 수기·리플레이는 확인 없이 정산한다. */
+    private static final String API_FOOTBALL = "API_FOOTBALL";
+
     private final FixtureRepository fixtureRepository;
     private final FixtureListedPlayerRepository fixtureListedPlayerRepository;
+    private final PlayerRepository playerRepository;
+    private final PlayerMatchStatRepository playerMatchStatRepository;
     private final DividendService dividendService;
     private final MarketConfigService marketConfigService;
+    private final ApiFootballFixtureProvider fixtureProvider;
+    private final ApiFootballMatchStatProvider matchStatProvider;
+    private final ApiFootballEventProvider eventProvider;
+    private final StatIngestService statIngestService;
+    private final APIbasedSyncService apiBasedSyncService;
+    private final FeedAdminAlertService adminAlertService;
+    private final TransactionTemplate transactionTemplate;
     private final Clock clock;
 
     /**
-     * 유예가 만료된 정산 대상 경기를 찾는다.
+     * 현재 시각에서 정정 유예를 뺀 시각보다 먼저 종료된 {@code FINISHED} 경기를 찾는다.
+     * <p>
+     * 보류 중이거나 이미 정산된 경기는 상태 조건에서 제외된다.
      *
      * @return 정산할 경기 ID 목록
      */
@@ -56,7 +89,128 @@ public class FixtureSettlementService {
                 .toList();
     }
 
-    /** 종료된 경기의 배당 정산을 보류한다. */
+    /**
+     * 정산 직전 마지막 확인 — API-Football 경기의 스탯·이벤트를 한 번 더 받아 DB를 최종본으로 덮는다.
+     * <p>
+     * 수기·리플레이 경기는 확인 없이 바로 정산 가능으로 돌려준다. API 경기는
+     * {@code /fixtures?ids=}를 한 번에 부른 뒤 경기 하나를 트랜잭션 하나로 처리하고,
+     * 응답 상태가 {@code FINISHED}가 아니거나 스탯이 비어 있으면 아무것도 저장하지 않는다.
+     * 한도 정지 중이거나 요청 한도에 걸리면 API 경기는 이번 틱에 정산하지 않는다.
+     * {@link Fixture} 엔티티는 바꾸지 않는다.
+     *
+     * @param fixtureIdList 정정 유예가 끝난 경기 ID 목록
+     * @return 이번 틱에 정산해도 되는 경기 ID
+     */
+    public Set<Long> finalCheck(List<Long> fixtureIdList) {
+
+        /*
+            1단계: FINISHED 경기만 남기고, 수기·리플레이는 마지막 확인 없이 정산 가능으로 넣는다
+         */
+
+        // 바로 정산 가능한 경기 목록
+        Set<Long> settleableFixtureIdSet = new LinkedHashSet<>();
+
+        // 확인해야하는 경기 목록
+        List<Fixture> apiFixtureList = new ArrayList<>();
+
+        fixtureRepository.findAllById(fixtureIdList).forEach(fixture -> {
+            if (fixture.getStatus() != FixtureStatus.FINISHED) {
+                return;
+            }
+            if (API_FOOTBALL.equals(fixture.getProvider())) {
+                apiFixtureList.add(fixture);
+            } else {
+                settleableFixtureIdSet.add(fixture.getId());
+            }
+        });
+        if (apiFixtureList.isEmpty()) {
+            return settleableFixtureIdSet;
+        }
+
+        /*
+            2단계: 한도 정지 중이면 API 경기는 확인도 정산도 건너뛴다
+         */
+        if (apiBasedSyncService.isRequestLimitPaused()) {
+            log.warn("Final check skipped for API-Football fixtures; request limit paused. fixtureIds={}",
+                    apiFixtureList.stream().map(Fixture::getId).toList());
+            return settleableFixtureIdSet;
+        }
+
+        /*
+            3단계: 대상 API 경기를 한 번에 조회한다. 20개 묶음은 fetchByIds가 한다
+         */
+        Map<String, FixtureSnapshot> snapshotMap;
+        try {
+            snapshotMap = fixtureProvider.fetchByIds(
+                    apiFixtureList.stream().map(Fixture::getExternalFixtureId).toList());
+        } catch (ApiFootballRequestLimitException exception) {
+            apiBasedSyncService.pauseForRequestLimit(exception);
+            return settleableFixtureIdSet;
+        }
+
+        /*
+            4단계: 경기 하나 = 트랜잭션 하나. 한 경기의 실패가 다른 경기를 막지 않는다
+         */
+        for (Fixture fixture : apiFixtureList) {
+            FixtureSnapshot snapshot = snapshotMap.get(fixture.getExternalFixtureId());
+            if (snapshot == null) {
+                log.warn("Final check response is missing the fixture. fixtureId={}, externalFixtureId={}",
+                        fixture.getId(), fixture.getExternalFixtureId());
+                continue;
+            }
+            try {
+                Boolean confirmed = transactionTemplate.execute(status ->
+                        finalCheckFixture(fixture.getId(), snapshot));
+                if (Boolean.TRUE.equals(confirmed)) {
+                    settleableFixtureIdSet.add(fixture.getId());
+                }
+            } catch (RuntimeException exception) {
+                log.warn("Final check failed. fixtureId={}", fixture.getId(), exception);
+            }
+        }
+        return settleableFixtureIdSet;
+    }
+
+    /**
+     * 경기 하나를 잠근 뒤 상태를 다시 확인하고 최종 스탯·이벤트를 저장한다.
+     *
+     * @param fixtureId 확인할 내부 경기 ID
+     * @param snapshot {@code /fixtures?ids=} 응답 한 건
+     * @return 스탯과 이벤트를 모두 덮어 정산해도 되면 {@code true}
+     */
+    private boolean finalCheckFixture(long fixtureId, FixtureSnapshot snapshot) {
+        // API 조회 중 보류·정산될 수 있으므로 저장 직전에 경기 행을 잠그고 FINISHED를 다시 확인한다.
+        Fixture fixture = fixtureRepository.findWithLockById(fixtureId).orElse(null);
+        if (fixture == null || fixture.getStatus() != FixtureStatus.FINISHED) {
+            return false;
+        }
+
+        // 응답이 FT가 아니면 저장 없이 관리자에게 알리고 정산하지 않는다.
+        if (snapshot.status() != FixtureStatus.FINISHED) {
+            adminAlertService.alert(
+                    "Final check found a fixture that is not finished; settlement skipped. fixtureId={}, status={}",
+                    fixture.getId(), snapshot.status());
+            return false;
+        }
+
+        // 빈 스탯 목록을 저장하면 명단 전원이 결장 0점이 되므로 저장 없이 실패로 본다.
+        List<StatLine> statLineList = matchStatProvider.normalize(fixture, snapshot.playerStatListNode());
+        if (statLineList.isEmpty()) {
+            log.warn("Final check received no player stats; nothing saved. fixtureId={}", fixture.getId());
+            return false;
+        }
+
+        // 최종 스탯으로 FT 때 행을 덮고, 정정 이벤트를 supersede 체인으로 저장한다.
+        statIngestService.ingest(fixture.getId(), statLineList);
+        eventProvider.ingestSnapshot(fixture.getId(), snapshot.eventListNode());
+        return true;
+    }
+
+    /**
+     * 종료된 경기의 자동 배당 정산을 관리자 검토가 끝날 때까지 보류한다.
+     *
+     * @param fixtureId 보류할 내부 경기 ID
+     */
     @Transactional
     public void holdSettlement(long fixtureId) {
         Fixture fixture = fixtureRepository.findWithLockById(fixtureId)
@@ -65,13 +219,114 @@ public class FixtureSettlementService {
         fixture.holdSettlement();
     }
 
-    /** 보류된 경기를 다시 자동 정산 대상인 종료 상태로 돌린다. */
+    /**
+     * 보류된 경기를 다시 {@code FINISHED}로 돌려 자동 정산 대상에 포함한다.
+     * <p>
+     * 기존 {@code finishedAt}을 유지하므로 이미 유예가 지났다면 다음 정산 회차에서
+     * 바로 처리될 수 있다.
+     *
+     * @param fixtureId 보류를 해제할 내부 경기 ID
+     */
     @Transactional
     public void releaseSettlementHold(long fixtureId) {
         Fixture fixture = fixtureRepository.findWithLockById(fixtureId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.FIXTURE_NOT_FOUND));
 
         fixture.releaseSettlementHold();
+    }
+
+    /**
+     * 종료 경기에서 빠진 선수 한 명만 명단과 배당 처리에 보완한다.
+     * <p>
+     * 이미 지급 기록이 있으면 아무것도 바꾸지 않는다. 지급 전이라면 누락된 명단을
+     * 추가하고 기존 저장 스탯을 확인한 뒤, 기존 배당 대상 수량이 없을 때만 준비한다.
+     * {@code FINISHED}와 {@code SETTLEMENT_HELD}는 이후 기존 경기 정산을 기다리고,
+     * {@code SETTLED}는 이 선수만 즉시 지급한다.
+     *
+     * @param fixtureId 보완할 내부 경기 ID
+     * @param playerId 보완할 내부 선수 ID
+     * @param teamSide 해당 경기에서 선수의 홈·원정 구분
+     */
+    @Transactional
+    public void supplementPlayer(long fixtureId, long playerId, MatchSide teamSide) {
+
+        /*
+            1단계: 경기 행을 잠그고 보완 가능한 종료 상태인지 확인한다
+         */
+        Fixture fixture = fixtureRepository.findWithLockById(fixtureId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.FIXTURE_NOT_FOUND));
+
+        if (fixture.getStatus() != FixtureStatus.FINISHED
+                && fixture.getStatus() != FixtureStatus.SETTLEMENT_HELD
+                && fixture.getStatus() != FixtureStatus.SETTLED) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        /*
+            2단계: 이미 지급된 선수는 명단·스탯·지급 결과를 그대로 둔다
+         */
+        if (dividendService.isPlayerSettled(fixtureId, playerId)) {
+            return;
+        }
+        if (teamSide == null) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+        if (!playerRepository.existsById(playerId)) {
+            throw new BusinessException(ErrorCode.PLAYER_NOT_FOUND);
+        }
+
+        /*
+            3단계: 명단에 없을 때만 관리자가 지정한 홈·원정으로 선수 한 명을 추가한다
+         */
+        FixtureListedPlayerId listedPlayerId = new FixtureListedPlayerId(fixtureId, playerId);
+        if (!fixtureListedPlayerRepository.existsById(listedPlayerId)) {
+            long externalTeamId = resolveExternalTeamId(fixture, teamSide);
+
+            fixtureListedPlayerRepository.save(FixtureListedPlayer.builder()
+                    .fixtureId(fixtureId)
+                    .playerId(playerId)
+                    .teamSide(teamSide)
+                    .externalTeamId(externalTeamId)
+                    .build());
+        }
+
+        /*
+            4단계: 기존 저장 스탯 없이는 지급 준비나 지급을 진행하지 않는다
+         */
+        PlayerMatchStatId playerMatchStatId = new PlayerMatchStatId(fixtureId, playerId);
+        if (!playerMatchStatRepository.existsById(playerMatchStatId)) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        /*
+            5단계: 기존 지급 대상 수량을 보존하면서 누락된 경우에만 준비한다
+         */
+        dividendService.onFullTime(fixtureId, playerId);
+
+        /*
+            6단계: 이미 경기 정산이 끝났다면 보완한 선수 한 명만 지급한다
+         */
+        if (fixture.getStatus() == FixtureStatus.SETTLED) {
+            dividendService.settle(fixtureId, playerId);
+        }
+    }
+
+    /**
+     * 관리자가 고른 홈·원정을 경기의 외부 팀 번호로 바꾼다.
+     *
+     * @param fixture 홈·원정 외부 팀 번호를 가진 경기
+     * @param teamSide 관리자가 지정한 선수의 홈·원정 구분
+     * @return 해당 쪽의 API-Football 팀 번호
+     */
+    private long resolveExternalTeamId(Fixture fixture, MatchSide teamSide) {
+        Long externalTeamId = switch (teamSide) {
+            case HOME -> fixture.getHomeExternalTeamId();
+            case AWAY -> fixture.getAwayExternalTeamId();
+        };
+        if (externalTeamId == null) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+        return externalTeamId;
     }
 
     /**

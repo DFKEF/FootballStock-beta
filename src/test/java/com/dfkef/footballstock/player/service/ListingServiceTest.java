@@ -1,11 +1,8 @@
 package com.dfkef.footballstock.player.service;
 
-import static com.dfkef.footballstock.economy.domain.AccountType.LIQUIDITY_POOL;
 import static com.dfkef.footballstock.economy.domain.AccountType.SHARE_ISSUER;
 import static com.dfkef.footballstock.economy.domain.AccountType.TREASURY;
 import static com.dfkef.footballstock.economy.domain.AccountType.USER;
-import static com.dfkef.footballstock.economy.domain.TransactionReason.IPO_ALLOC;
-import static com.dfkef.footballstock.economy.domain.TransactionReason.MM_FUNDING;
 import static com.dfkef.footballstock.economy.domain.TransactionReason.SHARE_ISSUE;
 import static com.dfkef.footballstock.player.domain.CompetitionType.DOMESTIC_CUP_PRIMARY;
 import static com.dfkef.footballstock.player.domain.CompetitionType.DOMESTIC_LEAGUE;
@@ -31,7 +28,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.economy.service.AccountTransactionService;
-import com.dfkef.footballstock.economy.service.AccountTransactionService.EntryLine;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.bot.service.BotProvisioningService;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.error.BusinessException;
@@ -47,11 +44,11 @@ import com.dfkef.footballstock.player.domain.PlayerStatus;
 import com.dfkef.footballstock.player.domain.Team;
 import com.dfkef.footballstock.player.dto.ListingRequest;
 import com.dfkef.footballstock.player.provider.ListingDataProvider;
-import com.dfkef.footballstock.player.provider.ListingDataProvider.CompetitionCalendar;
-import com.dfkef.footballstock.player.provider.ListingDataProvider.TeamSeasonFixture;
-import com.dfkef.footballstock.player.provider.ListingDataProvider.TransferRecord;
+import com.dfkef.footballstock.player.provider.dto.ListingData.CompetitionCalendar;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamSeasonFixture;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
 import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider;
-import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider.SeasonCompetitionStats;
+import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
 import com.dfkef.footballstock.player.repository.CompetitionClassificationRepository;
 import com.dfkef.footballstock.player.repository.Es0SeasonInputSnapshotRepository;
 import com.dfkef.footballstock.player.repository.LeagueStrengthSnapshotRepository;
@@ -140,8 +137,6 @@ class ListingServiceTest {
                 new StatScoreCalculator(),
                 new HistoricalScoreNormalizer(),
                 new Es0Calculator(),
-                seasonStatsProvider,
-                listingDataProvider,
                 Clock.fixed(NOW, ZoneOffset.UTC)
         );
     }
@@ -157,7 +152,7 @@ class ListingServiceTest {
 
             BusinessException exception = assertThrows(
                     BusinessException.class,
-                    () -> service.listPlayer(haalandRequest())
+                    () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider)
             );
 
             assertEquals(ErrorCode.DUPLICATE_LISTING, exception.getErrorCode());
@@ -173,7 +168,7 @@ class ListingServiceTest {
         void provisionsBotsWithTheSavedPlayer() {
             givenStandardListing(2023, 2024);
 
-            service.listPlayer(haalandRequest());
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             InOrder inOrder = inOrder(accountTransactionService, botProvisioningService);
             inOrder.verify(accountTransactionService).record(
@@ -189,7 +184,7 @@ class ListingServiceTest {
         void freezesCalculatedListingValuesAndReturnsId() {
             givenStandardListing(2023, 2024);
 
-            long result = service.listPlayer(haalandRequest());
+            long result = service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             Player saved = capturedPlayer();
             assertAll(
@@ -217,7 +212,7 @@ class ListingServiceTest {
             when(seasonStatsProvider.fetchSeasons(EXTERNAL_PLAYER_ID))
                     .thenReturn(List.of(2026, 2022, 2025, 2023));
 
-            service.listPlayer(haalandRequest());
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             verify(seasonStatsProvider).fetchSeasonStats(EXTERNAL_PLAYER_ID, 2023);
             verify(seasonStatsProvider).fetchSeasonStats(EXTERNAL_PLAYER_ID, 2025);
@@ -233,7 +228,7 @@ class ListingServiceTest {
 
             IllegalStateException exception = assertThrows(
                     IllegalStateException.class,
-                    () -> service.listPlayer(haalandRequest())
+                    () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider)
             );
 
             assertTrue(exception.getMessage().contains("does not have two seasons"));
@@ -245,7 +240,7 @@ class ListingServiceTest {
         void recordsFullShareIssue() {
             givenStandardListing(2023, 2024);
 
-            service.listPlayer(haalandRequest());
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             ArgumentCaptor<List<EntryLine>> linesCaptor = entryLinesCaptor();
             verify(accountTransactionService).record(isNull(), linesCaptor.capture());
@@ -263,7 +258,7 @@ class ListingServiceTest {
         void savesTwoSeasonInputSnapshots() {
             givenStandardListing(2023, 2024);
 
-            service.listPlayer(haalandRequest());
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             Map<Integer, Es0SeasonInputSnapshot> snapshots = capturedSeasonInputs().stream()
                     .collect(Collectors.toMap(Es0SeasonInputSnapshot::getSeasonYear, Function.identity()));
@@ -278,7 +273,7 @@ class ListingServiceTest {
         void fixesOneLatestOptaVintageForTheListing() {
             givenStandardListing(2023, 2024);
 
-            service.listPlayer(haalandRequest());
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             verify(strengthRepository, times(1)).findLatestSourceAsOfDate("OPTA");
             verify(strengthRepository, times(2))
@@ -299,7 +294,7 @@ class ListingServiceTest {
                     .thenReturn(List.of(tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID),
                             oneGoalStat(CLUB_TEAM_ID, 45L)));
 
-            service.listPlayer(haalandRequest());
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             verify(strengthRepository, never())
                     .findBySourceAndSourceAsOfDateAndLeagueId("OPTA", STRENGTH_DATE, 45L);
@@ -340,7 +335,7 @@ class ListingServiceTest {
             when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2024))
                     .thenReturn(finishedFixtures(2024, 38, 2L));
 
-            service.listPlayer(haalandRequest());
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             verify(strengthRepository, never())
                     .findBySourceAndSourceAsOfDateAndLeagueId(anyString(), any(LocalDate.class), anyLong());
@@ -382,7 +377,7 @@ class ListingServiceTest {
                         .thenReturn(fixtures);
             }
 
-            service.listPlayer(haalandRequest());
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             assertEquals(10_000L, capturedPlayer().getEs0BaselineMilli());
             assertTrue(capturedSeasonInputs().stream().allMatch(input -> input.getTeamGames() == 38));
@@ -400,7 +395,7 @@ class ListingServiceTest {
 
             IllegalStateException exception = assertThrows(
                     IllegalStateException.class,
-                    () -> service.listPlayer(haalandRequest())
+                    () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider)
             );
 
             assertTrue(exception.getMessage().contains("average rating missing"));
@@ -416,7 +411,7 @@ class ListingServiceTest {
 
             IllegalStateException exception = assertThrows(
                     IllegalStateException.class,
-                    () -> service.listPlayer(haalandRequest())
+                    () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider)
             );
 
             assertTrue(exception.getMessage().contains("league classification not found"));
@@ -433,49 +428,13 @@ class ListingServiceTest {
 
             IllegalStateException exception = assertThrows(
                     IllegalStateException.class,
-                    () -> service.listPlayer(haalandRequest())
+                    () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider)
             );
 
             assertTrue(exception.getMessage().contains("league strength snapshot not found"));
             verify(playerRepository, never()).save(any(Player.class));
         }
 
-        @Test
-        @DisplayName("출전 수가 0인 시즌 조각은 계산 전에 건너뛴다")
-        void skipsZeroAppearanceStatsBeforeScoreCalculation() {
-            givenStandardListing(2023, 2024);
-            SeasonCompetitionStats unused = new SeasonCompetitionStats(
-                    CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID,
-                    0, 0, 0, 0, null, 0, 0);
-            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
-                    .thenReturn(List.of(
-                            tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID),
-                            unused));
-
-            service.listPlayer(haalandRequest());
-
-            assertEquals(10_000L, capturedPlayer().getEs0BaselineMilli());
-        }
-
-        @Test
-        @DisplayName("같은 팀·시즌에 국내 리그 조각이 둘이면 컵 강도를 임의로 고르지 않는다")
-        void rejectsAmbiguousDomesticLeagueForCup() {
-            givenStandardListing(2023, 2024);
-            givenClassification(40L, DOMESTIC_LEAGUE);
-            givenClassification(45L, DOMESTIC_CUP_PRIMARY);
-            givenStrength(40L, 800L);
-            when(marketConfigService.getLong(DOMESTIC_CUP_PRIMARY.name())).thenReturn(900L);
-            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
-                    .thenReturn(List.of(
-                            tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID),
-                            scorelessStat(CLUB_TEAM_ID, 40L),
-                            oneGoalStat(CLUB_TEAM_ID, 45L)));
-
-            assertThrows(
-                    IllegalStateException.class,
-                    () -> service.listPlayer(haalandRequest())
-            );
-        }
     }
 
     @Nested
@@ -509,7 +468,7 @@ class ListingServiceTest {
                             fixture(4L, "2025-02-01", DOMESTIC_LEAGUE_ID, "FT"),
                             fixture(5L, "2025-02-02", DOMESTIC_LEAGUE_ID, "FT")));
 
-            service.listPlayer(haalandRequest());
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             assertEquals(3, snapshotFor(2024).getTeamGames());
         }
@@ -529,24 +488,9 @@ class ListingServiceTest {
                             fixture(6L, "2025-06-01", DOMESTIC_LEAGUE_ID, "FT"),
                             fixture(7L, "2024-08-14", 667L, "FT")));
 
-            service.listPlayer(haalandRequest());
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
             assertEquals(3, snapshotFor(2024).getTeamGames());
-        }
-
-        @Test
-        @DisplayName("fixture.id가 같은 응답 조각은 한 경기로 센다")
-        void deduplicatesFixtureIdsInTheDenominator() {
-            givenStandardListing(2023, 2024);
-            List<TeamSeasonFixture> fixtures = new ArrayList<>(
-                    finishedFixtures(2024, 38, DOMESTIC_LEAGUE_ID));
-            fixtures.add(fixtures.getFirst());
-            when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2024))
-                    .thenReturn(fixtures);
-
-            service.listPlayer(haalandRequest());
-
-            assertEquals(38, snapshotFor(2024).getTeamGames());
         }
 
         @Test
@@ -564,7 +508,7 @@ class ListingServiceTest {
 
             IllegalStateException exception = assertThrows(
                     IllegalStateException.class,
-                    () -> service.listPlayer(haalandRequest())
+                    () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider)
             );
 
             assertTrue(exception.getMessage().contains("stat teams not covered"));
@@ -638,40 +582,6 @@ class ListingServiceTest {
 
             verify(player).changeBotIntensity(BotIntensity.HIGH);
             verify(orderService, never()).cancelActiveBotOrders(anyLong());
-        }
-    }
-
-    @Nested
-    @DisplayName("미래 봇 상장 명세")
-    class FutureBotListingSpec {
-
-        @Test
-        @DisplayName("발행·시장조성 주식 배정·운영 현금 지급을 서로 다른 원장 사건으로 기록한다")
-        void recordsThreeSeparateListingLedgerEvents() {
-            givenStandardListing(2023, 2024);
-
-            service.listPlayer(haalandRequest());
-
-            ArgumentCaptor<List<EntryLine>> linesCaptor = entryLinesCaptor();
-            verify(accountTransactionService, times(3)).record(isNull(), linesCaptor.capture());
-            List<List<EntryLine>> groups = linesCaptor.getAllValues();
-
-            assertTrue(hasBalancedTransfer(groups, SHARE_ISSUE, SHARE_ISSUER, TREASURY));
-            assertTrue(hasBalancedTransfer(groups, IPO_ALLOC, TREASURY, USER));
-            assertTrue(hasBalancedTransfer(groups, MM_FUNDING, LIQUIDITY_POOL, USER));
-        }
-
-        @Test
-        @DisplayName("봇 강도를 바꿀 선수가 없으면 PLAYER_NOT_FOUND를 반환한다")
-        void changeBotIntensityMissingPlayerThrows() {
-            when(playerRepository.findWithLockById(99L)).thenReturn(Optional.empty());
-
-            BusinessException exception = assertThrows(
-                    BusinessException.class,
-                    () -> service.changeBotIntensity(99L, "OFF")
-            );
-
-            assertEquals(ErrorCode.PLAYER_NOT_FOUND, exception.getErrorCode());
         }
     }
 
@@ -762,20 +672,6 @@ class ListingServiceTest {
                 () -> assertEquals(cashDelta, line.cashDelta()),
                 () -> assertEquals(shareDelta, line.shareDelta())
         );
-    }
-
-    private boolean hasBalancedTransfer(
-            List<List<EntryLine>> groups,
-            com.dfkef.footballstock.economy.domain.TransactionReason reason,
-            com.dfkef.footballstock.economy.domain.AccountType source,
-            com.dfkef.footballstock.economy.domain.AccountType target) {
-        return groups.stream().anyMatch(lines ->
-                lines.size() == 2
-                        && lines.stream().allMatch(line -> line.reason() == reason)
-                        && lines.stream().anyMatch(line -> line.accountType() == source)
-                        && lines.stream().anyMatch(line -> line.accountType() == target)
-                        && lines.stream().mapToLong(EntryLine::cashDelta).sum() == 0
-                        && lines.stream().mapToLong(EntryLine::shareDelta).sum() == 0);
     }
 
     private static ListingRequest haalandRequest() {

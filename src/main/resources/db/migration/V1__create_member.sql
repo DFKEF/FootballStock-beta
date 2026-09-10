@@ -21,6 +21,22 @@ CREATE TABLE wallet
     FOREIGN KEY (member_id) REFERENCES member (id)
 );
 
+-- 회원별 UI 알림. 읽음은 read_at으로 기록하고 삭제 요청은 행을 실제로 지운다 (D47).
+CREATE TABLE notification
+(
+    id          BIGINT       NOT NULL AUTO_INCREMENT,
+    member_id   BIGINT       NOT NULL,
+    type        VARCHAR(30)  NOT NULL,
+    title       VARCHAR(100) NOT NULL,
+    message     VARCHAR(500) NOT NULL,
+    amount_unit BIGINT       NULL,
+    read_at     DATETIME(6)  NULL,
+    created_at  DATETIME(6)  NOT NULL,
+    PRIMARY KEY (id),
+    INDEX idx_notification_member_created (member_id, created_at, id),
+    FOREIGN KEY (member_id) REFERENCES member (id)
+);
+
 -- ERD에 추가해야함 (3)
 -- 일별 마감 총자산 (D18) — 일일 리더보드의 분모와 대시보드 자산 추이가 같이 쓴다.
 -- 마감은 UTC 00:00이고 snapshot_date는 그 직전 UTC 날짜다.
@@ -38,6 +54,7 @@ CREATE TABLE player
 (
     id                 BIGINT       NOT NULL AUTO_INCREMENT,
     external_player_id BIGINT       UNIQUE,
+    external_team_id   BIGINT,
     name               VARCHAR(255) NOT NULL,
     photo_url          VARCHAR(255),
     team               VARCHAR(255) NOT NULL,
@@ -180,8 +197,11 @@ CREATE TABLE fixture
     id                           BIGINT       NOT NULL AUTO_INCREMENT,
     provider                     VARCHAR(30)  NOT NULL,
     external_fixture_id          VARCHAR(255) NOT NULL UNIQUE,
+    external_competition_id      BIGINT,
     competition                  VARCHAR(100) NOT NULL,
+    home_external_team_id        BIGINT,
     home_team                    VARCHAR(50)  NOT NULL,
+    away_external_team_id        BIGINT,
     away_team                    VARCHAR(50)  NOT NULL,
     kickoff_at                   DATETIME(6) NOT NULL,
     home_win_odds_milli          BIGINT,
@@ -193,6 +213,7 @@ CREATE TABLE fixture
     odds_snapshotted_at          DATETIME(6),
     status                       VARCHAR(20)  NOT NULL,
     finished_at                  DATETIME(6),
+    manual_roster_confirmed      BOOLEAN      NOT NULL DEFAULT FALSE,
     PRIMARY KEY (id)
 );
 
@@ -357,8 +378,10 @@ CREATE TABLE market_config
 INSERT INTO market_config (config_key, config_value)
 VALUES ('fee_rate_bp', '25'),
        ('total_shares_value', '10000'),
+       -- 저자산 충전 보너스가 보장하는 총자산 기준선(pt, D25).
+       ('daily_bonus_threshold_pt', '20000'),
        -- 정정 유예(분) — FT 처리 뒤 이 시간이 지나야 최종 배당을 확정한다 (D23).
-       ('settlement_grace_minutes', '30'),
+       ('settlement_grace_minutes', '1440'),
        -- 봇 주문 위생 (§7.1b) — TTL 60초, LOW는 2틱에 한 번 절반 수량으로 참여한다 (D10).
        ('bot_order_ttl_seconds', '60'),
        ('bot_low_tick_divisor', '2'),
@@ -376,4 +399,6 @@ VALUES ('fee_rate_bp', '25'),
        ('AFC_CHAMPIONS_LEAGUE', '850'),
        ('CAF_CHAMPIONS_LEAGUE', '800'),
        ('CONCACAF_CHAMPIONS_CUP', '800'),
-       ('OFC_CHAMPIONS_LEAGUE', '450');
+       ('OFC_CHAMPIONS_LEAGUE', '450'),
+       -- FIFA 클럽월드컵 — 대륙 챔피언만 모이는 대회. 4년 주기라 대회마다 다시 본다.
+       ('FIFA_CLUB_WORLD_CUP', '950');

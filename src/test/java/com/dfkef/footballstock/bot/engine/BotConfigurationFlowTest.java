@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.domain.BotLifecycleStatus;
 import com.dfkef.footballstock.bot.repository.BotConfigRepository;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
@@ -30,7 +31,7 @@ class BotConfigurationFlowTest {
                 () -> assertNotNull(BotContextFactory.class.getDeclaredMethod(
                         "loadTickSnapshot", List.class)),
                 () -> assertNotNull(BotContextFactory.class.getDeclaredMethod(
-                        "create", BotConfig.class, BotContextFactory.TickSnapshot.class)),
+                        "create", BotConfig.class, TickSnapshot.class)),
                 () -> assertTrue(jpql.contains("join fetch botConfig.player")),
                 () -> assertTrue(jpql.contains("join fetch botConfig.member")),
                 () -> assertTrue(jpql.contains("order by botConfig.botId asc"))

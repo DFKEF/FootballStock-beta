@@ -1,6 +1,8 @@
 package com.dfkef.footballstock.feed.service;
 
-import com.dfkef.footballstock.feed.provider.MatchStatProvider;
+import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
+import com.dfkef.footballstock.feed.provider.dto.StatLine;
+import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerMatchStat;
 import com.dfkef.footballstock.player.repository.PlayerMatchStatRepository;
@@ -38,17 +40,31 @@ public class StatIngestService {
     private final FixtureRosterService fixtureRosterService;
 
     /**
-     * 경기 하나의 스탯 라인을 저장한다 — 경기당 2회 호출된다 (§5.6).
+     * 경기 하나의 최종 스탯 라인을 배당 계산용 행으로 저장한다.
      * <p>
-     * FT 직후 1회는 경기별 기록·평점 화면이 먼저 쓰고, 정정 유예 만료 시점의 재수집 1회가
-     * VAR 정정이 반영된 최종본으로 덮는다. 배당 정산({@code DividendService.settle})은
-     * 그 최종본만 읽으므로, 두 번째 호출이 첫 번째 행을 갱신해야 한다.
+     * API-Football은 FT 폴링 응답을 처리할 때, Replay는 재생 종료 때, Manual은 관리자가
+     * 스탯을 제출할 때 호출한다. {@code (fixtureId, playerId)}가 복합 키이므로 같은 경기를
+     * 다시 제출하면 기존 행을 갱신한다.
+     * <p>
+     * 정정 유예가 끝나면 {@code FixtureSettlementService.finalCheck}가 API-Football 경기의
+     * 스탯을 한 번 더 받아 이 메서드로 FT 때 행을 덮는다. 배당 정산은 그 최종본을 읽는다.
+     * 관리자가 홈·원정을 확정한 명단 선수는 provider 값 대신 명단의 방향을 사용한다.
+     * 따라서 FT 저장과 유예 이후 최종 재수집 모두 같은 홈·원정으로 기존 행을 덮는다.
+     * 명단에 없는 선수의 API 스탯은 provider 방향을 유지해 그대로 저장한다.
+     * <p>
+     * 빈 목록은 경기 전체 자료 실패이며, 명단 전원을 결장으로 바꾸지 않고 예외로 중단한다.
      *
      * @param fixtureId    내부 경기 ID — 이미 등록된 경기라 호출부가 알고 넘긴다
      * @param statLineList provider가 정규화해 넘긴 그 경기의 선수 전원 스탯 라인
      */
     @Transactional
-    public void ingest(long fixtureId, List<MatchStatProvider.StatLine> statLineList) {
+    public void ingest(long fixtureId, List<StatLine> statLineList) {
+
+        // 경기 전체 스탯이 없으면 결장 자료로 바꾸지 않고 이번 저장을 실패시킨다.
+        if (statLineList == null || statLineList.isEmpty()) {
+            throw new IllegalStateException(
+                    "Final player stats are missing. fixtureId=" + fixtureId);
+        }
 
         /*
             1단계: provider 쪽 선수 번호를 상장 종목으로 옮긴다.
@@ -56,7 +72,7 @@ public class StatIngestService {
                 - 선수당 1콜을 피하려고 번호를 모아 한 번에 조회한다.
          */
         List<Long> externalPlayerIdList = statLineList.stream()
-                .map(MatchStatProvider.StatLine::externalPlayerId)
+                .map(StatLine::externalPlayerId)
                 .distinct()
                 .toList();
 
@@ -65,27 +81,41 @@ public class StatIngestService {
                 .collect(Collectors.toMap(Player::getExternalPlayerId, Player::getId));
 
         /*
-            2단계: 스탯 라인을 배당 입력 행으로 변환한다.
+            2단계: 관리자 확정 명단의 홈·원정을 선수별로 준비한다.
+                - 명단 선수는 이 값을 사용하고, 명단 밖 API 스탯은 provider 값을 유지한다.
+         */
+        List<FixtureListedPlayer> listedPlayerList = fixtureRosterService.findRoster(fixtureId);
+        Map<Long, MatchSide> rosterTeamSideMap = listedPlayerList.stream()
+                .collect(Collectors.toMap(
+                        FixtureListedPlayer::getPlayerId,
+                        FixtureListedPlayer::getTeamSide));
+
+        /*
+            3단계: 스탯 라인을 배당 입력 행으로 변환한다.
                 - 경기 한 건이라 원소가 수십 개뿐이라서, 병렬로 쪼개는 비용이 더 든다.
                 - 결장자도 0인 행을 그대로 만든다 (D26 — 결장은 0점으로 포함).
          */
         List<PlayerMatchStat> playerMatchStatList = statLineList.stream()
                 .filter(statLine -> playerIdMap.containsKey(statLine.externalPlayerId()))
-                .map(statLine -> PlayerMatchStat.builder()
-                        .fixtureId(fixtureId)
-                        .playerId(playerIdMap.get(statLine.externalPlayerId()))
-                        .minutes(statLine.minutes())
-                        .goals(statLine.goals())
-                        .assists(statLine.assists())
-                        .ratingMilli(statLine.ratingMilli() == null
-                                ? NEUTRAL_RATING_MILLI : statLine.ratingMilli())
-                        .redCards(statLine.redCards())
-                        .teamSide(statLine.teamSide())
-                        .build())
+                .map(statLine -> {
+                    Long playerId = playerIdMap.get(statLine.externalPlayerId());
+                    return PlayerMatchStat.builder()
+                            .fixtureId(fixtureId)
+                            .playerId(playerId)
+                            .minutes(statLine.minutes())
+                            .goals(statLine.goals())
+                            .assists(statLine.assists())
+                            .ratingMilli(statLine.ratingMilli() == null
+                                    ? NEUTRAL_RATING_MILLI : statLine.ratingMilli())
+                            .redCards(statLine.redCards())
+                            .teamSide(rosterTeamSideMap.getOrDefault(
+                                    playerId, statLine.teamSide()))
+                            .build();
+                })
                 .toList();
 
         /*
-            3단계: 명단에는 있는데 스탯 응답에 없는 선수의 결장 행을 만든다.
+            4단계: 명단에는 있는데 스탯 응답에 없는 선수의 결장 행을 만든다.
                 - 배당 대상은 "이벤트에 등장했는가"가 아니라 "이 경기의 대상이었는가"로 정한다.
                 - 결장 평점은 중립값으로 채운다 — 평점 기여분이 정확히 0이 되는 값이다.
          */
@@ -93,7 +123,7 @@ public class StatIngestService {
                 .map(PlayerMatchStat::getPlayerId)
                 .collect(Collectors.toSet());
 
-        List<PlayerMatchStat> absentStatList = fixtureRosterService.findRoster(fixtureId).stream()
+        List<PlayerMatchStat> absentStatList = listedPlayerList.stream()
                 .filter(listed -> !statPlayerIdSet.contains(listed.getPlayerId()))
                 .map(listed -> PlayerMatchStat.builder()
                         .fixtureId(fixtureId)
@@ -108,7 +138,7 @@ public class StatIngestService {
                 .toList();
 
         /*
-            4단계: 저장한다.
+            5단계: 저장한다.
                 - (fixtureId, playerId)가 복합 PK라 재수집은 같은 행을 덮어쓴다 — 최종본이 남는다.
          */
         playerMatchStatRepository.saveAll(playerMatchStatList);

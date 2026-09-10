@@ -29,6 +29,10 @@ import com.dfkef.footballstock.market.dto.OrderRequest;
 import com.dfkef.footballstock.market.service.OrderService;
 import com.dfkef.footballstock.player.domain.BotIntensity;
 import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.AssetSnapshot;
+import com.dfkef.footballstock.bot.dto.BotContext;
+import com.dfkef.footballstock.bot.dto.BotVisibleEvent;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -65,7 +69,7 @@ class BotEngineTest {
     @DisplayName("직전 주문을 취소한 자산으로 평가한 뒤 새 주문을 제출한다")
     void cancelsEvaluatesAndSubmitsInOrder() {
         BotConfig bot = bot(44L);
-        BotContextFactory.TickSnapshot snapshot = snapshot();
+        TickSnapshot snapshot = snapshot();
         BotContext context = reliefBuyContext(44L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
@@ -90,7 +94,7 @@ class BotEngineTest {
         BotConfig second = bot(42L);
         BotConfig third = bot(43L);
         List<BotConfig> bots = List.of(first, second, third);
-        BotContextFactory.TickSnapshot snapshot = snapshot();
+        TickSnapshot snapshot = snapshot();
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(bots);
         when(botContextFactory.loadTickSnapshot(bots)).thenReturn(snapshot);
@@ -117,7 +121,7 @@ class BotEngineTest {
         BotConfig first = bot(41L);
         BotConfig second = bot(42L);
         List<BotConfig> bots = List.of(first, second);
-        BotContextFactory.TickSnapshot snapshot = snapshot();
+        TickSnapshot snapshot = snapshot();
         OrderRequest request = new OrderRequest(PLAYER_ID, OrderSide.BUY, 10_200L, 2L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(bots);
@@ -141,7 +145,7 @@ class BotEngineTest {
         when(bot.getPlayer()).thenReturn(player);
         when(player.getId()).thenReturn(PLAYER_ID);
         when(player.getBotIntensity()).thenReturn(BotIntensity.OFF);
-        BotContextFactory.TickSnapshot snapshot = snapshot();
+        TickSnapshot snapshot = snapshot();
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
         when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
@@ -158,7 +162,7 @@ class BotEngineTest {
     void throwsForUnknownStrategy() {
         BotConfig bot = bot(46L);
         when(bot.getStrategy()).thenReturn("UNKNOWN");
-        BotContextFactory.TickSnapshot snapshot = snapshot();
+        TickSnapshot snapshot = snapshot();
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
         when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
@@ -169,7 +173,7 @@ class BotEngineTest {
     @Test
     @DisplayName("활성 봇이 없어도 스냅샷은 읽는다")
     void readsSnapshotEvenWithNoActiveBots() {
-        BotContextFactory.TickSnapshot snapshot = snapshot();
+        TickSnapshot snapshot = snapshot();
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of());
         when(botContextFactory.loadTickSnapshot(List.of())).thenReturn(snapshot);
@@ -184,7 +188,7 @@ class BotEngineTest {
     @DisplayName("LOW 종목은 결정론적으로 고른 틱에서만 평가한다")
     void skipsEvaluationOnUnsampledLowTick() {
         BotConfig bot = lowBot(51L);
-        BotContextFactory.TickSnapshot snapshot = snapshot(51L, 10L);
+        TickSnapshot snapshot = snapshot(51L, 10L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
         when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
@@ -204,7 +208,7 @@ class BotEngineTest {
     @DisplayName("LOW 종목의 주문 수량은 설정 배율만큼 줄어든다")
     void scalesDownOrderQuantityOnLowIntensity() {
         BotConfig bot = lowBot(52L);
-        BotContextFactory.TickSnapshot snapshot = snapshot(52L, 10L);
+        TickSnapshot snapshot = snapshot(52L, 10L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
         when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
@@ -225,7 +229,7 @@ class BotEngineTest {
     @DisplayName("LOW에서 재고가 0이 된 봇은 은퇴시키고 평가하지 않는다 (D43)")
     void retiresDrainedBotUnderLowIntensity() {
         BotConfig bot = lowBot(53L);
-        BotContextFactory.TickSnapshot snapshot = snapshot(53L, 0L);
+        TickSnapshot snapshot = snapshot(53L, 0L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
         when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
@@ -246,7 +250,7 @@ class BotEngineTest {
     @DisplayName("HIGH에서 재고 0은 은퇴가 아니라 매수 재개 상태다 (S17)")
     void keepsDrainedBotActiveUnderHighIntensity() {
         BotConfig bot = bot(54L);
-        BotContextFactory.TickSnapshot snapshot = snapshot(54L, 0L);
+        TickSnapshot snapshot = snapshot(54L, 0L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
         when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
@@ -264,7 +268,7 @@ class BotEngineTest {
         BotConfig first = bot(55L);
         BotConfig second = bot(56L);
         List<BotConfig> bots = List.of(first, second);
-        BotContextFactory.TickSnapshot snapshot = snapshot();
+        TickSnapshot snapshot = snapshot();
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(bots);
         when(botContextFactory.loadTickSnapshot(bots)).thenReturn(snapshot);
@@ -288,10 +292,10 @@ class BotEngineTest {
         return bot;
     }
 
-    private BotContextFactory.TickSnapshot snapshot(long botId, long quantity) {
-        return new BotContextFactory.TickSnapshot(
+    private TickSnapshot snapshot(long botId, long quantity) {
+        return new TickSnapshot(
                 NOW,
-                Map.of(botId, new BotContextFactory.AssetSnapshot(1_000_000L, quantity)),
+                Map.of(botId, new AssetSnapshot(1_000_000L, quantity)),
                 Map.of(), Map.of(), Map.of(), List.of(), Map.of(), Map.of(), 0);
     }
 
@@ -337,8 +341,8 @@ class BotEngineTest {
         );
     }
 
-    private BotContextFactory.TickSnapshot snapshot() {
-        return new BotContextFactory.TickSnapshot(
+    private TickSnapshot snapshot() {
+        return new TickSnapshot(
                 NOW, Map.of(), Map.of(), Map.of(), Map.of(), List.of(), Map.of(), Map.of(), 0);
     }
 }

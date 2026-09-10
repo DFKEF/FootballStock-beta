@@ -99,8 +99,9 @@ class HoldingQueryServiceTest {
     @Test
     @DisplayName("수량과 예약 수량이 모두 0인 행은 보유 목록에서 제외한다")
     void excludesZeroQuantityRows() {
+        Holding emptyHolding = holding(0L, 0L, 0L);
         when(holdingRepository.findByMemberId(MEMBER_ID))
-                .thenReturn(List.of(holding(0L, 0L, 0L)));
+                .thenReturn(List.of(emptyHolding));
 
         assertEquals(List.of(), service.getMyHoldings(MEMBER_ID));
         verifyNoInteractions(tradeRepository, playerRepository, accountTransactionRepository);
