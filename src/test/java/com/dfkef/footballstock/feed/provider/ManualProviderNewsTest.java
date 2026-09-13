@@ -112,6 +112,7 @@ class ManualProviderNewsTest {
                 new ObjectMapper(),
                 clock
         );
+        contextFactory.initialize();
         ManualProvider provider = new ManualProvider(eventIngestService);
 
         provider.submitNews(276L, new NormalizedEvent(

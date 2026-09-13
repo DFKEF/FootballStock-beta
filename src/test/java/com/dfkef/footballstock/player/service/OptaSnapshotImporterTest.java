@@ -22,6 +22,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -29,8 +30,26 @@ import org.mockito.ArgumentCaptor;
 
 class OptaSnapshotImporterTest {
 
+    private static final Instant FETCHED_AT = Instant.parse("2026-07-25T00:00:00Z");
+
     @TempDir
     Path tempDir;
+
+    private CompetitionRepository competitionRepository;
+    private LeagueStrengthSnapshotRepository snapshotRepository;
+    private OptaSnapshotImporter importer;
+
+    @BeforeEach
+    void setUp() {
+        competitionRepository = mock(CompetitionRepository.class);
+        snapshotRepository = mock(LeagueStrengthSnapshotRepository.class);
+        importer = new OptaSnapshotImporter(
+                competitionRepository,
+                new LeagueStrengthCalculator(),
+                snapshotRepository,
+                Clock.fixed(FETCHED_AT, ZoneOffset.UTC)
+        );
+    }
 
     @Test
     @DisplayName("전체 Opta 최고점을 기준으로 승인된 crosswalk 행만 스냅샷으로 저장한다")
@@ -48,17 +67,6 @@ class OptaSnapshotImporterTest {
                 2026-07-24,1,top,92.0,review,
                 2026-07-24,2,mapped,79.0,matched_exact,39
                 """);
-
-        CompetitionRepository competitionRepository = mock(CompetitionRepository.class);
-        LeagueStrengthSnapshotRepository snapshotRepository =
-                mock(LeagueStrengthSnapshotRepository.class);
-        Instant fetchedAt = Instant.parse("2026-07-25T00:00:00Z");
-        OptaSnapshotImporter importer = new OptaSnapshotImporter(
-                competitionRepository,
-                new LeagueStrengthCalculator(),
-                snapshotRepository,
-                Clock.fixed(fetchedAt, ZoneOffset.UTC)
-        );
 
         when(competitionRepository.findAllById(Set.of(39L)))
                 .thenReturn(List.of(Competition.builder()
@@ -84,7 +92,7 @@ class OptaSnapshotImporterTest {
                 () -> assertEquals(2, saved.getLeagueRank()),
                 () -> assertEquals(79_000L, saved.getRawSourceScoreMilli()),
                 () -> assertEquals(500L, saved.getStrengthMultiplierMilli()),
-                () -> assertEquals(fetchedAt, saved.getFetchedAt())
+                () -> assertEquals(FETCHED_AT, saved.getFetchedAt())
         );
     }
 
@@ -102,10 +110,6 @@ class OptaSnapshotImporterTest {
                 2026-07-24,1,mapped,79.0,matched_exact,39
                 """);
 
-        CompetitionRepository competitionRepository = mock(CompetitionRepository.class);
-        LeagueStrengthSnapshotRepository snapshotRepository =
-                mock(LeagueStrengthSnapshotRepository.class);
-        OptaSnapshotImporter importer = importer(competitionRepository, snapshotRepository);
         when(competitionRepository.findAllById(Set.of(39L)))
                 .thenReturn(List.of(competition(39L)));
         when(snapshotRepository.findAllBySourceAndSourceAsOfDate(
@@ -132,10 +136,6 @@ class OptaSnapshotImporterTest {
                 2026-07-24,1,mapped,79.0,matched_exact,39
                 """);
 
-        CompetitionRepository competitionRepository = mock(CompetitionRepository.class);
-        LeagueStrengthSnapshotRepository snapshotRepository =
-                mock(LeagueStrengthSnapshotRepository.class);
-        OptaSnapshotImporter importer = importer(competitionRepository, snapshotRepository);
         when(competitionRepository.findAllById(Set.of(39L)))
                 .thenReturn(List.of(competition(39L)));
         when(snapshotRepository.findAllBySourceAndSourceAsOfDate(
@@ -161,27 +161,11 @@ class OptaSnapshotImporterTest {
                 2026-07-24,1,mapped,79.0,matched_exact,39
                 """);
 
-        CompetitionRepository competitionRepository = mock(CompetitionRepository.class);
-        LeagueStrengthSnapshotRepository snapshotRepository =
-                mock(LeagueStrengthSnapshotRepository.class);
-        OptaSnapshotImporter importer = importer(competitionRepository, snapshotRepository);
         when(competitionRepository.findAllById(Set.of(39L))).thenReturn(List.of());
 
         assertThrows(IllegalStateException.class,
                 () -> importer.importSnapshot(optaCsv, crosswalkCsv));
         verifyNoInteractions(snapshotRepository);
-    }
-
-    private OptaSnapshotImporter importer(
-            CompetitionRepository competitionRepository,
-            LeagueStrengthSnapshotRepository snapshotRepository
-    ) {
-        return new OptaSnapshotImporter(
-                competitionRepository,
-                new LeagueStrengthCalculator(),
-                snapshotRepository,
-                Clock.fixed(Instant.parse("2026-07-25T00:00:00Z"), ZoneOffset.UTC)
-        );
     }
 
     private Competition competition(long leagueId) {

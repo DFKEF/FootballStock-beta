@@ -21,6 +21,7 @@ import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
+import jakarta.annotation.PostConstruct;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -37,6 +38,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
@@ -53,10 +56,13 @@ import tools.jackson.databind.ObjectMapper;
  * 메모리 상태로 관리한다. 종료 경기의 평점 상태는 마지막 반응 시간을 보장한 뒤 제거한다.
  */
 @Component
+@RequiredArgsConstructor
 public class BotContextFactory {
 
-    private static final int JITTER_RANGE_SECONDS = 30;
-    private static final Duration CLOSED_FIXTURE_RETENTION = Duration.ofSeconds(55);
+    private static final int JITTER_RANGE_SECONDS = 60;
+    // 기본 봇의 최대 지연 120초 + 지터 최대 59초에 실행 지연 여유를 더한다.
+    // 지연 설정을 늘리면 이 보존 시간도 함께 검토한다. 배당용 DB 스탯은 정리하지 않는다.
+    private static final Duration CLOSED_FIXTURE_RETENTION = Duration.ofMinutes(5);
     private static final String LOOKBACK_TICKS_PARAM = "lookbackTicks";
     private static final int INITIAL_BUY_WATERMARK_MILLI = 7_500;
     private static final int INITIAL_SELL_WATERMARK_MILLI = 6_000;
@@ -70,53 +76,38 @@ public class BotContextFactory {
     private final WalletRepository walletRepository;
     private final MarketConfigService marketConfigService;
     private final BotExpectationCalculator botExpectationCalculator;
-    private final ObjectMapper objectMapper;
+    private final ObjectMapper objectMapper;    // 전략 JSON 파라미터 파서
     private final Clock clock;
-    private final Instant startedAt;
+    private Instant startedAt;
 
+    // 봇별로 이미 본 이벤트 ID를 저장한다.
     private final Map<Long, Set<Long>> seenEventIdSetMap = new ConcurrentHashMap<>();
+
+    // 경기·선수·스냅샷별로 수신한 평점을 저장한다.
     private final Map<RatingKey, RatingSnapshot> ratingMap = new ConcurrentHashMap<>();
+
+    // 봇별로 이미 본 평점 스냅샷 키를 저장한다.
     private final Map<Long, Set<RatingKey>> seenRatingKeySetMap = new ConcurrentHashMap<>();
+
+    // 봇별로 첫 평점을 이미 본 경기 ID를 저장한다.
     private final Map<Long, Set<Long>> baselineRatingFixtureIdSetMap = new ConcurrentHashMap<>();
+
+    // 종료 경기별로 평점 관련 메모리를 정리할 시각을 저장한다.
     private final Map<Long, Instant> closingFixtureCleanupAtMap = new ConcurrentHashMap<>();
+
+    // 봇·경기별로 매수 판단에 쓸 최고 평점(×1,000)을 저장한다.
     private final Map<WatermarkKey, Integer> buyWatermarkMilliMap = new ConcurrentHashMap<>();
+
+    // 봇·경기별로 매도 판단에 쓸 최저 평점(×1,000)을 저장한다.
     private final Map<WatermarkKey, Integer> sellWatermarkMilliMap = new ConcurrentHashMap<>();
+
+    // 선수별로 최근 틱의 기준가 이력을 저장한다.
     private final Map<Long, Deque<Long>> referencePriceHistoryMap = new HashMap<>();
 
-    /**
-     * 봇 컨텍스트가 사용하는 저장소·계산기와 서버 기동 시각을 초기화한다.
-     *
-     * @param eventRepository 활성 경기 이벤트와 뉴스 조회 저장소
-     * @param dividendPayoutRepository 정산된 경기 기대치 이력 조회 저장소
-     * @param tradeRepository 선수별 기준 체결가 조회 저장소
-     * @param holdingRepository 봇 보유 수량 조회 저장소
-     * @param walletRepository 봇 가용 현금 조회 저장소
-     * @param marketConfigService 현재 수수료율 조회 서비스
-     * @param botExpectationCalculator VALUE 전략 기대치 계산기
-     * @param objectMapper 전략 JSON 파라미터 파서
-     * @param clock 틱 시각과 서버 기동 시각을 고정할 시계
-     */
-    public BotContextFactory(
-            PlayerMatchEventRepository eventRepository,
-            DividendPayoutRepository dividendPayoutRepository,
-            TradeRepository tradeRepository,
-            HoldingRepository holdingRepository,
-            WalletRepository walletRepository,
-            MarketConfigService marketConfigService,
-            BotExpectationCalculator botExpectationCalculator,
-            ObjectMapper objectMapper,
-            Clock clock
-    ) {
-        this.eventRepository = eventRepository;
-        this.dividendPayoutRepository = dividendPayoutRepository;
-        this.tradeRepository = tradeRepository;
-        this.holdingRepository = holdingRepository;
-        this.walletRepository = walletRepository;
-        this.marketConfigService = marketConfigService;
-        this.botExpectationCalculator = botExpectationCalculator;
-        this.objectMapper = objectMapper;
-        this.clock = clock;
-        this.startedAt = clock.instant();
+    /** 의존성 주입이 끝난 뒤 봇 이벤트의 노출 하한 시각을 고정한다. */
+    @PostConstruct
+    public void initialize() {
+        startedAt = clock.instant();
     }
 
     /**
@@ -132,107 +123,108 @@ public class BotContextFactory {
     @Transactional(readOnly = true)
     public TickSnapshot loadTickSnapshot(List<BotConfig> activeBotList) {
         // 틱 전체가 같은 기준 시각을 사용하도록 Clock을 한 번만 읽는다.
-        Instant now = clock.instant();
+            Instant now = clock.instant();
 
         // FT 뒤 마지막 평점의 지연 노출을 보장한 경기만 메모리에서 비운다.
-        clearExpiredClosingFixtures(now);
+            clearExpiredClosingFixtures(now);
 
         // 주문 접수 시점에 적용될 수수료율도 틱당 한 번만 읽어 모든 봇이 공유한다.
-        int feeRateBp = Math.toIntExact(marketConfigService.getLong("fee_rate_bp"));
-        if (activeBotList == null || activeBotList.isEmpty()) {
-            // 활성 봇이 없는 공백을 한 틱으로 이어 붙이지 않도록 이전 가격 이력을 비운다.
-            captureReferencePriceHistory(Map.of(), 1);
-            return new TickSnapshot(
-                    now, Map.of(), Map.of(), Map.of(), Map.of(), List.of(), Map.of(), Map.copyOf(ratingMap),
-                    feeRateBp);
-        }
+            int feeRateBp = Math.toIntExact(marketConfigService.getLong("fee_rate_bp"));
+            if (activeBotList == null || activeBotList.isEmpty()) {
+                // 활성 봇이 없는 공백을 한 틱으로 이어 붙이지 않도록 이전 가격 이력을 비운다.
+                captureReferencePriceHistory(Map.of(), 1);
+                return new TickSnapshot(
+                        now, Map.of(), Map.of(), Map.of(), Map.of(), List.of(), Map.of(), Map.copyOf(ratingMap),
+                        feeRateBp);
+            }
 
         // 지갑과 담당 종목 재고를 한 번씩 읽는다.
-        List<Long> botIdList = activeBotList.stream().map(BotConfig::getBotId).distinct().toList();
-        List<Wallet> walletList = walletRepository.findAllById(botIdList);
-        if (walletList.isEmpty() && botIdList.size() == 1) {
-            walletList = walletRepository.findById(botIdList.getFirst()).stream().toList();
-        }
-        Map<Long, AssetSnapshot> walletMap = walletList.stream()
-                .collect(Collectors.toMap(
-                        Wallet::getMemberId,
-                        wallet -> new AssetSnapshot(
-                                Math.addExact(wallet.getBalance(), wallet.getLockedBalance()), 0L)
-                ));
+            List<Long> botIdList = activeBotList.stream().map(BotConfig::getBotId).distinct().toList();
+            List<Wallet> walletList = walletRepository.findAllById(botIdList);
+            if (walletList.isEmpty() && botIdList.size() == 1) {
+                walletList = walletRepository.findById(botIdList.getFirst()).stream().toList();
+            }
+            Map<Long, AssetSnapshot> walletMap = walletList.stream()
+                    .collect(Collectors.toMap(
+                            Wallet::getMemberId,
+                            wallet -> new AssetSnapshot(
+                                    Math.addExact(wallet.getBalance(), wallet.getLockedBalance()), 0L)
+                    ));
 
-        List<Long> playerIdList = activeBotList.stream()
-                .map(bot -> bot.getPlayer().getId())
-                .distinct()
-                .toList();
-        Map<BotPlayerKey, Long> quantityMap = holdingRepository
-                .findByMemberIdInAndPlayerIdIn(botIdList, playerIdList)
-                .stream()
-                .collect(Collectors.toMap(
-                        holding -> new BotPlayerKey(holding.getMemberId(), holding.getPlayerId()),
-                        holding -> Math.addExact(holding.getQuantity(), holding.getLockedQuantity())
-                ));
+            List<Long> playerIdList = activeBotList.stream()
+                    .map(bot -> bot.getPlayer().getId())
+                    .distinct()
+                    .toList();
+            Map<BotPlayerKey, Long> quantityMap = holdingRepository
+                    .findByMemberIdInAndPlayerIdIn(botIdList, playerIdList)
+                    .stream()
+                    .collect(Collectors.toMap(
+                            holding -> new BotPlayerKey(holding.getMemberId(), holding.getPlayerId()),
+                            holding -> Math.addExact(holding.getQuantity(), holding.getLockedQuantity())
+                    ));
 
         // Repository 변경 없이 전체 체결에서 선수별 최신 행만 남긴다.
-        Set<Long> playerIdSet = new HashSet<>(playerIdList);
-        Map<Long, Long> referencePriceMap = tradeRepository.findAll().stream()
-                .filter(trade -> playerIdSet.contains(trade.getPlayerId()))
-                .collect(Collectors.toMap(
-                        Trade::getPlayerId,
-                        Function.identity(),
-                        (left, right) -> left.getId() > right.getId() ? left : right
-                ))
-                .entrySet().stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().getPrice()));
+            Set<Long> playerIdSet = new HashSet<>(playerIdList);
+            Map<Long, Long> referencePriceMap = tradeRepository.findAll().stream()
+                    .filter(trade -> playerIdSet.contains(trade.getPlayerId()))
+                    .collect(Collectors.toMap(
+                            Trade::getPlayerId,
+                            Function.identity(),
+                            (left, right) -> left.getId() > right.getId() ? left : right
+                    ))
+                    .entrySet().stream()
+                    .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().getPrice()));
 
         // 체결이 없는 선수도 같은 틱 가격 이력에 들어가도록 상장가로 기준가를 채운다.
-        Map<Long, Long> listingPriceMap = activeBotList.stream().collect(Collectors.toMap(
-                bot -> bot.getPlayer().getId(),
-                bot -> bot.getPlayer().getListingPrice(),
-                (first, second) -> first));
-        playerIdList.forEach(playerId ->
-                referencePriceMap.putIfAbsent(playerId, listingPriceMap.get(playerId)));
+            Map<Long, Long> listingPriceMap = activeBotList.stream().collect(Collectors.toMap(
+                    bot -> bot.getPlayer().getId(),
+                    bot -> bot.getPlayer().getListingPrice(),
+                    (first, second) -> first));
+            playerIdList.forEach(playerId ->
+                    referencePriceMap.putIfAbsent(playerId, listingPriceMap.get(playerId)));
 
         // 가장 긴 lookback이 현재가까지 비교할 수 있도록 필요한 틱 수만 보관한다.
-        int retainedPriceCount = activeBotList.stream()
-                .mapToInt(this::readLookbackTicks)
-                .max()
-                .orElse(0) + 1;
-        Map<Long, List<Long>> priceHistoryMap = captureReferencePriceHistory(
-                referencePriceMap, retainedPriceCount);
+            int retainedPriceCount = activeBotList.stream()
+                    .mapToInt(this::readLookbackTicks)
+                    .max()
+                    .orElse(0) + 1;
+            Map<Long, List<Long>> priceHistoryMap = captureReferencePriceHistory(
+                    referencePriceMap, retainedPriceCount);
 
         // 실적봇별 α와 뉴스 계수 묶음으로 E[s]를 한 틱에 한 번 fold한다.
-        Map<PlayerAlphaKey, ExpectationInput> expectationInputMap = expectationInputMap(activeBotList);
-        Map<PlayerAlphaKey, Long> esRelativeMilliMap = expectationInputMap.isEmpty()
-                ? Map.of()
-                : loadEsRelativeMilliMap(expectationInputMap, playerIdList, now);
+            Map<PlayerAlphaKey, ExpectationInput> expectationInputMap = expectationInputMap(activeBotList);
+            Map<PlayerAlphaKey, Long> esRelativeMilliMap = expectationInputMap.isEmpty()
+                    ? Map.of()
+                    : loadEsRelativeMilliMap(expectationInputMap, playerIdList, now);
+
         // supersede된 원본을 제외하고, 전략이 LAZY 연관관계를 만지지 않도록 값으로 평탄화한다.
-        List<PlayerMatchEvent> eventList = eventRepository.findAll();
-        Set<Long> supersededEventIdSet = eventList.stream()
-                .map(PlayerMatchEvent::getSupersedesEvent)
-                .filter(Objects::nonNull)
-                .map(PlayerMatchEvent::getId)
-                .collect(Collectors.toSet());
-        List<EventSnapshot> activeEventList = eventList.stream()
-                .filter(event -> !supersededEventIdSet.contains(event.getId()))
-                .map(this::toEventSnapshot)
-                .sorted(Comparator.comparing(EventSnapshot::receivedAt).thenComparing(EventSnapshot::eventId))
-                .toList();
+            List<PlayerMatchEvent> eventList = eventRepository.findAll();
+            Set<Long> supersededEventIdSet = eventList.stream()
+                    .map(PlayerMatchEvent::getSupersedesEvent)
+                    .filter(Objects::nonNull)
+                    .map(PlayerMatchEvent::getId)
+                    .collect(Collectors.toSet());
+            List<EventSnapshot> activeEventList = eventList.stream()
+                    .filter(event -> !supersededEventIdSet.contains(event.getId()))
+                    .map(this::toEventSnapshot)
+                    .sorted(Comparator.comparing(EventSnapshot::receivedAt).thenComparing(EventSnapshot::eventId))
+                    .toList();
 
         // 취소 직후와 같은 가용 자산이 되도록 잠금분을 합친 봇별 자산 스냅샷을 완성한다.
-        Map<Long, AssetSnapshot> assetMap = new HashMap<>();
-        activeBotList.forEach(bot -> {
-            AssetSnapshot wallet = walletMap.get(bot.getBotId());
-            if (wallet == null) {
-                wallet = walletRepository.findById(bot.getBotId())
-                        .map(value -> new AssetSnapshot(
-                                Math.addExact(value.getBalance(), value.getLockedBalance()), 0L))
-                        .orElseThrow(() -> new IllegalStateException(
-                                "wallet not found. memberId=" + bot.getBotId()));
-            }
-            long quantity = quantityMap.getOrDefault(
-                    new BotPlayerKey(bot.getBotId(), bot.getPlayer().getId()), 0L);
-            assetMap.put(bot.getBotId(), new AssetSnapshot(wallet.balanceUnit(), quantity));
-        });
+            Map<Long, AssetSnapshot> assetMap = new HashMap<>();
+            activeBotList.forEach(bot -> {
+                AssetSnapshot wallet = walletMap.get(bot.getBotId());
+                if (wallet == null) {
+                    wallet = walletRepository.findById(bot.getBotId())
+                            .map(value -> new AssetSnapshot(
+                                    Math.addExact(value.getBalance(), value.getLockedBalance()), 0L))
+                            .orElseThrow(() -> new IllegalStateException(
+                                    "wallet not found. memberId=" + bot.getBotId()));
+                }
+                long quantity = quantityMap.getOrDefault(
+                        new BotPlayerKey(bot.getBotId(), bot.getPlayer().getId()), 0L);
+                assetMap.put(bot.getBotId(), new AssetSnapshot(wallet.balanceUnit(), quantity));
+            });
 
         // 봇별 create가 DB를 다시 읽지 않도록 이번 틱의 공유 입력을 불변 값으로 묶는다.
         return new TickSnapshot(
@@ -276,19 +268,27 @@ public class BotContextFactory {
         // 아직 보지 않은 평점 스냅샷 중 지연·지터를 통과한 가장 이른 한 장을 고른다.
         Set<RatingKey> seenRatingKeySet = seenRatingKeySetMap.computeIfAbsent(
                 botId, ignored -> ConcurrentHashMap.newKeySet());
-        Map.Entry<RatingKey, RatingSnapshot> visibleRatingEntry = snapshot.ratingMap().entrySet().stream()
-                .filter(entry -> Objects.equals(entry.getKey().externalPlayerId(), externalPlayerId))
-                .filter(entry -> entry.getKey().ratingSnapshotId().equals("legacy")
-                        || !seenRatingKeySet.contains(entry.getKey()))
-                .filter(entry -> isVisible(
-                        entry.getValue().receivedAt(),
-                        latencySec,
-                        Objects.hash(botId, entry.getKey().ratingSnapshotId()),
-                        snapshot.now()))
-                .min(Comparator.comparing(
-                        (Map.Entry<RatingKey, RatingSnapshot> entry) -> entry.getValue().receivedAt())
-                        .thenComparing(entry -> entry.getKey().ratingSnapshotId()))
-                .orElse(null);
+
+            /*
+                현재 선수의 평점 중 아직 이 봇이 처리하지 않은 스냅샷만 후보로 삼는다.
+                각 후보에 봇별 지연 시간과 결정적 지터를 적용해
+                현재 시각에 노출 가능한지 확인한 뒤 수신 시각이 가장 이른 한 장을 고른다.
+             */
+            Map.Entry<RatingKey, RatingSnapshot> visibleRatingEntry = snapshot.ratingMap().entrySet().stream()
+                    // snapshot에서 다른 선수들 정보는 제외하고 봇이 담당하는 선수의 정보만 남김
+                    .filter(entry -> Objects.equals(entry.getKey().externalPlayerId(), externalPlayerId))
+                    // 이미 이 봇에게 노출한 스냅샷은 제외한다.
+                    .filter(entry -> !seenRatingKeySet.contains(entry.getKey()))
+                    .filter(entry -> isVisible(
+                            entry.getValue().receivedAt(),
+                            latencySec,
+                            Objects.hash(botId, entry.getKey().ratingSnapshotId()),
+                            snapshot.now()))
+                    .min(Comparator.comparing(
+                            (Map.Entry<RatingKey, RatingSnapshot> entry) -> entry.getValue().receivedAt())
+                            .thenComparing(entry -> entry.getKey().ratingSnapshotId()))
+                    .orElse(null);
+
         Long currentFixtureId = visibleRatingEntry == null ? null : visibleRatingEntry.getKey().fixtureId();
         RatingSnapshot currentRating = visibleRatingEntry == null ? null : visibleRatingEntry.getValue();
 
@@ -297,19 +297,28 @@ public class BotContextFactory {
             기준선만 세워 주문을 내지 않는다. 이후 스냅샷은 Context에는 갱신 전 값을 담고,
             다음 Context를 위해 지금 값을 기록한다.
          */
-        WatermarkKey watermarkKey = currentFixtureId == null
-                ? null : new WatermarkKey(botId, currentFixtureId);
-        int buyWatermarkMilli = watermarkKey == null
-                ? INITIAL_BUY_WATERMARK_MILLI
-                : buyWatermarkMilliMap.getOrDefault(watermarkKey, INITIAL_BUY_WATERMARK_MILLI);
-        int sellWatermarkMilli = watermarkKey == null
-                ? INITIAL_SELL_WATERMARK_MILLI
-                : sellWatermarkMilliMap.getOrDefault(watermarkKey, INITIAL_SELL_WATERMARK_MILLI);
-        Integer ratingMilli = currentRating == null ? null : currentRating.ratingMilli();
+        WatermarkKey watermarkKey =
+                currentFixtureId == null
+                    ? null
+                    : new WatermarkKey(botId, currentFixtureId);
+
+        int buyWatermarkMilli =
+                watermarkKey == null
+                    ? INITIAL_BUY_WATERMARK_MILLI
+                    : buyWatermarkMilliMap.getOrDefault(watermarkKey, INITIAL_BUY_WATERMARK_MILLI);
+
+        int sellWatermarkMilli =
+                watermarkKey == null
+                    ? INITIAL_SELL_WATERMARK_MILLI
+                    : sellWatermarkMilliMap.getOrDefault(watermarkKey, INITIAL_SELL_WATERMARK_MILLI);
+
+        Integer ratingMilli =
+                currentRating == null
+                        ? null
+                        : currentRating.ratingMilli();
+
         if (visibleRatingEntry != null) {
-            if (!visibleRatingEntry.getKey().ratingSnapshotId().equals("legacy")) {
-                seenRatingKeySet.add(visibleRatingEntry.getKey());
-            }
+            seenRatingKeySet.add(visibleRatingEntry.getKey());
             boolean isBaseline = baselineRatingFixtureIdSetMap
                     .computeIfAbsent(botId, ignored -> ConcurrentHashMap.newKeySet())
                     .add(currentFixtureId);
@@ -426,35 +435,7 @@ public class BotContextFactory {
     }
 
     /**
-     * 스냅샷 ID를 받지 않는 기존 공급 경로용 오버로드.
-     * <p>
-     * 경기·선수·수신 시각으로 호환용 키를 만든다. 새 공급 경로는 중복 판정을 명확히
-     * 하기 위해 스냅샷 ID를 직접 넘기는 오버로드를 사용한다.
-     *
-     * @param fixtureId 내부 경기 ID
-     * @param externalPlayerId API 공급자의 선수 번호
-     * @param externalTeamId 해당 스냅샷에서 선수가 속한 팀 번호
-     * @param ratingMilli 선수 평점 × 1,000. 평점이 없으면 {@code null}
-     * @param receivedAt provider가 이 스냅샷을 받은 시각
-     */
-    public void updateRating(
-            long fixtureId,
-            long externalPlayerId,
-            Long externalTeamId,
-            Integer ratingMilli,
-            Instant receivedAt
-    ) {
-        updateRating(
-                fixtureId,
-                externalPlayerId,
-                externalTeamId,
-                ratingMilli,
-                "legacy|" + fixtureId + "|" + externalPlayerId + "|" + receivedAt.toEpochMilli(),
-                receivedAt);
-    }
-
-    /**
-     * FT 뒤 마지막 평점 스냅샷을 55초 동안 유지한 뒤 정리 대상으로 표시한다.
+     * FT 뒤 마지막 평점 스냅샷을 5분 동안 유지한 뒤 정리 대상으로 표시한다.
      * <p>
      * FT 트랜잭션이 끝나자마자 지우면 반응 지연과 지터가 있는 봇은 마지막 평점을 한 번도
      * 보지 못할 수 있다. 실제 제거는 이후 {@link #loadTickSnapshot(List)}가 시작될 때

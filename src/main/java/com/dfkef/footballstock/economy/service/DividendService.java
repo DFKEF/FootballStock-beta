@@ -204,6 +204,16 @@ public class DividendService {
                 .build());
 
         /*
+            결장 등으로 주당 배당이 0이면 옮길 금액이 없다.
+            지급 기록만 남기고 지갑 입금과 원장 기록은 건너뛴다.
+         */
+        if (dividend == 0) {
+            log.info("Dividend settled with zero per-share amount. fixtureId={}, playerId={}, payoutId={}",
+                    fixtureId, playerId, payout.getId());
+            return;
+        }
+
+        /*
             4. onFullTime()에서 저장한 배당 대상자를 조회한다.
                 - 배당 대상자 조회 후 배당 지급
          */

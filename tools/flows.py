@@ -1,0 +1,1267 @@
+# 흐름 정의
+#   [제목, 설명, [행, 행, ...]]
+#   행  = [박스, 박스, ...]        나란히 놓인다
+#   박스 = {"k": 색, "t": 무슨 일, "s": 한 줄 설명, "g": [그룹, ...]}
+#   그룹 = [클래스명, [메서드, 메서드, ...]]      클래스마다 흰 카드 하나
+#   그룹 뒤에 "alt"를 적으면 메서드 사이가 "또는"(갈라지는 경로), "ind"면 "·"(독립 작업)로 그려진다. 없으면 ↓(부르는 순서)
+#   k : ext(외부) calc(계산) out(저장) nu(진입) live(주기 실행) fail(장애 갈래 — 점선 영역에 들어간다)
+#       doc(설계 문서와 현재 코드가 다른 곳 — 양쪽을 같이 적는다)
+#   fail 박스에 "c":1 이 있으면 옆의 정상 박스가 아니라 바로 위 장애 영역에서 이어진다는 뜻
+
+FLOWS = [
+
+["경기 하나가 배당까지 — 전체 흐름", "경기가 등록돼서 배당이 지급될 때까지의 큰 순서. 상자의 → 링크로 상세 흐름에 들어간다. FT 때 저장하는 것과 유예 뒤 다시 받는 것은 다른 단계다.", [
+ [{"k":"live","t":"자동 — 매일 00:00에 향후 7일 경기를 등록한다","s":"상장 선수의 현재 팀을 확정하고 그 팀 일정에서 경기를 만든다",
+   "g":[["APIbasedSyncService",["syncUpcomingAtMidnight","upsertFixture"]]],
+   "j":"매일 경기 등록"},
+  {"k":"nu","t":"관리자 — 경기 번호로 직접 지정한다","s":"자동이 못 잡았거나 소속 지연으로 빠진 경기 · 경기 번호로 넣으면 지난 킥오프도 받는다(대진을 손으로 적는 수기 등록만 미래 킥오프)",
+   "g":[["AdminFixtureController",["registerApiFootballFixture"]],["APIbasedSyncService",["registerFixture"]]],
+   "j":"관리자가 경기·명단을 확정한다"}],
+
+ [{"k":"out","t":"자동 — 선수의 현재 팀으로 명단을 만든다","s":"선수 팀 번호가 그 경기 홈·원정 팀과 맞아야 행이 생긴다",
+   "g":[["FixtureRosterService",["replaceRoster"]],["APIbasedSyncService",["rosterEntryFor"]]]},
+  {"k":"nu","t":"관리자 — 제외·홈·원정을 직접 확정한다","s":"선수 번호 · 팀 번호 · 홈/원정을 그대로 박는다",
+   "g":[["AdminManualFeedController",["registerFixtureRoster"]],["FixtureRosterService",["register"]]],
+   "j":"관리자가 경기·명단을 확정한다"}],
+
+ [{"k":"live","t":"킥오프 30분 전 — 소속 재확인 + odds 확보","s":"주기 작업이 아니라 경기마다 잡는 단발 예약 · 실패하면 5분 뒤 다시",
+   "g":[["FixturePreflightScheduler",["runPreflight"]],["APIbasedSyncService",["recheckFixture"]]],
+   "j":"경기 전 확인 — 킥오프 30분 전"}],
+
+ [{"k":"live","t":"5분마다 경기를 조회한다","s":"LIVE 전체 + 킥오프 4분 전까지 온 SCHEDULED · 상태·이벤트·스탯이 한 응답에",
+   "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]]],
+   "j":"라이브 폴링"}],
+
+ [{"k":"calc","a":"branch","q":"API가 준 경기 상태는?","e":"NS · 시작 전","t":"아직 시작 전","s":"대진·킥오프만 갱신하고 다음 틱",
+   "g":[["Fixture",["updateFromApi"]]]},
+  {"k":"calc","e":"1H·HT·2H · 진행 중","t":"진행 중","s":"이벤트 저장 · 봇 평점 갱신 → 다음 틱",
+   "g":[["LiveEventPollingScheduler",["pollStats"]],["ApiFootballEventProvider",["ingestSnapshot"]]]},
+  {"k":"calc","e":"FT·AET·PEN · 종료","t":"종료 확인","s":"아래로 이어진다",
+   "g":[["LiveEventPollingScheduler",["pollFixture"]]]}],
+
+ [{"k":"calc","t":"FT — odds부터 확인한다","s":"w가 없으면 체인을 한 번 돌린다 · 전원 없음이면 VOID로 빠진다",
+   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]]],
+   "j":"odds 스냅샷 → 난이도 w"}],
+
+ [{"k":"out","t":"FT 시점 스탯·이벤트를 저장한다","s":"명단에 있고 응답에 없는 선수는 결장 0점 행",
+   "g":[["StatIngestService",["ingest"]],["ApiFootballEventProvider",["ingestSnapshot"]]]}],
+
+ [{"k":"out","t":"FINISHED로 바꾸고 보유량을 얼린다","s":"finishedAt 기록 · 명단 전원의 FT 시점 보유 수량",
+   "g":[["EventIngestService",["onFullTime"]],["Fixture",["finish"]],["DividendService",["onFullTime"]]]}],
+
+ [{"k":"live","t":"유예 하루를 기다린다","s":"settlement_grace_minutes = 1440 · 득점자 정정이 끝날 시간",
+   "g":[["FixtureSettlementService",["findDueFixtureIds"]]],
+   "j":"정산 보류·해제"}],
+
+ [{"k":"ext","t":"마지막 확인 — 스탯·이벤트를 다시 받는다","s":"API 경기만 · FT 때 저장한 행을 최종본으로 덮는다",
+   "g":[["FixtureSettlementService",["finalCheck"]]],
+   "j":"경기 종료 → 배당"}],
+
+ [{"k":"out","t":"배당을 계산해 지급하고 닫는다","s":"S × w × D · FT 시점 보유자에게 · SETTLED",
+   "g":[["DividendService",["settle"]],["Fixture",["markSettled"]]]}],
+]],
+
+["선수 상장", "관리자가 선수 한 명을 종목으로 만든다. 전부 한 트랜잭션이다.", [
+ [{"k":"nu","t":"관리자가 상장을 요청한다","s":"선수 번호와 몸값만 받는다 · 나머지는 API가 채운다",
+   "g":[["AdminPlayerController",["getPlayerInfo","listPlayer"]]]},
+  {"k":"nu","t":"수기 상장 — 값을 직접 넣는다","s":"API가 막혔을 때 · 시즌 스탯·팀·일정·달력을 요청 본문에 담는다",
+   "g":[["AdminPlayerController",["listPlayerByManual"]],["ManualListingService",["listPlayer"]]]}],
+
+ [{"k":"ext","t":"API-Football에서 받는다","s":"최근 두 시즌과 그 주변 사실",
+   "g":[["PlayerSeasonStatsProvider",["fetchSeasons","fetchSeasonStats"]],
+        ["ListingDataProvider",["fetchTeam","fetchTransfers","fetchTeamSeasonFixtures"]]]},
+  {"k":"calc","t":"수기 — 넣은 값을 같은 계약으로 준다","s":"Map으로 담아 Provider인 척한다 · 아래 계산 경로는 하나뿐",
+   "g":[["ManualPlayerDataProvider",
+         ["setData","fetchSeasons","fetchSeasonStats","fetchTeam","fetchTeamSeasonFixtures"]]]}],
+
+ [{"k":"calc","t":"과거 성적을 환산한다","s":"조각마다 리그 계수를 곱한다",
+   "g":[["StatScoreCalculator",["seasonAggregateMilli"]],
+        ["HistoricalScoreNormalizer",["coefficientFor","adjustedTotalMilli"]]]},
+  {"k":"ext","t":"Opta 리그 강도를 읽는다","s":"묶음 먼저 · 리그 나중",
+   "g":[["LeagueStrengthSnapshotRepository",
+         ["findLatestSourceAsOfDate","findBySourceAndSourceAsOfDateAndLeagueId"]]]}],
+
+ [{"k":"calc","t":"기대 기준선을 뽑는다","s":"두 시즌 70대 30 · 하한 0.5",
+   "g":[["Es0Calculator",["calculateMilli"]]]}],
+
+ [{"k":"calc","t":"가격과 배당을 확정한다","s":"여기서 영구 동결",
+   "g":[["ListingService",["listPlayer"]]]}],
+
+ [{"k":"out","t":"주식을 발행한다","s":"1만 주를 국고로",
+   "g":[["AccountTransactionService",["record"]]]},
+  {"k":"out","t":"종목을 저장한다","s":"이 행이 체결의 락 대상",
+   "g":[["PlayerRepository",["save"]]]},
+  {"k":"out","t":"봇 41개를 만들고 초기 자산을 배정한다","s":"주식 30%는 시장조성봇 1개만 받는다 · 나머지 40개는 현금만 받는다",
+   "g":[["BotProvisioningService",["provision"]]],
+   "j":"상장 직후 봇 배치"}],
+
+ [{"k":"out","t":"산정 근거를 남긴다","s":"시즌마다 한 행 · 재검산용",
+   "g":[["Es0SeasonInputSnapshotRepository",["saveAll"]]]}],
+]],
+
+["주문 접수 → 체결", "유저와 봇이 같은 경로를 탄다. 접수와 매칭이 한 트랜잭션이다 (D21).", [
+ [{"k":"nu","t":"유저가 주문한다","s":"HTTP","g":[["OrderController",["placeOrder"]]]},
+  {"k":"live","t":"봇이 주문한다","s":"5초 틱 · 같은 문으로","g":[["BotEngine",["tick"]]]}],
+
+ [{"k":"calc","t":"종목 행을 잠근다","s":"이 종목의 주문을 줄 세운다",
+   "g":[["PlayerRepository",["findWithLockById"]]]}],
+
+ [{"k":"calc","t":"주문이 유효한지 본다","s":"값 밴드 · 자전 거래 차단 · 상장 상태 · 봇이면 종목 OFF 여부",
+   "g":[["OrderValidator",["validatePriceBand","validateSelfCross"]],["OrderService",["placeOrder"]]]},
+  {"k":"fail","t":"유효하지 않으면 거절한다","s":"아무것도 잠그지 않고 그대로 끝난다",
+   "r":"봇이면 거절 이유를 로그로 남기고 그 봇의 남은 의도를 계속 낸다. 본 기록은 되돌리지 않는다",
+   "g":[["OrderService",["placeOrder"]]]}],
+
+ [{"k":"out","t":"살 돈이나 팔 주식을 잠근다","s":"매수는 주문 금액 + 올림 수수료 · 아직 소유권은 안 넘어간다",
+   "g":[["Wallet",["reserve"]],["Holding",["reserve"]]]}],
+
+ [{"k":"calc","a":"branch","q":"값이 맞는 반대편 주문이 있나?","e":"없다","t":"미체결로 남는다",
+   "s":"잠긴 돈·주식은 잠긴 채 대기 · 최근 체결가는 그대로다 — 주문만으로는 값이 안 바뀐다",
+   "g":[["MatchingEngine",["match"]]]},
+  {"k":"calc","e":"일부만 맞는다","t":"맞는 만큼 체결하고 잔량은 대기","s":"잔량에 해당하는 예약은 계속 잠겨 있다",
+   "g":[["MatchingEngine",["match"]]]},
+  {"k":"calc","e":"전부 맞는다","t":"전량 체결","s":"값·접수 시각·번호 순서로 상대를 고른다",
+   "g":[["MatchingEngine",["match"]]]}],
+
+ [{"k":"out","t":"체결을 확정한다","s":"수수료를 떼고 현금·주식 소유권을 옮긴다 · 이때 최근 체결가가 바뀐다",
+   "g":[["TradeSettler",["settle"]],["Wallet",["deposit"]],["Holding",["addBought"]]]},
+  {"k":"out","t":"거래 기록에 남긴다","s":"현금 합 0 · 주식 합 0",
+   "g":[["AccountTransactionService",["record"]]]}],
+
+ [{"k":"out","t":"커밋된 체결만 차트·실시간으로 간다","s":"롤백된 체결은 화면 봉에 안 남는다",
+   "g":[["AfterCommitTradeEventListener",["handle"]],["LiveCandlePublisher",["publishChangedCandles"]]],
+   "j":"주가 — 체결 → 봉 → 차트·실시간"},
+  {"k":"calc","t":"바뀐 값과 자산이 다음 봇 판단의 입력이 된다","s":"5초 뒤 회차가 이 값을 읽는다",
+   "g":[["BotContextFactory",["loadTickSnapshot"]]],
+   "j":"봇 틱"}],
+
+ [{"k":"calc","a":"none","t":"취소는 남은 수량의 예약만 푼다","s":"이미 체결된 부분은 되돌리지 않는다 · 정정은 취소 + 새 주문이라 우선순위가 새로 매겨진다",
+   "g":[["OrderService",["cancelOrder","modifyOrder"]],["Order",["cancel"]],
+        ["Wallet",["releaseReserved"]],["Holding",["releaseReserved"]]],
+   "j":"주문 정정·취소"}],
+]],
+
+["매일 경기 등록", "UTC 00:00. 상장 선수의 현재 팀을 확정하고 향후 7일 경기를 넣는다. 실패한 선수는 30분마다 다시 · 한 번에 하나만 돈다.", [
+ [{"k":"live","t":"매일 자정에 깨어난다","s":"한도 정지 플래그를 풀고 시작",
+   "g":[["APIbasedSyncService",["syncUpcomingAtMidnight","syncUpcoming"]]]},
+  {"k":"live","t":"서버를 켤 때 한 번","s":"자정을 꺼진 채 넘긴 날 대비",
+   "g":[["APIbasedSyncService",["syncUpcomingOnApplicationReady"]]]},
+  {"k":"live","t":"30분마다 실패분만","s":"pending에 남은 선수만 · 비어 있으면 안 돎",
+   "g":[["APIbasedSyncService",["retryPendingPlayers"]]]}],
+
+ [{"k":"calc","t":"한 번에 하나만 돈다","s":"이미 도는 중이면 이번 회차는 건너뜀 · 실패 선수는 pending에",
+   "g":[["APIbasedSyncService",["synchronizeTask"]]]}],
+
+ [{"k":"ext","t":"소속 후보와 일정을 받는다","s":"국가대표·B팀도 섞여 온다",
+   "g":[["ApiFootballFixtureProvider",["fetchCandidateTeams","fetchUpcomingByTeam"]]]},
+  {"k":"calc","t":"지원 대회만 남긴다","s":"국대·리저브 경기가 여기서 빠진다",
+   "g":[["CompetitionClassificationRepository",["findAll"]]]},
+  {"k":"fail","t":"후보·일정 조회 실패 — 그 선수는 pending","s":"요청 안에서 3회(1초·3초) 재시도한 뒤에도 실패 · 소속·경기·명단은 그대로",
+   "r":"30분 뒤 실패분 재시도가 그 선수만 다시 돌린다. 다른 선수는 이번 회차에서 계속 진행된다",
+   "g":[["ApiFootballFixtureProvider",["fetchWithRetry"]],["APIbasedSyncService",["retryPendingPlayers"]]]},
+  {"k":"fail","t":"일일 한도 초과 — 그날 전부 정지","s":"HTTP 200 + errors.requests · 이 회차를 중단한다",
+   "r":"다음 UTC 00:00에 플래그가 풀린다. 그때까지 경기 등록·라이브 폴링·정산 마지막 확인이 모두 멈추고 어드민에게 알린다",
+   "g":[["ApiFootballFixtureProvider",["validateResponse"]],["APIbasedSyncService",["pauseForRequestLimit"]],["FeedAdminAlertService",["alert"]]]}],
+
+ [{"k":"calc","t":"현재 팀을 확정한다","s":"일정이 잡힌 후보 팀 하나 · API가 이적을 늦게 반영하면 옛 팀으로 확정된다",
+   "g":[["APIbasedSyncService",["selectCurrentTeam"]],["Player",["updateCurrentProfile"]]]},
+  {"k":"fail","t":"일정 조회 실패한 팀이 후보에 있으면 — 소속 판단 보류","s":"남은 후보 하나로 이적을 오판하지 않는다 · 소속·경기·명단 모두 손대지 않는다",
+   "r":"그 선수는 pending으로 남아 30분 뒤 다시. 그때까지 예전 소속 그대로 굴러간다",
+   "g":[["APIbasedSyncService",["synchronize"]]]}],
+
+ [{"k":"out","t":"선수 소속을 갱신한다","s":"팀·포지션·사진",
+   "g":[["Player",["updateCurrentProfile"]]]},
+  {"k":"out","t":"경기를 등록하거나 갱신한다","s":"없으면 공통 저장 · 있으면 대진·킥오프 갱신 · API가 LIVE라도 w 없으면 상태를 안 올린다",
+   "g":[["APIbasedSyncService",["upsertFixture","applyPolledStatus"]],["FixtureSaveService",["register"]]]},
+  {"k":"out","t":"명단을 통째로 다시 만든다","s":"기존 행을 지우고 새로 넣는다 · 확정 표시가 없는 경기만",
+   "g":[["APIbasedSyncService",["upsertFixture"]],["FixtureRosterService",["replaceRoster"]],
+        ["FixtureListedPlayerRepository",["deleteByFixtureId"]]]},
+  {"k":"nu","t":"관리자가 확정한 명단은 그대로 둔다","s":"명단 교체 한 곳만 건너뛴다 · 대진·킥오프·상태 갱신은 그대로 돈다",
+   "g":[["Fixture",["confirmManualRoster"]],["APIbasedSyncService",["upsertFixture"]]],
+   "j":"관리자가 경기·명단을 확정한다"}],
+
+ [{"k":"calc","t":"남은 SCHEDULED 경기를 정리한다","s":"명단 선수의 지금 소속으로 명단 행을 다시 만든다",
+   "g":[["APIbasedSyncService",["reconcileScheduledFixtures","rosterEntryFor"]]]},
+  {"k":"fail","t":"명단을 하나도 못 만들면 — 경기를 지운다","s":"선수 팀 번호가 그 경기 홈·원정과 하나도 안 맞는 경우 · 관리자가 확정한 경기는 정리 대상에서 빠진다",
+   "r":"일정 변경 이벤트가 나가 30분 전 예약도 취소된다. 다시 들어오려면 다음 00:00에 그 경기가 다시 잡히거나 관리자가 경기 번호로 다시 등록해야 한다",
+   "g":[["FixtureRepository",["delete"]],["APIbasedSyncService",["rosterEntryFor"]]],
+   "j":"관리자가 경기·명단을 확정한다"}],
+
+ [{"k":"live","t":"킥오프 30분 전 예약으로 넘어간다","s":"경기가 저장·변경되면 커밋 뒤 이벤트로 예약된다",
+   "g":[["FixturePreflightScheduler",["reschedule","schedule"]]],
+   "j":"경기 전 확인 — 킥오프 30분 전"}],
+]],
+
+["경기 전 확인 — 킥오프 30분 전", "경기가 등록되면 킥오프 30분 전 한 번을 따로 예약한다. 주기 작업이 아니라 경기마다 잡는 단발 예약이다. 여기서 소속을 다시 보고 odds를 확보한다.", [
+ [{"k":"live","t":"경기가 저장·변경되면 예약한다","s":"커밋된 뒤에 잡는다 · 같은 경기 예약이 있으면 취소하고 다시",
+   "g":[["FixturePreflightScheduler",["reschedule","schedule","cancel"]]]},
+  {"k":"live","t":"서버를 켤 때 SCHEDULED 경기를 전부 다시 예약","s":"메모리 예약은 재기동에 사라진다 · DB 상태로 복구한다",
+   "g":[["FixturePreflightScheduler",["restoreScheduledTasks"]],
+        ["FixtureRepository",["findByProviderAndStatusOrderByKickoffAtAscIdAsc"]]]}],
+
+ [{"k":"calc","t":"실행 시각을 정한다","s":"킥오프 −30분 · 그 시각이 이미 지났으면 즉시 실행",
+   "g":[["FixturePreflightScheduler",["schedule"]]]},
+  {"k":"fail","t":"킥오프가 이미 지났다 — 예약하지 않는다","s":"재기동이 늦었거나 일정이 당겨진 경우",
+   "r":"5분 라이브 폴링이 그 경기를 집는다. odds가 없으면 FT 분기에서 체인이 한 번 더 시도한다",
+   "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]]]}],
+
+ [{"k":"calc","t":"대상인지 본다","s":"API 경기 · SCHEDULED · 명단이 비어 있지 않을 것 · 한도 정지 중이면 그만둔다",
+   "g":[["APIbasedSyncService",["recheckFixture"]]]}],
+
+ [{"k":"ext","t":"명단 선수의 소속을 다시 확인한다","s":"그 선수들만 동기화한다 · 이 과정에서 경기와 명단이 바뀌거나 지워질 수 있다",
+   "g":[["APIbasedSyncService",["synchronize"]],["FixtureRosterService",["replaceRoster"]]]},
+  {"k":"nu","t":"확정한 명단은 이 재확인에서도 안 덮인다","s":"명단 교체만 건너뛴다 · 확정 경기는 명단이 비어 있어도 이 확인을 계속한다",
+   "g":[["APIbasedSyncService",["recheckFixture","upsertFixture"]],["Fixture",["confirmManualRoster"]]],
+   "j":"관리자가 경기·명단을 확정한다"},
+  {"k":"fail","t":"재확인에 실패한 선수가 있다","s":"경기와 명단은 그대로 두고 그 선수만 실패로 남긴다",
+   "r":"5분 뒤에 이 확인을 다시 예약한다. 5분 뒤가 킥오프에 닿으면 더 예약하지 않고 어드민에게 알린다",
+   "g":[["FixturePreflightScheduler",["scheduleRetry"]],["FeedAdminAlertService",["alert"]]]}],
+
+ [{"k":"calc","t":"경기가 아직 SCHEDULED인지 다시 읽는다","s":"방금 동기화가 경기를 지웠거나 상태를 바꿨을 수 있다",
+   "g":[["APIbasedSyncService",["recheckFixture"]],["FixtureRepository",["findById"]]]}],
+
+ [{"k":"ext","t":"odds를 확보한다","s":"이미 동결돼 있으면 건너뛴다 · 없으면 체인 한 번",
+   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]]],
+   "j":"odds 스냅샷 → 난이도 w"},
+  {"k":"fail","t":"odds를 못 받았다 — w 없이 둔다","s":"전원 없음이거나 예외 · 경기는 SCHEDULED 그대로 남는다",
+   "r":"어드민에게 알린다. 관리자가 비상문으로 넣거나, 못 넣으면 FT 분기에서 체인이 한 번 더 돈다. 그때도 없으면 VOID",
+   "g":[["FeedAdminAlertService",["alert"]],["AdminManualFeedController",["snapshotOdds"]]]}],
+]],
+
+
+["라이브 폴링", "5분마다. 조회 대상은 LIVE 전체와 킥오프 4분 전까지 온 SCHEDULED다. 상태·이벤트·선수 스탯을 한 응답에서 받아 상태로 갈라진다.", [
+ [{"k":"live","t":"5분마다 깨어난다","s":"한도 정지 중이면 아무것도 안 하고 끝난다",
+   "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]],["APIbasedSyncService",["isRequestLimitPaused"]]]}],
+
+ [{"k":"calc","t":"조회 대상을 고른다","s":"API 경기 중 LIVE 전체 + 킥오프 4분 전까지 온 SCHEDULED · w 유무는 안 본다 · VOID·FINISHED는 안 든다",
+   "g":[["FixtureRepository",["findPollingCandidates"]]]}],
+
+ [{"k":"ext","t":"경기 20개씩 묶어 조회한다","s":"상태·이벤트·스탯이 한 응답에",
+   "g":[["ApiFootballFixtureProvider",["fetchByIds"]]]},
+  {"k":"fail","t":"조회 자체가 실패 — 이번 틱 통째로 건너뜀","s":"경기별 처리 바깥이라 상태·이벤트·스탯 아무것도 저장되지 않는다",
+   "r":"5분 뒤 다음 틱에 같은 대상을 다시 조회한다. 그동안 봇은 새 이벤트 없이 DB만 보고 거래한다",
+   "g":[["ApiFootballFixtureProvider",["fetchWithRetry"]]]},
+  {"k":"fail","t":"한도 초과 — 자정까지 폴링 정지","s":"플래그를 켜고 이번 틱을 끝낸다",
+   "r":"다음 UTC 00:00에 풀린다. 진행 중이던 경기는 상태가 멈춘 채 남고, 복구 뒤 첫 틱이 FT까지 한 번에 처리한다",
+   "g":[["APIbasedSyncService",["pauseForRequestLimit"]]]},
+  {"k":"fail","t":"응답에 그 경기만 없다","s":"묶음은 왔는데 그 경기가 빠짐 · 로그만 남기고 넘어간다",
+   "r":"5분 뒤 다음 틱에 다시. 같은 묶음의 다른 경기는 그대로 처리된다",
+   "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]]]}],
+
+ [{"k":"calc","t":"경기 하나씩 상태로 나눈다","s":"경기 하나가 트랜잭션 하나 · 하나가 실패해도 나머지는 계속",
+   "g":[["LiveEventPollingScheduler",["pollFixture"]]]}],
+
+ [{"k":"calc","a":"branch","q":"API가 준 경기 상태는?","e":"NS · 시작 전","t":"아직 시작 전","s":"대진·킥오프만 갱신하고 다음 틱",
+   "g":[["Fixture",["updateFromApi"]]]},
+  {"k":"calc","e":"1H·HT·2H · 진행 중","t":"진행 중 — LIVE로 올리고 평점·이벤트","s":"평점은 봇 메모리로만 · 스탯 DB에는 안 쓴다 · 같은 응답이 평점 먼저, 사건 다음으로 갈라진다",
+   "g":[["Fixture",["markLive"]],["LiveEventPollingScheduler",["pollStats"]],
+        ["BotContextFactory",["updateRating"]],["ApiFootballEventProvider",["ingestSnapshot"]]],
+   "j":"한 응답이 사건과 평점으로 갈라진다"},
+  {"k":"fail","e":"진행 중 · w 없음","t":"진행 중인데 w가 없다 — 아무것도 안 한다","s":"상태도 안 올리고 평점·이벤트도 안 넣는다",
+   "r":"다음 틱에 또 본다. FT가 될 때까지 이 상태로 남고, FT 분기에서 체인이 한 번 더 돈다",
+   "g":[["LiveEventPollingScheduler",["pollFixture"]]]},
+  {"k":"fail","e":"진행 중 · 스탯 실패","t":"진행 중 스탯 변환 실패 — 이벤트는 계속","s":"평점만 못 넣고 이벤트 저장은 그대로 진행한다",
+   "r":"다음 틱에 다시 받는다. 저장용 스탯이 아니라 봇 평점이라 DB에는 영향이 없다",
+   "g":[["LiveEventPollingScheduler",["pollStats"]]]}],
+
+ [{"k":"calc","t":"API가 연기·취소·몰수를 주면 VOID","s":"자동 정산에서 빠지고 봇 메모리도 정리한다",
+   "g":[["Fixture",["markVoid"]],["BotContextFactory",["clearFixture"]]]},
+  {"k":"fail","t":"VOID가 되면 폴링 대상에서 빠진다","s":"조회 조건이 LIVE·SCHEDULED뿐이라 다시 조회되지 않는다",
+   "r":"매일 00:00 동기화가 그 경기를 다시 만나 API가 시작 전·진행 중을 주면 SCHEDULED로 되돌아온다. API가 계속 종료를 주면 되돌아오지 않는다",
+   "g":[["APIbasedSyncService",["upsertFixture","applyPolledStatus"]],["Fixture",["restoreScheduled"]]]}],
+
+ [{"k":"calc","t":"종료 — odds부터 본다","s":"w가 없으면 체인 한 번 · 받으면 계속 진행",
+   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]]]},
+  {"k":"fail","t":"FT인데 전원 없음 — VOID + 어드민 알림","s":"난이도를 정할 수 없어 배당을 계산할 수 없다",
+   "r":"자동으로 되돌리는 경로가 없다. 사람이 판단한다",
+   "g":[["Fixture",["markVoid"]],["FeedAdminAlertService",["alert"]]]},
+  {"k":"fail","t":"FT인데 odds 호출이 예외 — 이번 틱 중단","s":"FINISHED로 올리지 않고 그대로 둔다",
+   "r":"5분 뒤 다음 틱에 다시 FT 분기로 들어온다",
+   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]]]}],
+
+ [{"k":"out","t":"FT 스탯·이벤트를 저장한다","s":"명단에 있고 응답에 없는 선수는 결장 0점 행",
+   "g":[["LiveEventPollingScheduler",["pollStats"]],["StatIngestService",["ingest"]],
+        ["ApiFootballEventProvider",["ingestSnapshot"]]]},
+  {"k":"fail","t":"FT 스탯이 통째로 비어 있다 — 트랜잭션 롤백","s":"명단 전원이 결장 0점으로 확정되는 것을 막는다 · 상태도 안 바뀐다",
+   "r":"5분 뒤 다음 틱에 FT 분기를 다시 탄다. 응답이 계속 비면 종료되지 않은 채로 남는다",
+   "g":[["LiveEventPollingScheduler",["pollStats"]]]}],
+
+ [{"k":"out","t":"FINISHED로 바꾸고 보유량을 얼린다","s":"finishedAt = 지금 · 명단 전원의 FT 시점 보유 수량",
+   "g":[["EventIngestService",["onFullTime"]],["Fixture",["finish"]],["DividendService",["onFullTime"]]],
+   "j":"경기 종료 → 배당"}],
+]],
+
+
+["경기 종료 → 배당", "FT 처리부터 지급까지. FT 때 한 번 저장하고, 유예 하루 뒤 마지막으로 한 번 더 받아 그 값으로 지급한다.", [
+ [{"k":"out","t":"FT 처리 — 상태와 보유량을 확정한다","s":"이미 FINISHED거나 보류 중이면 아무것도 하지 않는다",
+   "g":[["EventIngestService",["onFullTime"]],["Fixture",["finish"]]]}],
+
+ [{"k":"out","t":"명단 전원의 FT 시점 보유 수량을 저장한다","s":"이 수량이 지급 기준 · 이후 매매는 배당을 바꾸지 않는다",
+   "g":[["DividendService",["onFullTime"]],["FixtureRosterService",["findRoster"]],
+        ["DividendEntitlementRepository",["save"]]]},
+  {"k":"fail","t":"명단에 없는 선수는 여기서 빠진다","s":"스탯이 저장돼 있어도 보유 수량 행이 만들어지지 않는다",
+   "r":"자동으로 채우는 경로가 없다. 이미 FINISHED면 이 단계를 다시 돌릴 수도 없다",
+   "g":[["FixtureRosterService",["findRoster"]]],
+   "j":"종료 뒤 누락 선수 보완"}],
+
+ [{"k":"live","a":"none","t":"1분마다 정산 대상을 본다","s":"마지막 확인에 실패한 경기는 5분 뒤에 다시 본다",
+   "g":[["FixtureSettlementScheduler",["tick"]]]}],
+
+ [{"k":"calc","t":"유예 하루가 지났는지 본다","s":"finishedAt + 1,440분 · 보류 중인 경기는 조회에서 빠진다",
+   "g":[["FixtureSettlementService",["findDueFixtureIds"]],["FixtureRepository",["findByStatusAndFinishedAtBefore"]]],
+   "j":"정산 보류·해제"}],
+
+ [{"k":"ext","t":"마지막 확인 — 스탯·이벤트를 한 번 더 받는다","s":"API 경기만 · 20개씩 묶어 한 번 · 경기 하나가 트랜잭션 하나 · 수기·리플레이는 건너뛴다",
+   "g":[["FixtureSettlementService",["finalCheck","finalCheckFixture"]],
+        ["ApiFootballFixtureProvider",["fetchByIds"]],["ApiFootballMatchStatProvider",["normalize"]],
+        ["StatIngestService",["ingest"]],["ApiFootballEventProvider",["ingestSnapshot"]]]},
+  {"k":"fail","t":"API 장애 · 빈 스탯 — 저장 없이 실패","s":"빈 목록을 저장하면 명단 전원이 결장 0점이 된다",
+   "r":"5분 뒤 정산 틱에 이 경기만 다시 확인한다. 성공할 때까지 FINISHED로 남는다",
+   "g":[["ApiFootballFixtureProvider",["fetchByIds"]],["StatIngestService",["ingest"]]]},
+  {"k":"fail","t":"응답이 종료 상태가 아니다 — 정산 안 함 + 알림","s":"저장도 하지 않는다 · 희귀한 경우",
+   "r":"5분 뒤 다시 확인한다. 계속 그러면 관리자가 보류로 묶고 판단한다",
+   "g":[["FixtureSettlementService",["finalCheckFixture"]],["FeedAdminAlertService",["alert"]]]},
+  {"k":"fail","t":"한도 정지 중 — 정산도 멈춘다","s":"API 경기는 확인도 정산도 건너뛴다 · 수기·리플레이는 그대로 정산된다",
+   "r":"다음 UTC 00:00에 풀리면 확인 → 정산. 배당이 최대 하루 늦어진다",
+   "g":[["APIbasedSyncService",["isRequestLimitPaused","pauseForRequestLimit"]]]}],
+
+ [{"k":"calc","t":"확인을 통과한 경기만 정산한다","s":"FINISHED가 아니면 아무것도 하지 않는다 · 보류·정산 완료는 여기서 걸러진다",
+   "g":[["FixtureSettlementService",["settleFixture"]]]}],
+
+ [{"k":"calc","t":"선수별 스탯을 읽어 점수 S를 낸다","s":"마지막 확인으로 덮은 행 · 결장은 0분 · 평점 6.500",
+   "g":[["PlayerMatchStatRepository",["findByFixtureIdAndPlayerId"]],["StatScoreCalculator",["calculateMilli"]]]},
+  {"k":"calc","t":"주당 배당을 계산한다","s":"S × w(홈·원정 중 하나) × D · 이미 지급한 선수는 건너뛴다",
+   "g":[["DividendService",["settle"]],["DividendPayoutRepository",["existsByFixtureIdAndPlayerId","save"]]]}],
+
+ [{"k":"out","t":"FT 시점 보유자에게 지급한다","s":"저장해 둔 수량 기준 · 회원 번호 순으로 락 · 주당 배당이 0이면 지급 기록만 남기고 입금·거래 기록은 건너뛴다",
+   "g":[["DividendEntitlementRepository",["findByFixtureIdAndPlayerId"]],["Wallet",["deposit"]],
+        ["AccountTransactionService",["record"]]]},
+  {"k":"fail","t":"지급 도중 예외 — 경기 전체 롤백","s":"경기 하나가 트랜잭션 하나라 절반만 지급된 상태가 남지 않는다",
+   "r":"FINISHED로 남아 다음 1분 틱에 다시 시도한다. 반복 실패하면 관리자가 보류로 묶는다",
+   "g":[["FixtureSettlementService",["settleFixture"]]]}],
+
+ [{"k":"out","t":"경기를 정산 완료로 닫는다","s":"SETTLED · 이후 자동 정산 대상에서 빠진다",
+   "g":[["Fixture",["markSettled"]]]}],
+]],
+
+
+["봇 틱", "봇 쪽 흐름의 출발점. 5초마다 활성 봇을 한 바퀴 돈다. 봇마다 스레드를 띄우거나 재우지 않는다 — 스레드 하나가 순서대로 돌고, 반응 지연은 볼 수 있는 자료를 걸러서 만든다.", [
+ [{"k":"live","t":"5초마다 깨어난다","s":"앞 회차가 끝난 뒤 5초 · 서버 기동 3초 뒤 첫 회차",
+   "g":[["BotEngine",["tick"]]]}],
+
+ [{"k":"calc","t":"① 활성 봇 목록을 읽는다","s":"ACTIVE인 봇만 · 은퇴(RETIRED)한 봇은 목록에 없다",
+   "g":[["BotConfigRepository",["findAllByStatusOrderByBotIdAsc"]]]}],
+
+ [{"k":"calc","t":"② 이번 회차에 모두가 같이 볼 자료를 한 번에 만든다",
+   "s":"현금·보유량·최근 체결가·값 이력·사건·평점·실적봇 기대치·수수료율 · 봇 수만큼 DB를 다시 읽지 않는다",
+   "g":[["BotContextFactory",["loadTickSnapshot"]],["WalletRepository",["findAllById"]],
+        ["HoldingRepository",["findByMemberIdInAndPlayerIdIn"]],["TradeRepository",["findAll"]]],
+   "j":"새 정보가 봇에게 닿기까지"},
+  {"k":"doc","t":"설계 문서와 다른 곳 — 자산을 읽는 시점",
+   "s":"문서: 봇마다 자기 주문을 취소한 직후의 가용 자산으로 계산한다. 코드: 회차가 시작될 때 한 번 읽어(잠긴 몫까지 더해) 모든 봇이 같은 값을 쓴다 · 같은 회차 앞쪽 봇의 체결로 바뀐 잔액은 뒤쪽 봇에게 반영되지 않는다",
+   "g":[["BotContextFactory",["loadTickSnapshot"]],["BotEngine",["tick"]]]}],
+
+ [{"k":"calc","t":"③ 순회 시작점을 한 칸 옮긴다","s":"같은 봇이 매번 먼저 주문해 값 우선순위를 독점하지 않게 · 무작위로 섞으면 리플레이가 재현되지 않아 쓰지 않는다",
+   "g":[["BotEngine",["tick"]]]}],
+
+ [{"k":"out","t":"④ 봇마다 자기 미체결 주문을 먼저 취소한다","s":"취소가 먼저여야 예약이 풀린 자산으로 수량을 잡는다 · 순서가 뒤집히면 호가가 깜빡인다",
+   "g":[["OrderService",["cancelActiveOrders"]],["Wallet",["releaseReserved"]],["Holding",["releaseReserved"]]]},
+  {"k":"fail","t":"⑤ 취소가 실패하면 이 봇만 이번 회차를 건너뛴다","s":"예약이 남은 자산으로 계산하면 수량이 틀어진다 · 다른 봇의 순회는 멈추지 않는다",
+   "r":"5초 뒤 회차에서 다시 취소부터 시작한다. 이번 회차에 정보를 본 것으로 기록하지도 않는다",
+   "g":[["BotEngine",["tick"]],["OrderService",["cancelActiveOrders"]]]}],
+
+ [{"k":"calc","a":"branch","q":"이 종목의 봇 세기 설정은?","e":"OFF","t":"⑥ 평가하지 않는다",
+   "s":"종목 단위 스위치 · 취소까지만 하고 넘어간다 · 봇 개개의 ACTIVE·RETIRED와는 다른 칸이다",
+   "g":[["Player",["changeBotIntensity"]],["BotEngine",["tick"]]]},
+  {"k":"calc","e":"LOW","t":"⑦ 은퇴 조건과 이번 회차 참여 여부를 본다",
+   "s":"취소로 예약을 푼 뒤라야 재고가 정말 0인지 보인다 · 재고가 0이면 RETIRED로 바꾸고 끝낸다 · 참여 회차가 아니면 평가하지 않는다",
+   "g":[["BotEngine",["isDrained","isSampledTick"]],["BotConfig",["retire"]],["MarketConfigService",["getLong"]]]},
+  {"k":"calc","e":"HIGH","t":"매 회차 평가한다","s":"수량도 줄이지 않는다",
+   "g":[["BotEngine",["tick"]]]}],
+
+ [{"k":"doc","a":"none","t":"설계 문서와 다른 곳 — 참여하지 않는 LOW 봇의 호가",
+   "s":"문서: 그 회차에 평가하지 않는 LOW 봇의 호가는 살려 둔다(취소 대상 = 이번에 평가하는 봇). 코드: 취소를 먼저 하므로 참여하지 않는 회차에도 호가가 걷힌다",
+   "g":[["BotEngine",["tick"]],["OrderService",["cancelActiveOrders"]]]},
+  {"k":"doc","t":"설계 문서와 다른 곳 — 은퇴 조건",
+   "s":"문서: 재고 0 + 활성 주문 0건 + 잠긴 현금 0을 모두 만족할 때, 시장조성봇은 제외. 코드: 재고 0 하나만 보고, 시장조성봇도 같은 판정에 들어간다",
+   "g":[["BotEngine",["isDrained"]],["BotConfig",["retire"]]]}],
+
+ [{"k":"calc","t":"⑧ 참여하는 봇에게 이번에 볼 수 있는 것만 골라 넘긴다",
+   "s":"지연이 지난 사건과 평점 한 장 · 취소 뒤 자산 · 기준값과 값 이력 · 실적봇이면 기대치",
+   "g":[["BotContextFactory",["create"]],["BotContext",[]]],
+   "j":"새 정보가 봇에게 닿기까지"}],
+
+ [{"k":"calc","t":"⑨ 전략이 주문 의도를 만든다","s":"아직 주문이 아니다 — 방향·값·수량을 담은 의도다 · 접수와 체결은 다음 단계다",
+   "g":[["BotStrategy",["evaluate"]],["OrderIntent",[]]],
+   "j":"전략 넷은 무엇을 보고 정하나"}],
+
+ [{"k":"calc","t":"⑩ LOW면 수량을 배율만큼 줄인다","s":"기본 50% · 줄인 결과가 0주면 내지 않는다(관망이지 실패가 아니다)",
+   "g":[["BotEngine",["tick"]],["MarketConfigService",["getLong"]]]},
+  {"k":"doc","t":"설계 문서와 다른 곳 — 줄여서 1주가 안 될 때",
+   "s":"문서: 1주 이상이던 주문은 max(1, 내림)으로 최소 1주를 남긴다. 코드: 내림만 하므로 1주짜리 주문은 0주가 되어 사라진다",
+   "g":[["BotEngine",["tick"]]]}],
+
+ [{"k":"out","t":"⑪ 유저와 같은 문으로 주문을 낸다","s":"봇 전용 경로는 없다 · 의도 한 건마다 한 번씩",
+   "g":[["OrderService",["placeOrder"]]],
+   "j":"주문 접수 → 체결"},
+  {"k":"fail","t":"⑫ 주문이 거절된다","s":"값 밴드 밖 · 잔액 부족 · 자전 거래 · 종목 OFF · 이 봇의 남은 의도는 계속 낸다",
+   "r":"거절 이유를 로그로 남긴다. 본 기록과 평점 기억은 되돌리지 않으므로 같은 사건에 다시 반응하지 않는다",
+   "g":[["OrderService",["placeOrder"]]]},
+  {"k":"fail","t":"⑬ 봇 하나의 평가가 예외로 끝난다","s":"그 봇만 건너뛰고 순회는 계속된다 · 주문 거절과는 다른 실패다",
+   "r":"5초 뒤 회차에서 이 봇을 다시 평가한다. 전략 이름이 잘못된 설정은 예외로 드러나 조용히 묻히지 않는다",
+   "g":[["BotEngine",["tick","resolveStrategy"]]]}],
+
+ [{"k":"live","a":"none","t":"따로 도는 것 — 10초마다 오래 걸린 봇 주문을 걷는다",
+   "s":"접수 60초가 지난 봇 주문 · 봇 틱의 마지막 단계가 아니라 별개 주기 작업이다 · 걷으면 남은 수량의 예약이 풀린다",
+   "g":[["BotOrderTtlSweeper",["tick"]],["OrderService",["cancelActiveOrders"]],
+        ["Wallet",["releaseReserved"]],["Holding",["releaseReserved"]]]}],
+]],
+
+["odds 스냅샷 → 난이도 w", "수기·리플레이는 등록과 함께 온다(없으면 등록 거부). API는 킥오프 30분 전 + FT 때 한 번 더. 체인 결과는 받음·전원 없음·예외 셋이고 결과마다 가는 곳이 다르다.", [
+ [{"k":"nu","t":"수기 — 등록 요청에 odds가 같이 온다","s":"같은 트랜잭션 · odds 없으면 등록 거부",
+   "g":[["AdminFixtureController",["registerManualFixture"]],["ManualSyncService",["registerFixture"]]]},
+  {"k":"nu","t":"리플레이 — 파일 odds 블록","s":"등록 직후 이어서 동결 · 블록 없으면 등록 거부",
+   "g":[["ReplayBasedSyncService",["prepareFromFixtureFile"]],
+        ["ReplayFixtureOddsProvider",["readFromFixtureFile"]]]},
+  {"k":"live","t":"API — 킥오프 30분 전에 받는다","s":"소속 재확인 뒤 · 이미 동결돼 있으면 건너뜀",
+   "g":[["FixturePreflightScheduler",["runPreflight"]],["APIbasedSyncService",["recheckFixture"]]],
+   "j":"경기 전 확인 — 킥오프 30분 전"}],
+
+ [{"k":"ext","t":"API 경기의 odds 체인","s":"@Order 순서로 첫 non-empty를 쓴다 · 결과는 셋 중 하나",
+   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]],["FixtureOddsProvider",["fetchPreKickoff"]],
+        ["ApiFootballFixtureOddsProvider",["fetchPreKickoff"]]]},
+  {"k":"nu","t":"비상문 — 관리자가 odds만 넣는다","s":"30분 전에 못 받은 API 경기용",
+   "g":[["AdminManualFeedController",["snapshotOdds"]]]}],
+
+ [{"k":"calc","a":"branch","q":"odds 체인 결과는?","e":"받음","t":"받음 — 아래로 진행한다","s":"구현체 하나라도 값을 주면",
+   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]]]},
+  {"k":"fail","e":"전원 없음","t":"전원 없음 — 30분 전이면 w 없이 둔다","s":"모든 구현체가 빈 응답 · 재시도 대상이 아닌 4xx도 빈 응답으로 친다",
+   "r":"어드민 알림. 경기는 SCHEDULED로 남고 폴링도 계속되지만 상태는 안 올라간다. FT 분기에서 체인이 한 번 더 돈다",
+   "g":[["FeedAdminAlertService",["alert"]],["LiveEventPollingScheduler",["pollFixture"]]]},
+  {"k":"fail","e":"예외","t":"예외 — 이번만 건너뛴다","s":"연결 오류·타임아웃·408·429·499·5xx만 예외로 친다",
+   "r":"30분 전이면 5분 뒤 재확인에서 다시. FT면 5분 뒤 다음 폴링 틱에서 다시",
+   "g":[["ApiFootballFixtureProvider",["isRetryable"]],["FixturePreflightScheduler",["scheduleRetry"]]]}],
+
+ [{"k":"out","t":"세 경로가 여기로 모인다","s":"등록과 함께 · 또는 odds만 나중에",
+   "g":[["FixtureSaveService",["register","snapshotOdds"]]]}],
+
+ [{"k":"calc","t":"북메이커 마진을 걷어낸다","s":"1/odds 셋을 확률로 · 기대 승점 비율 r",
+   "g":[["FixtureWeightCalculator",["calculate"]]]}],
+
+ [{"k":"out","t":"경기 행에 동결한다","s":"홈·원정 w · 출처 · 시각 · API 소스는 킥오프 뒤도 허용 (D36 예외)",
+   "g":[["Fixture",["snapshotOdds"]]]}],
+
+ [{"k":"calc","t":"w가 있으면 상태가 올라간다","s":"LIVE로도 FINISHED로도 갈 수 있다",
+   "g":[["APIbasedSyncService",["applyPolledStatus"]],["Fixture",["markLive"]]],
+   "j":"라이브 폴링"},
+  {"k":"calc","t":"배당에서 꺼내 쓴다","s":"홈이냐 원정이냐로 w 하나를 고른다",
+   "g":[["DividendService",["settle"]]],
+   "j":"경기 종료 → 배당"},
+  {"k":"fail","t":"FT까지 w가 없으면 — 체인 마지막 한 번","s":"받으면 FINISHED로 진행한다",
+   "r":"전원 없음이면 VOID + 어드민 알림으로 끝난다. 예외면 5분 뒤 다음 틱에 다시 FT 분기로 들어온다",
+   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]],["Fixture",["markVoid"]],["FeedAdminAlertService",["alert"]]]}],
+
+ [{"k":"nu","t":"VOID가 된 경기는 수기 odds 하나로 되살린다","s":"경기 행을 잠그고 저장과 상태 복구를 한 트랜잭션에서 한다",
+   "g":[["AdminManualFeedController",["snapshotOdds"]],["FixtureSaveService",["snapshotOddsAndRestoreVoid"]]]}],
+
+ [{"k":"calc","t":"1. 입력 — 킥오프 뒤에도 받는다","s":"수기도 API와 같은 늦은 출처 · 이미 동결된 odds는 덮지 않고 그 값을 그대로 쓴다",
+   "g":[["Fixture",["snapshotOdds"]],["FixtureSaveService",["snapshotOddsAndRestoreVoid"]]]},
+  {"k":"calc","t":"2. 저장 — 마진 제거 → w 계산 → 동결","s":"odds가 없던 경기만 여기까지 온다",
+   "g":[["FixtureSaveService",["snapshotOdds"]],["FixtureWeightCalculator",["calculate"]]]},
+  {"k":"calc","t":"3. VOID면 예정으로 되돌린다","s":"같은 트랜잭션에서 상태만 바꾼다 · VOID가 아니면 상태는 그대로",
+   "g":[["Fixture",["restoreScheduled"]]]},
+  {"k":"calc","t":"4. 재개 — 다음 폴링 틱부터","s":"조회 대상이 예정·진행 중이라 상태가 돌아와야 다시 든다",
+   "g":[["FixtureRepository",["findPollingCandidates"]]],
+   "j":"라이브 폴링"}],
+]],
+
+
+["새 정보가 봇에게 닿기까지", "사건과 평점은 들어오는 문이 다르다. 저장됐다고 봇이 바로 보는 것도 아니다 — 봇마다 볼 수 있게 되는 시각이 따로 있고, 실제로 보는 것은 그 뒤 첫 봇 실행 때다.", [
+ [{"k":"ext","t":"API·수기·리플레이가 새 정보를 준다","s":"5분 폴링 · 관리자 입력 · 리플레이 1초 틱 · 이 주기는 봇 실행 주기(5초)와 아무 상관이 없다",
+   "g":[["LiveEventPollingScheduler",["pollLiveFixtures"],"alt"],
+        ["ManualMatchStatProvider",["submitStats"]],["ReplayProvider",["tick"]]]}],
+
+ [{"k":"out","t":"골·부상 같은 사건은 DB 사건 표로 들어간다","s":"경기·선수·팀 번호가 붙는다 · 정정된 원본은 빼고 말단만 본다",
+   "g":[["EventIngestService",["ingest"]],["PlayerMatchEventRepository",["findAll"]],
+        ["BotContextFactory",["toEventSnapshot"]]]},
+  {"k":"out","t":"라이브 평점은 봇 메모리로 들어간다","s":"경기·선수·스냅샷 번호가 키 · 같은 번호가 다시 오면 처음 값만 남는다 · DB에는 남지 않는다",
+   "g":[["BotContextFactory",["updateRating"]],["LiveEventPollingScheduler",["pollStats"]]],
+   "j":"한 응답이 사건과 평점으로 갈라진다"}],
+
+ [{"k":"calc","t":"봇 실행이 담당 선수·경기와 관련된 것만 고른다","s":"담당 선수의 뉴스와, 담당 선수가 뛰는 경기의 사건 · 그 밖은 아예 보지 않는다",
+   "g":[["BotContextFactory",["create"]]]}],
+
+ [{"k":"calc","t":"볼 수 있게 되는 시각 = 받은 시각 + 기본 대기 + 추가 대기","s":"기본 대기는 전략 성향값(5·15·30·60·120초) · 추가 대기는 봇 번호와 정보 번호로 정해지는 고정값이다",
+   "g":[["BotContextFactory",["isVisible","create"]]]}],
+
+ [{"k":"calc","t":"예 — 기본 대기 15초인 봇 셋이 같은 골 소식을 받았다면","s":"추가 대기가 각각 0초·10초·25초면 받은 뒤 15초·25초·40초부터 볼 수 있다 · 실제로 보는 것은 그 시각 이후 첫 봇 실행 때다",
+   "g":[["BotContextFactory",["isVisible"]]]},
+  {"k":"calc","t":"이 추가 대기를 지터라고 부른다","s":"한 사건에 봇들이 동시에 달려들지 않게 시간에 흩는 값 · 봇마다 기다리는 스레드가 따로 있는 것이 아니라, 실행 때마다 시각만 다시 본다",
+   "g":[["BotContextFactory",["isVisible"]]]}],
+
+ [{"k":"doc","a":"none","t":"설계 문서와 다른 곳 — 추가 대기의 폭",
+   "s":"문서: 0초 이상 30초 미만(120초에서 줄인 값). 코드: JITTER_RANGE_SECONDS = 60이라 0~59초가 나온다",
+   "g":[["BotContextFactory",["create","isVisible"]]]}],
+
+ [{"k":"calc","a":"branch","q":"이 봇이 지금 이 정보를 볼 차례인가?","e":"아직 시각이 안 됐다","t":"이번 회차에는 넘기지 않는다",
+   "s":"다음 회차에 시각을 다시 본다 · 건너뛴 회차를 본 것으로 치지 않는다",
+   "g":[["BotContextFactory",["isVisible"]]]},
+  {"k":"calc","e":"이미 본 것","t":"다시 새 정보로 주지 않는다",
+   "s":"봇마다 본 사건 번호와 본 평점 키를 따로 기억한다 · 번호가 작다고 한꺼번에 버리지 않는다 — 정보마다 보이는 순서가 뒤바뀔 수 있기 때문이다",
+   "g":[["BotContextFactory",["create"]]]},
+  {"k":"out","e":"이번에 처음 본다","t":"전략에 넘기고 본 기록을 남긴다",
+   "s":"넘기는 순간 기록한다 · 뒤에서 주문이 생략되거나 거절돼도 되돌리지 않는다",
+   "g":[["BotContextFactory",["create"]],["BotVisibleEvent",[]]]}],
+
+ [{"k":"calc","a":"none","t":"이 걸러내기를 지나지 않는 입력도 있다",
+   "s":"값 이력은 실행마다 그대로 한 칸씩 쌓이고, 실적봇 기대치는 정산·뉴스 이력에서 매 회차 다시 계산된다 · 둘 다 봇별 지연·추가 대기를 거치지 않는다",
+   "g":[["BotContextFactory",["captureReferencePriceHistory","loadEsRelativeMilliMap"],"ind"]]}],
+
+ [{"k":"calc","t":"사건을 쓰는 전략은 공포형뿐이다","s":"모멘텀은 값 흐름만, 시장조성은 자기 재고만, 실적은 정산·뉴스로 만든 기대치만 본다",
+   "g":[["PanicStrategy",["evaluate","judge"]]],
+   "j":"패닉봇 — 사건과 평점이 겹칠 때"}],
+]],
+
+["장애 · 서버가 죽었다 살아날 때", "메모리에 있던 예약과 재시도 목록은 재기동에 사라지고 DB 상태만 남는다. 무엇이 자동으로 이어지고 무엇이 안 이어지는지.", [
+ [{"k":"live","t":"켜지면 동기화를 한 번 돌린다","s":"자정을 꺼진 채 넘겼어도 그날 경기가 들어온다",
+   "g":[["APIbasedSyncService",["syncUpcomingOnApplicationReady"]]],
+   "j":"매일 경기 등록"},
+  {"k":"live","t":"SCHEDULED API 경기의 30분 전 예약을 복구한다","s":"DB에서 다시 읽어 전부 잡는다",
+   "g":[["FixturePreflightScheduler",["restoreScheduledTasks"]]],
+   "j":"경기 전 확인 — 킥오프 30분 전"}],
+
+ [{"k":"calc","t":"30분 전 시각이 아직 미래","s":"그 시각에 예약한다",
+   "g":[["FixturePreflightScheduler",["schedule"]]]},
+  {"k":"calc","t":"30분 전은 지났고 킥오프는 안 지남","s":"기동 직후 바로 실행해 놓친 확인을 메운다",
+   "g":[["FixturePreflightScheduler",["schedule","runPreflight"]]]},
+  {"k":"fail","t":"킥오프가 이미 지남 — 예약하지 않는다","s":"사전 확인은 포기한다",
+   "r":"5분 폴링이 그 경기를 집는다. odds가 없으면 FT 분기에서 체인이 한 번 더 시도한다",
+   "g":[["FixtureRepository",["findPollingCandidates"]]]}],
+
+ [{"k":"live","t":"폴링이 밀린 상태를 한 번에 처리한다","s":"꺼져 있는 동안 시작했든 끝났든 첫 틱에서 따라잡는다",
+   "g":[["LiveEventPollingScheduler",["pollLiveFixtures","pollFixture"]]],
+   "j":"라이브 폴링"},
+  {"k":"calc","t":"SCHEDULED인데 API가 종료 — 바로 종료 처리","s":"같은 FT 순서를 그대로 탄다 · finishedAt은 복구 시각",
+   "g":[["Fixture",["finish"]],["EventIngestService",["onFullTime"]]]},
+  {"k":"fail","t":"w 없이 꺼졌다 살아난 경기","s":"FT 분기에서 체인을 한 번 돌린다",
+   "r":"받으면 FINISHED로 진행. 전원 없음이면 VOID + 알림. 예외면 5분 뒤 다시",
+   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]],["Fixture",["markVoid"]]]}],
+
+ [{"k":"fail","t":"안 이어지는 것 — 실패 선수 목록","s":"메모리에만 있어서 재기동에 사라진다",
+   "r":"기동 시 동기화 한 번이 전체를 다시 돌아 같은 선수를 다시 실패로 잡는다. 결과는 같아진다",
+   "g":[["APIbasedSyncService",["syncUpcomingOnApplicationReady","retryPendingPlayers"]]]},
+  {"k":"fail","t":"안 이어지는 것 — 마지막 확인 5분 대기","s":"실패 경기의 다음 시도 시각도 메모리에만 있다",
+   "r":"재기동 뒤 첫 1분 틱에 바로 다시 확인한다. 5분이 앞당겨질 뿐이다",
+   "g":[["FixtureSettlementScheduler",["tick"]]]},
+  {"k":"fail","t":"안 이어지는 것 — 한도 정지 플래그","s":"메모리 플래그라 재기동하면 풀린 것으로 보인다",
+   "r":"다시 요청해 보고 한도면 그 응답으로 다시 정지한다. 요청 한 번을 더 쓴다",
+   "g":[["APIbasedSyncService",["isRequestLimitPaused","pauseForRequestLimit"]]]}],
+
+ [{"k":"live","t":"매일 00:00이 이 경기를 다시 만나면","s":"등록·갱신 → 상태 반영 · VOID였으면 API가 시작 전·진행 중을 줄 때 되돌아온다",
+   "g":[["APIbasedSyncService",["upsertFixture","applyPolledStatus"]],["Fixture",["restoreScheduled"]]]}],
+]],
+
+
+
+["관리자가 경기·명단을 확정한다", "API가 이적을 늦게 반영하면 실제 출전 명단과 서비스 명단이 어긋난다. 뛰는 선수가 명단에서 빠지고, 심하면 경기가 지워진다. 관리자가 경기와 명단을 잡고 기존 수집으로 되돌리는 길.", [
+ [{"k":"nu","t":"어긋난 것을 알아챈다","s":"상장 선수가 뛰는데 명단에 없다 · 홈·원정이 반대로 잡혔다",
+   "g":[["FixtureListedPlayerRepository",["findByFixtureIdOrderByPlayerIdAsc"]]]},
+  {"k":"calc","t":"급소는 팀 번호 대조 한 줄","s":"선수 행의 팀 번호가 그 경기 홈·원정 번호와 정확히 같아야 명단 행이 생긴다 · 옛 팀이면 어느 쪽도 아니다",
+   "g":[["APIbasedSyncService",["rosterEntryFor"]],["Player",["updateCurrentProfile"]]]}],
+
+ [{"k":"nu","a":"branch","q":"그 경기가 이미 등록돼 있나?","e":"있다","t":"경기 번호로 지정한다 — 있으면 그 경기를 쓴다","s":"같은 경기 번호로 두 행을 만들지 않는다",
+   "g":[["FixtureRepository",["findByExternalFixtureId"]]]},
+  {"k":"nu","e":"없다","t":"없으면 그 번호로 등록한다","s":"대진·대회·팀 번호·킥오프는 API 응답에서 채운다 · API 출처로 저장돼 폴링과 30분 전 예약을 그대로 받는다",
+   "g":[["AdminFixtureController",["registerApiFootballFixture"]],["APIbasedSyncService",["registerFixture"]],
+        ["ApiFootballFixtureProvider",["fetchByIds","normalizeFixture"]],["FixtureSaveService",["register"]]]}],
+
+ [{"k":"calc","t":"킥오프가 지난 경기도 받는다","s":"예정으로 저장하고 다음 폴링이 실제 상태로 올린다 · 종료·보류·정산 완료 경기만 거부한다",
+   "g":[["APIbasedSyncService",["rejectCompletedFixture","validateRegisterRequest"]]]}],
+
+ [{"k":"nu","t":"이 경기의 배당 대상 명단을 확정한다","s":"상장 선수마다 제외·홈·원정을 고른다 · 등록 문으로 보낸 초기 명단도 같은 자리에 확정으로 들어간다",
+   "g":[["AdminManualFeedController",["registerFixtureRoster"]],["FixtureRosterService",["registerManual"]],
+        ["APIbasedSyncService",["createInitialRoster"]]]},
+  {"k":"calc","t":"확정한 홈·원정이 끝까지 쓰인다","s":"결장 행도 이 값으로 홈·원정 w를 고르고 배당도 그 w로 계산된다",
+   "g":[["StatIngestService",["ingest"]],["DividendService",["settle"]]]}],
+
+ [{"k":"nu","t":"확정 표시가 경기 행에 남는다","s":"명단 교체와 표시가 한 트랜잭션 · 종료·보류·정산 완료 경기에는 확정할 수 없다",
+   "g":[["Fixture",["confirmManualRoster"]],["FixtureRosterService",["registerManual"]]]},
+  {"k":"calc","t":"그 뒤로 자동 갱신이 명단을 건드리지 않는다","s":"매일 동기화도 30분 전 재확인도 교체만 건너뛴다 · 상태·이벤트·스탯·odds 수집은 그대로",
+   "g":[["APIbasedSyncService",["upsertFixture","recheckFixture"]]],
+   "j":"경기 전 확인 — 킥오프 30분 전"},
+  {"k":"calc","t":"정리 단계가 그 경기를 지우지도 않는다","s":"확정 경기는 명단 정리 대상에서 통째로 빠진다",
+   "g":[["APIbasedSyncService",["reconcileScheduledFixtures"]]],
+   "j":"매일 경기 등록"}],
+
+ [{"k":"calc","a":"branch","q":"지금 그 경기는 어느 시점인가?","e":"시작 전","t":"시작 전이면 — 30분 전 확인부터","s":"예약이 잡히고 소속 재확인과 odds를 거쳐 정상 폴링으로 · 상태는 다음 폴링이 정한다",
+   "g":[["FixturePreflightScheduler",["reschedule","schedule"]]],
+   "j":"경기 전 확인 — 킥오프 30분 전"},
+  {"k":"calc","e":"진행 중","t":"진행 중이면 — 다음 틱이 LIVE로 올린다","s":"그 시점까지 API가 주는 이벤트를 받고 평점을 갱신한 뒤 계속 폴링",
+   "g":[["LiveEventPollingScheduler",["pollFixture","pollStats"]],["Fixture",["markLive"]],
+        ["BotContextFactory",["updateRating"]]],
+   "j":"라이브 폴링"},
+  {"k":"calc","e":"이미 끝남","t":"이미 끝났으면 — 다음 틱이 FT 순서를 탄다","s":"종료 스탯·이벤트를 저장하고 종료 처리 · 여기서 바로 지급하지 않는다",
+   "g":[["LiveEventPollingScheduler",["pollFixture"]],["StatIngestService",["ingest"]],
+        ["EventIngestService",["onFullTime"]]],
+   "j":"라이브 폴링"}],
+
+ [{"k":"calc","a":"back","t":"어느 갈래든 유예 하루 뒤 마지막 확인 → 지급","s":"FT 뒤에 등록해도 유예를 건너뛰지 않는다",
+   "g":[["FixtureSettlementService",["findDueFixtureIds","finalCheck"]],["DividendService",["settle"]]],
+   "j":"경기 종료 → 배당"},
+  {"k":"nu","t":"odds가 없으면 비상문으로 넣는다","s":"킥오프 뒤에도 받는다 · VOID가 된 경기는 같은 문에서 예정으로 돌아온다",
+   "g":[["AdminManualFeedController",["snapshotOdds"]],["FixtureSaveService",["snapshotOddsAndRestoreVoid"]]],
+   "j":"odds 스냅샷 → 난이도 w"}],
+]],
+
+
+["종료 뒤 누락 선수 보완", "경기가 끝났는데 한 선수만 배당을 못 받았을 때. 명단 · 스탯 · 지급 준비 · 지급 기록 중 무엇이 없는지 나눠 보고, 경기 상태에 맞는 자리로 넣는다.", [
+ [{"k":"nu","t":"네 가지를 순서대로 본다","s":"명단 행 · 스탯 행 · FT 시점 보유 수량 · 지급 기록",
+   "g":[["FixtureListedPlayerRepository",["findByFixtureIdOrderByPlayerIdAsc"]],
+        ["PlayerMatchStatRepository",["findByFixtureIdAndPlayerId"]],
+        ["DividendEntitlementRepository",["findByFixtureIdAndPlayerId"]],
+        ["DividendPayoutRepository",["existsByFixtureIdAndPlayerId"]]]}],
+
+ [{"k":"calc","t":"명단 있음 · 스탯 없음 — 누락이 아니다","s":"결장 0점 행이 만들어져 0원으로 지급된 것 · 수기 스탯을 넣을 일이 아니다",
+   "g":[["StatIngestService",["ingest"]]]},
+  {"k":"calc","t":"명단·스탯 있음 · 지급 기록 없음 — 아직 정산 전이다","s":"유예 중이거나 마지막 확인이 실패해 밀린 것 · 손댈 것이 없다",
+   "g":[["FixtureSettlementService",["findDueFixtureIds"]]],
+   "j":"경기 종료 → 배당"}],
+
+ [{"k":"nu","t":"명단 없음 — 그 선수만 넣는 문이 있다","s":"경기를 다시 종료 처리하지 않는다 · 관리자가 홈·원정을 지정하고, 이미 지급된 선수면 그냥 돌아간다",
+   "g":[["AdminFixtureController",["supplementPlayer"]],["FixtureSettlementService",["supplementPlayer"]],
+        ["DividendService",["isPlayerSettled"]]]},
+  {"k":"fail","t":"저장된 스탯이 없으면 거부한다","s":"명단만 넣고 지급 준비·지급으로 넘어가지 않는다",
+   "r":"수기 스탯 입력으로 그 경기 스탯을 채운 뒤 다시 부른다",
+   "g":[["FixtureSettlementService",["supplementPlayer"]],
+        ["PlayerMatchStatRepository",["findByFixtureIdAndPlayerId"]],
+        ["AdminManualFeedController",["submitFixtureStats"]]]}],
+
+ [{"k":"calc","t":"지급 준비는 있으면 그대로, 없을 때만 만든다","s":"기존 대상 수량은 다시 계산하지 않는다 · 없으면 부르는 순간의 보유량을 FT 수량으로 삼는다",
+   "g":[["DividendService",["onFullTime"]],
+        ["DividendEntitlementRepository",["findByFixtureIdAndPlayerId"]],
+        ["HoldingRepository",["findHoldersForDividendSnapshot"]]]}],
+
+ [{"k":"calc","t":"경기가 아직 종료 상태면 정산이 알아서 집는다","s":"다음 1분 틱에 명단 전원을 다시 돈다 · 이미 지급된 선수는 건너뛴다",
+   "g":[["FixtureSettlementService",["settleFixture"]],["DividendPayoutRepository",["existsByFixtureIdAndPlayerId"]]],
+   "j":"경기 종료 → 배당"},
+  {"k":"calc","t":"이미 정산 완료면 그 선수만 지급한다","s":"경기는 SETTLED 그대로 · 중복 지급은 지급 기록 유일 제약이 막는다",
+   "g":[["FixtureSettlementService",["supplementPlayer"]],["DividendService",["settle","isPlayerSettled"]]]}],
+
+ [{"k":"calc","a":"back","t":"자동 작업과 겹쳐도 안전한 것","s":"정리 단계는 예정 경기만 보므로 종료된 경기의 보완 명단은 덮이지 않는다 · 이미 지급된 선수는 지급 기록이 있어 건너뛴다 · 같은 요청을 두 번 보내도 두 번 지급되지 않는다",
+   "g":[["APIbasedSyncService",["reconcileScheduledFixtures"]],
+        ["DividendPayoutRepository",["existsByFixtureIdAndPlayerId"]],["DividendService",["settle"]]]}],
+]],
+
+
+["주가 — 체결 → 봉 → 차트·실시간", "Player에 가격 칸은 없다. 현재가 = 최근 체결가, 전일 종가 = 확정 일봉. 체결이 커밋되면 메모리 봉과 DB 봉 두 길로 간다.", [
+ [{"k":"live","t":"체결이 난다","s":"주문 트랜잭션 안에서 TradeExecutedEvent를 낸다",
+   "g":[["MatchingEngine",["match"]]]}],
+
+ [{"k":"calc","t":"커밋된 체결만 메모리 1분봉에 넣는다","s":"AFTER_COMMIT · 롤백된 체결은 화면 봉에 안 남는다",
+   "g":[["AfterCommitTradeEventListener",["handle"]],["LiveCandleAggregator",["aggregate"]]]},
+  {"k":"out","t":"선수마다 현재 봉 + 닫힌 봉 3개만 보관","s":"다섯 번째가 생기면 제일 오래된 봉을 버린다",
+   "g":[["LiveCandleAggregator",["add","getSnapshots"]]]}],
+
+ [{"k":"out","t":"1초마다 바뀐 봉만 WebSocket으로 보낸다","s":"/topic/players/{id} · version이 바뀐 봉만",
+   "g":[["LiveCandlePublisher",["publishChangedCandles"]]]}],
+
+ [{"k":"live","t":"매분 UTC 정각 — 체결을 접어 확정 봉을 만든다","s":"1분 → 15분 → 1시간 → 1일 → 1주로 말아 올린다 · UPSERT",
+   "g":[["CandleAggregator",["aggregateRecentBuckets","aggregateRecentMinuteBuckets","rollUpRecentBuckets"]],["PriceCandleRepository",["upsert"]]]},
+  {"k":"live","t":"자정 — 보관 정책 · 첫 실행 — 백필","s":"오래된 봉 삭제 · 캔들 테이블이 비었으면 최근 체결로 채운다",
+   "g":[["CandleAggregator",["purgeExpiredCandles","backfillRecentBuckets"]],["PriceCandleRepository",["deleteOlderThan"]]]}],
+
+ [{"k":"calc","t":"차트 응답 = DB 확정 봉 + 메모리 봉","s":"선수 · 봉 굵기 · 기간",
+   "g":[["MarketQueryController",["getChartInfo"]],["ChartQueryService",["getChart"]]]},
+  {"k":"calc","t":"현재가·전일 종가는 그때그때 계산","s":"최근 체결가 없으면 상장가 · 확정 일봉 없으면 상장가",
+   "g":[["PlayerService",["getPlayer","latestDailyCloseMap"]],["TradeRepository",["findLatestByPlayerIdIn"]],
+        ["PriceCandleRepository",["findLatestDailyCloseByPlayerIdIn"]]]}],
+]],
+
+["총자산 → 일별 스냅샷 → 리더보드", "지갑 + 보유 × 최근 체결가, 예약분 포함. UTC 자정에 회원별 한 줄씩 남기고, 리더보드는 전날 마감과 지금을 비교한다 (D18).", [
+ [{"k":"live","t":"UTC 00:00에 깨어난다","s":"직전 날짜의 회원별 총자산",
+   "g":[["DailyAssetSnapshotService",["snapshotPreviousDay"]]]}],
+
+ [{"k":"calc","t":"회원별 총자산을 계산한다","s":"지갑 + 예약 현금 + 보유(예약 포함) × 최근 체결가",
+   "g":[["PortfolioValuationService",["totalAssetUnit"]],["TradeRepository",["findLatestByPlayerIdIn"]]]}],
+
+ [{"k":"out","t":"전날 마감 값으로 한 줄 저장","s":"member_daily_asset_snapshot",
+   "g":[["MemberDailyAssetSnapshotRepository",["save"]]]}],
+
+ [{"k":"calc","t":"리더보드 — 전날 마감 vs 지금","s":"시장조성 봇·관리자 제외 · 전날 값 없는 회원 제외 · 배당 순위는 DIVIDEND 거래 합",
+   "g":[["LeaderboardController",["getReturnLeaderboard","getDividendLeaderboard","getMyRanking"]],["LeaderboardService",["getLeaderboard","getMyRanking"]]]},
+  {"k":"calc","t":"내 자산 추이 — 1주·1개월·전체","s":"저장된 스냅샷을 그대로 읽는다",
+   "g":[["WalletController",["getMyAssetHistory"]],["WalletService",["getAssetHistory"]]]},
+  {"k":"calc","t":"보유 평가 · 오늘 경기 보유 종목","s":"종목별 평가금액·손익 합계",
+   "g":[["HoldingController",["getMyPortfolio","getTodayHoldingFixtures"]],["HoldingQueryService",["getMyPortfolio","getTodayHoldingFixtures"]]]}],
+]],
+
+["정산 결과·뉴스 → 봇 기대치 E[s]", "봇은 선수 기대 점수를 상장 기준선에서 시작해 정산된 경기마다 EWMA로 옮기고, 뉴스는 계수로 곱한다. 봇 틱마다 다시 접는다.", [
+ [{"k":"live","t":"봇 틱이 선수 묶음의 이력을 읽는다","s":"틱마다 처음부터 접는다 · 저장하지 않는다",
+   "g":[["BotContextFactory",["loadEsRelativeMilliMap"]]]}],
+
+ [{"k":"ext","t":"정산된 경기의 점수 S","s":"settledAt ≤ now인 경기만 · 시각 순",
+   "g":[["DividendPayoutRepository",["findSettledExpectationHistoryByPlayerIdIn"]]]},
+  {"k":"ext","t":"부상·징계·복귀 뉴스","s":"supersede 말단만 · 정정된 뉴스는 안 들어간다",
+   "g":[["PlayerMatchEventRepository",["findActiveExpectationNewsHistoryByPlayerIdIn"]]]}],
+
+ [{"k":"calc","t":"경기마다 관측값을 내고 EWMA로 옮긴다","s":"alphaBp만큼 이동 · 경기와 뉴스를 시각 순으로 접는다",
+   "g":[["BotContextFactory",["foldEsRelativeMilli"]],["BotExpectationCalculator",["observedSMilli","updateEsMilli"]]]},
+  {"k":"calc","t":"뉴스 계수를 곱한다","s":"INJURY 0.9 · SUSPENSION 0.95 · RETURN 1.05 (bot_config)",
+   "g":[["BotExpectationCalculator",["applyNewsFactorMilli"]],["BotContextFactory",["readNewsFactorMilli"]]]}],
+
+ [{"k":"calc","t":"뉴스는 그 뒤 첫 경기가 정산되면 효력이 끝난다","s":"부상 소식 뒤 한 경기를 치르면 그 경기 성적이 답이므로 계수를 더 곱하지 않는다",
+   "g":[["BotContextFactory",["foldEsRelativeMilli"]]]},
+  {"k":"calc","t":"접는 도중 하한을 지킨다","s":"0.2 밑으로는 내려가지 않는다 · 연속 악재로 기대치가 0에 붙는 것을 막는다",
+   "g":[["BotContextFactory",["foldEsRelativeMilli"]]]}],
+
+ [{"k":"calc","a":"none","t":"기대치는 상장 기준을 1.0으로 둔 상대값이다","s":"선수의 원래 기대 점수가 아니라 '상장 때 기대보다 몇 배인가'다 · 1.2면 상장 때보다 20% 잘하고 있다는 뜻",
+   "g":[["BotExpectationCalculator",["observedSMilli"]]]},
+  {"k":"calc","t":"매 회차 이력을 처음부터 다시 접는다","s":"같은 경기 영향을 회차마다 또 더하는 것이 아니다 · 저장해 두는 값도 없다",
+   "g":[["BotContextFactory",["loadEsRelativeMilliMap","esRelativeMilli"]]]}],
+
+ [{"k":"out","t":"실적봇의 적정값 계산에 넘긴다","s":"적정값 = 상장가 × 기대치",
+   "g":[["ValueInvestorStrategy",["evaluate"]],["FairValueCalculator",["fairPricePt"]]],
+   "j":"전략 넷은 무엇을 보고 정하나"}],
+]],
+
+["리플레이 재생", "관리자 개발·데모 도구. 파일 한 장에 경기·odds·명단·이벤트·평점·최종 스탯이 다 있다. 1초 틱으로 경기 분을 따라간다.", [
+ [{"k":"nu","t":"준비 — 파일에서 경기를 등록한다","s":"경기 · odds · 명단 · odds 블록 없으면 거부",
+   "g":[["AdminReplayController",["prepare"]],["ReplayBasedSyncService",["prepareFromFixtureFile"]],["ReplayFixtureFileReader",["read"]]]}],
+
+ [{"k":"nu","t":"시작 — 배속을 정한다","s":"이벤트 큐와 평점 큐를 만든다",
+   "g":[["AdminReplayController",["start"]],["ReplayProvider",["start"]],["ReplayMatchStatProvider",["readFromFixtureFile","readRatingSnapshotList"]]]}],
+
+ [{"k":"live","t":"1초마다 — 때가 된 것을 쏜다","s":"같은 분이면 평점 먼저, 이벤트 다음 · 뉴스는 시작과 동시에",
+   "g":[["ReplayProvider",["tick","isDue"]]]}],
+
+ [{"k":"calc","t":"평점 → 봇 메모리","s":"경기 분에 맞춰 인메모리 평점 맵",
+   "g":[["BotContextFactory",["updateRating"]]]},
+  {"k":"calc","t":"이벤트 → 저장","s":"API·수기와 같은 저장 경로",
+   "g":[["EventIngestService",["ingest"]]]}],
+
+ [{"k":"out","t":"두 큐가 다 비면 FT","s":"최종 스탯 저장 → 보유 스냅샷 → 55초 뒤 평점 정리",
+   "g":[["StatIngestService",["ingest"]],["EventIngestService",["onFullTime"]],["BotContextFactory",["markFixtureClosing"]]]},
+  {"k":"nu","t":"정지","s":"진행 중인 재생을 멈춘다",
+   "g":[["AdminReplayController",["stop"]],["ReplayProvider",["stop"]]]}],
+]],
+
+["수기 입력 — 게임마스터", "관리자가 REST로 직접 넣는 여섯 개의 문. 서로를 부르지 않는 독립 입력이다. 저장 경로만 API·리플레이와 같다.", [
+ [{"k":"nu","t":"경기 등록","s":"odds가 같이 와야 한다 · 없으면 거부",
+   "g":[["AdminFixtureController",["registerManualFixture"]],["ManualSyncService",["registerFixture"]],
+        ["FixtureSaveService",["register"]]]},
+  {"k":"nu","t":"배당 대상 명단","s":"명단 행만 넣는다 · 스탯을 만들지 않는다",
+   "g":[["AdminManualFeedController",["registerFixtureRoster"]],["FixtureRosterService",["register"]]]}],
+
+ [{"k":"nu","a":"none","t":"이벤트 한 건","s":"골 · 도움 · VAR …",
+   "g":[["AdminManualFeedController",["submitFixtureEvent"]],["ManualProvider",["submitEvent"]],
+        ["EventIngestService",["ingest"]]]},
+  {"k":"nu","t":"선수 뉴스 한 건","s":"경기 없는 이벤트 · 부상 · 징계 · 복귀",
+   "g":[["AdminManualFeedController",["submitPlayerNews"]],["ManualProvider",["submitNews"]]]}],
+
+ [{"k":"nu","a":"none","t":"배당률 비상 입력","s":"30분 전에 못 받은 API 경기용 · 명단·스탯과 무관하다",
+   "g":[["AdminManualFeedController",["snapshotOdds"]],["FixtureSaveService",["snapshotOdds"]]],
+   "j":"odds 스냅샷 → 난이도 w"},
+  {"k":"nu","t":"스탯·평점 스냅샷","s":"봇 평점 메모리 + player_match_stat · 명단을 고치지 않는다",
+   "g":[["AdminManualFeedController",["submitFixtureStats"]],["ManualMatchStatProvider",["submitStats"]],
+        ["StatIngestService",["ingest"]]]}],
+
+ [{"k":"out","a":"none","t":"FT 선언","s":"보유 스냅샷을 만들고 마지막 평점을 55초 보존한다",
+   "g":[["AdminManualFeedController",["finishFixture"]],["EventIngestService",["onFullTime"]],
+        ["ManualMatchStatProvider",["markFixtureClosing"]]]},
+  {"k":"fail","t":"명단을 넣어도 스탯이 생기지 않는다","s":"명단 문과 스탯 문은 서로를 부르지 않는다",
+   "r":"스탯이 필요하면 스탯 문으로 따로 넣는다. 반대로 스탯만 넣고 명단이 비어 있으면 FT 선언에서 보유 스냅샷이 만들어지지 않는다",
+   "g":[["FixtureRosterService",["register"]],["StatIngestService",["ingest"]]]}],
+]],
+
+
+["주문 정정·취소", "정정은 취소 + 새 주문이다. 남은 수량만큼 잠근 돈·주식을 풀어 준다.", [
+ [{"k":"nu","t":"유저가 정정·취소한다","s":"PATCH · DELETE",
+   "g":[["OrderController",["modifyOrder","cancelOrder"]]]}],
+
+ [{"k":"calc","t":"내 주문인지 확인한다","s":"남의 주문이면 거부",
+   "g":[["OrderService",["modifyOrder","cancelOrder","verifyOrderOwner"]]]}],
+
+ [{"k":"calc","t":"남은 수량의 예약을 푼다","s":"매수는 돈 + 수수료 · 매도는 주식",
+   "g":[["OrderService",["cancelOrderAndRelease"]],["Wallet",["releaseReserved"]],["Holding",["releaseReserved"]],["Order",["cancel"]]]}],
+
+ [{"k":"out","t":"정정이면 새 주문으로 다시 접수","s":"주문 접수 → 체결 흐름과 같은 문",
+   "g":[["OrderService",["placeOrder"]]]},
+  {"k":"live","t":"봇 주문도 같은 길","s":"TTL 만료 · 틱마다 취소",
+   "g":[["OrderService",["cancelActiveBotOrders","cancelActiveOrders"]]]}],
+]],
+
+["저자산 충전 보너스", "총자산이 기준선 아래로 떨어진 사람에게 충전해 준다. 봇은 거부한다 (D42). 지급 본문은 아직 TODO 6단계다.", [
+ [{"k":"nu","t":"유저가 보너스를 요청한다","s":"기준선 조회도 같은 컨트롤러",
+   "g":[["WalletController",["claimDailyBonus","getDailyBonusThreshold"]]]}],
+
+ [{"k":"calc","t":"기준선을 읽는다","s":"daily_bonus_threshold_pt",
+   "g":[["MarketConfigService",["getDailyBonusThresholdPt"]]]}],
+
+ [{"k":"calc","t":"자격을 본다 — 아직 TODO","s":"BOT이면 거부 → 총자산 < 기준선 · 지금은 예외만 던진다",
+   "g":[["WalletService",["claimDailyBonus"]]]}],
+
+ [{"k":"out","t":"거래 기록으로 지급 (예정)","s":"reason = DAILY_BONUS",
+   "g":[["AccountTransactionService",["record"]]]}],
+]],
+
+["회원가입·로그인·요청 인증", "가입 때 지갑과 초기 자산, 기본 관심 폴더를 같이 만든다. 이후 모든 요청은 JWT 필터를 지난다.", [
+ [{"k":"nu","t":"가입","s":"이메일 · 비밀번호는 BCrypt",
+   "g":[["AuthController",["signup"]],["AuthService",["signup"]]]}],
+
+ [{"k":"out","t":"빈 지갑 + 기본 관심 폴더","s":"한 트랜잭션",
+   "g":[["Wallet",["createEmpty"]],["WatchlistFolderRepository",["save"]]]},
+  {"k":"out","t":"초기 자산은 거래 기록으로","s":"SEED · BONUS_POOL → USER (§4.3)",
+   "g":[["AccountTransactionService",["record"]]]}],
+
+ [{"k":"nu","t":"로그인 · 재발급","s":"일반 회원 Access+Refresh · 관리자 Access만",
+   "g":[["AuthController",["login","refresh"]],["AuthService",["login","refresh"]],["JwtTokenProvider",["createAccessToken","createRefreshToken"]]]}],
+
+ [{"k":"live","t":"모든 요청 — 토큰 검사","s":"서명·만료 · memberId·role 추출",
+   "g":[["JwtAuthFilter",["doFilterInternal"]],["JwtTokenProvider",["validateAccessToken","getMemberId","getRole"]]]}],
+
+ [{"k":"nu","t":"내 정보 · 비밀번호 · 프로필 이미지","s":"JPEG·PNG만",
+   "g":[["AuthController",["getMyInfo","changePassword","uploadProfileImage"]],["AuthService",["changePassword"]],["ProfileImageService",["upload"]]]}],
+]],
+
+["정산 보류·해제", "관리자가 종료된 경기의 자동 정산을 멈추고 다시 푼다. 보류하면 정산 대상 조회에서 빠지고, 풀면 그 자리로 돌아온다.", [
+ [{"k":"nu","t":"보류한다","s":"FINISHED 경기만 · 다른 상태면 거부한다",
+   "g":[["AdminFixtureController",["holdSettlement"]],["FixtureSettlementService",["holdSettlement"]]]}],
+
+ [{"k":"out","t":"FINISHED → SETTLEMENT_HELD","s":"finishedAt은 그대로 둔다",
+   "g":[["Fixture",["holdSettlement"]]]}],
+
+ [{"k":"calc","t":"정산 대상 조회에서 빠진다","s":"1분 틱이 FINISHED만 고르기 때문 · 유예가 지나도 돌지 않는다",
+   "g":[["FixtureSettlementService",["findDueFixtureIds"]],["FixtureRepository",["findByStatusAndFinishedAtBefore"]]],
+   "j":"경기 종료 → 배당"},
+  {"k":"calc","t":"폴링도 상태를 건드리지 않는다","s":"보류·정산 완료 경기는 상태 반영에서 그냥 넘어간다",
+   "g":[["APIbasedSyncService",["applyPolledStatus"]]]}],
+
+ [{"k":"nu","t":"해제한다","s":"SETTLEMENT_HELD에서만 · 다른 상태면 거부한다",
+   "g":[["AdminFixtureController",["releaseSettlementHold"]],["FixtureSettlementService",["releaseSettlementHold"]]]}],
+
+ [{"k":"out","t":"SETTLEMENT_HELD → FINISHED","s":"종료 시각을 그대로 둔다 · 유예를 다시 세지 않는다",
+   "g":[["Fixture",["releaseSettlementHold"]]]}],
+
+ [{"k":"calc","a":"branch","q":"푼 시점에 유예 하루가 지났나?","e":"지났다","t":"다음 1분 틱이 바로 집는다",
+   "s":"보류를 오래 끌었거나 종료가 하루 넘은 경기",
+   "g":[["FixtureSettlementService",["findDueFixtureIds"]]]},
+  {"k":"calc","e":"아직 남았다","t":"남은 시간만큼 더 기다린다","s":"종료 직후에 묶었다가 금방 풀면 여기에 해당한다",
+   "g":[["FixtureRepository",["findByStatusAndFinishedAtBefore"]]]}],
+
+ [{"k":"calc","t":"다음 1분 틱의 마지막 확인부터 다시 탄다","s":"보류 전에 서 있던 자리로 돌아온다",
+   "g":[["FixtureSettlementScheduler",["tick"]],["FixtureSettlementService",["finalCheck"]]],
+   "j":"경기 종료 → 배당"}],
+]],
+
+
+["거래 기록 무결성 검증", "관리자 데모. 거래 기록을 처음부터 다시 재생해 지금 잔액·보유량과 맞는지 본다 (D14).", [
+ [{"k":"nu","t":"관리자가 검증을 요청한다","s":"GET 한 번",
+   "g":[["AdminIntegrityController",["verify"]]]}],
+
+ [{"k":"calc","t":"거래 기록을 처음부터 재생한다","s":"회원별 현금 · 보유별 주식을 누적",
+   "g":[["TransactionReplayVerifier",["verify"]],["AccountTransactionRepository",["findAll"]]]}],
+
+ [{"k":"calc","t":"지갑과 대조","s":"현금",
+   "g":[["TransactionReplayVerifier",["compareWallets"]],["WalletRepository",["findAll"]]]},
+  {"k":"calc","t":"보유와 대조","s":"주식",
+   "g":[["TransactionReplayVerifier",["compareHoldings"]],["HoldingRepository",["findAll"]]]}],
+
+ [{"k":"out","t":"보고서 — 불일치 목록 + 통화량","s":"유통량 · 누적 발행 · 누적 소각",
+   "g":[["TransactionReplayVerifier",["verify"]]]}],
+]],
+
+["상장 전 준비 데이터", "선수 상장이 읽는 대회 목록과 Opta 리그 강도는 관리자가 미리 넣는다. 선수별 봇 강도도 여기서 바꾼다.", [
+ [{"k":"nu","t":"대회 카탈로그 가져오기","s":"GET /leagues → competition 테이블",
+   "g":[["AdminPlayerController",["importCompetitions"]],["CompetitionImporter",["importCompetitions"]]]}],
+
+ [{"k":"nu","t":"Opta 스냅샷 업로드","s":"원본 CSV + 승인 crosswalk",
+   "g":[["AdminPlayerController",["importOptaSnapshot"]],["OptaSnapshotImporter",["importSnapshot","validateUploadedCsv"]]]}],
+
+ [{"k":"calc","t":"리그 강도 환산율","s":"c = clamp(0.5^(scoreGap/13), 0.2, 1.0) (D41)",
+   "g":[["LeagueStrengthCalculator",["domesticLeagueMultiplierMilli"]]]}],
+
+ [{"k":"out","t":"리그 강도 스냅샷 저장","s":"선수 상장이 이걸 읽는다",
+   "g":[["LeagueStrengthSnapshotRepository",["save"]]]}],
+
+ [{"k":"nu","t":"선수 봇 강도 변경","s":"OFF · LOW · HIGH → 봇 틱 P0가 읽는다",
+   "g":[["AdminPlayerController",["changeBotIntensity"]],["ListingService",["changeBotIntensity"]],["Player",["changeBotIntensity"]],["BotEngine",["tick"]]]}],
+]],
+
+["알림", "조회·읽음·삭제만 있다. 사건이 알림을 만드는 경로는 아직 없다 (§8).", [
+ [{"k":"nu","t":"내 알림 조회 · 안 읽은 수","s":"최신순",
+   "g":[["NotificationController",["getMyNotifications","getUnreadCount"]],["NotificationService",["getNotifications","getUnreadCount"]]]}],
+
+ [{"k":"calc","t":"소유권 확인 후 읽음·삭제","s":"남의 알림이면 거부",
+   "g":[["NotificationController",["read","delete","deleteAll"]],["NotificationService",["read","delete","deleteAll"]],["NotificationRepository",["findByIdAndMemberId"]]]}],
+
+ [{"k":"out","t":"알림을 만드는 곳 — 아직 없음","s":"체결 · FT · 배당 · 선수 상태 변경에서 만들 예정 (§8 [ ])",
+   "g":[["NotificationRepository",["save"]]]}],
+]],
+
+["시장이 한 바퀴 도는 길", "상장에서 시작해 주문·체결·배당을 지나 다시 주문 판단으로 돌아온다. 상자들은 서로를 직접 부르지 않는다 — 각자 다른 시각에 도는 독립 작업이고, 앞 단계가 남긴 값을 뒤 단계가 읽을 뿐이다. 각 상자의 → 링크로 그 단계의 상세 흐름에 들어간다.", [
+ [{"k":"nu","t":"① 선수를 종목으로 연다","s":"상장가 · 총 주식 수 · 주당 배당 단위가 여기서 영구 동결된다",
+   "g":[["ListingService",["listPlayer"]]],
+   "j":"선수 상장"}],
+
+ [{"k":"out","t":"② 봇 계정·전략 설정·초기 현금·주식을 배정한다","s":"상장과 같은 트랜잭션 · 주식은 시장조성봇 1개만 받는다",
+   "g":[["BotProvisioningService",["provision"]]],
+   "j":"상장 직후 봇 배치"}],
+
+ [{"k":"nu","t":"③ 유저가 주문한다","s":"HTTP로 한 건씩",
+   "g":[["OrderController",["placeOrder"]]]},
+  {"k":"live","t":"③ 봇이 5초마다 주문을 낸다","s":"활성 봇을 한 바퀴 돌며 각자 한두 건",
+   "g":[["BotEngine",["tick"]]],
+   "j":"봇 틱"}],
+
+ [{"k":"calc","a":"branch","q":"값이 맞는 반대편 주문이 있나?","e":"있다","t":"④ 체결된다",
+   "s":"값·접수 시각·번호 순으로 상대를 고른다",
+   "g":[["MatchingEngine",["match"]]],
+   "j":"주문 접수 → 체결"},
+  {"k":"calc","e":"없다","t":"미체결로 남는다","s":"돈·주식은 잠긴 채 대기 · 최근 체결가는 그대로다",
+   "g":[["OrderRepository",["findBestOwnOppositePrice"]]]}],
+
+ [{"k":"out","t":"⑤ 체결이 최근 체결가·현금·보유량을 바꾼다","s":"주문을 낸 것만으로는 값이 움직이지 않는다 — 체결이 나야 바뀐다",
+   "g":[["TradeSettler",["settle"]],["Wallet",["deposit"]],["Holding",["addBought"]]]}],
+
+ [{"k":"out","t":"⑥ 체결 결과가 차트와 자산 화면에 실린다","s":"커밋된 체결만 · 메모리 1분봉과 DB 확정 봉 두 길로 간다",
+   "g":[["AfterCommitTradeEventListener",["handle"]],["LiveCandlePublisher",["publishChangedCandles"]],
+        ["PortfolioValuationService",["totalAssetUnit"]]],
+   "j":"주가 — 체결 → 봉 → 차트·실시간"}],
+
+ [{"k":"live","t":"⑦ 다음 봇 실행이 바뀐 값·자산과 새 경기 정보를 읽는다","s":"5초 뒤 회차 · 경기에서 온 사건과 평점도 같은 자리에서 읽는다",
+   "g":[["BotContextFactory",["loadTickSnapshot"]]],
+   "j":"새 정보가 봇에게 닿기까지"}],
+
+ [{"k":"calc","t":"⑧ 전략 넷이 각자 다시 판단한다","s":"같은 값을 봐도 보는 재료가 달라 결론이 갈린다",
+   "g":[["ValueInvestorStrategy",["evaluate"],"alt"],["MomentumStrategy",["evaluate"]],
+        ["PanicStrategy",["evaluate"]],["MarketMakerStrategy",["evaluate"]]],
+   "j":"전략 넷은 무엇을 보고 정하나"}],
+
+ [{"k":"out","t":"⑨ 경기가 끝나면 배당받을 보유량을 적어 둔다","s":"이후에 사고팔아도 배당 대상 수량은 이때 값으로 고정된다",
+   "g":[["EventIngestService",["onFullTime"]],["DividendService",["onFullTime"]]],
+   "j":"경기 종료 → 배당"}],
+
+ [{"k":"out","t":"⑩ 정정 유예 하루 뒤 최종 성적으로 배당을 지급한다","s":"마지막 확인으로 덮은 스탯 · 점수 × 난이도 × 배당 단위",
+   "g":[["FixtureSettlementService",["finalCheck","settleFixture"]],["DividendService",["settle"]]],
+   "j":"경기 종료 → 배당"}],
+
+ [{"k":"out","t":"⑪ 배당은 보유자 지갑으로 들어간다","s":"FT 시점 수량 × 주당 배당",
+   "g":[["Wallet",["deposit"]],["AccountTransactionService",["record"]]]},
+  {"k":"calc","t":"⑪ 정산 성적은 실적봇의 다음 가치 판단에 들어간다","s":"기대치를 그 성적 쪽으로 옮긴다",
+   "g":[["BotContextFactory",["foldEsRelativeMilli"]],["BotExpectationCalculator",["updateEsMilli"]]],
+   "j":"정산 결과·뉴스 → 봇 기대치 E[s]"}],
+
+ [{"k":"calc","a":"back","t":"⑫ 바뀐 값·자산·기대치로 ③의 주문 판단이 다시 돈다","s":"여기서 한 바퀴가 닫힌다 · 경기가 없는 날에도 값과 자산만으로 이 고리는 계속 돈다",
+   "g":[["BotEngine",["tick"]]],
+   "j":"봇 틱"}],
+]],
+
+
+["상장 직후 봇 배치", "상장 트랜잭션 안에서 봇 41개가 한 번에 만들어진다. 41개가 주식을 똑같이 나눠 갖는 것이 아니다 — 주식은 시장조성봇 1개만 받고, 나머지 40개는 현금만 받는다.", [
+ [{"k":"nu","t":"상장이 끝나자마자 이어서 돈다","s":"별도 트랜잭션을 열지 않는다 · 상장이 롤백되면 봇도 함께 사라진다",
+   "g":[["ListingService",["listPlayer"]],["BotProvisioningService",["provision"]]]}],
+
+ [{"k":"out","t":"① 봇 회원 41개를 만든다","s":"시장조성 1 · 실적 16 · 모멘텀 14 · 공포 10 · 역할은 BOT이라 리더보드에서 빠진다",
+   "g":[["BotProvisioningService",["provision","botBatches"]],["MemberRepository",["saveAll"]]]}],
+
+ [{"k":"out","t":"② 계정마다 지갑과 전략 설정을 만든다","s":"빈 지갑을 만든 뒤 배정액을 넣는다 · 전략 이름과 성향값은 설정 행에 JSON으로 들어간다",
+   "g":[["Wallet",["createEmpty","deposit"]],["BotConfig",["create"]]]}],
+
+ [{"k":"out","t":"③ 시장조성봇 1개 — 국고 주식 30%와 운영 현금","s":"운영 현금 = 상장가 × 10 · 주식을 받는 봇은 이 하나뿐이다",
+   "g":[["Holding",["createEmpty","addBought"]],["BotProvisioningService",["provision"]]]}],
+
+ [{"k":"calc","t":"④ 방향성 봇 40개 — 전략 그룹별로 현금을 나눈다","s":"총액 = 상장가 × 8,200 · 실적 40% · 모멘텀 35% · 공포 25% · 나눠떨어지지 않는 나머지는 표 순서로 1단위씩",
+   "g":[["BotProvisioningService",["botBatches","provision"]]]}],
+
+ [{"k":"calc","t":"⑤ 같은 전략 안에서도 봇마다 성향값을 다르게 준다","s":"실적은 세 성향(민감도·무시 폭·주문 비중) · 모멘텀은 관찰 구간 2~5회차와 임계 0.5~1.5% · 공포는 투매 비율과 반응 대기 10·15·20초",
+   "g":[["BotProvisioningService",["paramsFor","strategyIndexes","momentumThreshold"]]]}],
+
+ [{"k":"out","t":"⑥ 자산이 어디서 왔는지 거래 기록에 남긴다","s":"국고 → 시장조성봇(주식) · 유동성 공급 계좌 → 시장조성봇(현금) · 유동성 공급 계좌 → 방향성 봇 40개(현금) 세 묶음",
+   "g":[["AccountTransactionService",["record"]]]}],
+
+ [{"k":"live","t":"⑦ 활성 봇이 5초 순회 대상에 들어간다","s":"만들 때 상태가 ACTIVE라 다음 회차부터 바로 돈다",
+   "g":[["BotConfigRepository",["findAllByStatusOrderByBotIdAsc"]],["BotEngine",["tick"]]],
+   "j":"봇 틱"}],
+
+ [{"k":"calc","t":"⑧ 처음에는 시장조성봇이 파는 쪽만 낸다","s":"재고 한도가 받은 주식 수와 같아 더 살 여유가 0이다 · 팔려서 재고가 줄면 그만큼 사는 쪽 호가도 선다",
+   "g":[["MarketMakerStrategy",["evaluate"]]],
+   "j":"전략 넷은 무엇을 보고 정하나"}],
+]],
+
+
+["평점이 오르면 얼마나 더 사나", "공포형 봇만 쓰는 두 번째 재료다. 평점이 좋아진 만큼만 더 사고, 나빠진 만큼만 더 판다. 같은 평점을 다시 봐도 또 사지는 않는다.", [
+ [{"k":"calc","t":"평점 6.0~7.5 사이에서는 평점 때문에 매매하지 않는다","s":"평범한 경기력에 반응하지 않는 구간",
+   "g":[["PanicStrategy",["evaluate"]]]}],
+
+ [{"k":"calc","t":"7.5를 넘는 0.1마다 가용 현금의 2%가 매수 예산","s":"7.8이면 세 칸 = 6%",
+   "g":[["PanicStrategy",["evaluate"]]]},
+  {"k":"calc","t":"6.0 밑으로 내려가는 0.1마다 보유량의 2%가 매도량","s":"5.7이면 세 칸 = 6%",
+   "g":[["PanicStrategy",["evaluate"]]]}],
+
+ [{"k":"calc","a":"none","t":"이미 반응한 구간은 빼고 계산한다","s":"이번 주문량 = 지금 칸 수 − 이미 낸 칸 수 · 아래는 새 경기에서 벌어지는 보통의 순서다",
+   "g":[["PanicStrategy",["evaluate"]]]}],
+
+ [{"k":"calc","t":"① 처음 본 평점이 7.8","s":"7.5보다 0.3 높다 → 세 칸 → 현금 6%를 매수 예산으로 잡는다"},
+  {"k":"calc","t":"② 같은 7.8을 다시 봐도 더 사지 않는다","s":"세 칸까지는 이미 반응했다"},
+  {"k":"calc","t":"③ 7.9를 보면 새로 오른 0.1만","s":"한 칸 = 2%"}],
+
+ [{"k":"calc","t":"④ 7.7로 내렸다가 7.8로 돌아와도 더 사지 않는다","s":"올라간 적 있는 구간이라 새로 오른 칸이 없다"},
+  {"k":"calc","t":"⑤ 파는 쪽 기억은 따로 둔다","s":"매수 기억과 매도 기억이 서로를 건드리지 않는다"},
+  {"k":"calc","t":"⑥ 새 경기가 되면 그 경기 기억을 새로 시작한다","s":"기억의 키가 (봇, 경기)라서 경기가 바뀌면 새 칸이 생긴다"}],
+
+ [{"k":"calc","a":"none","t":"이 '어디까지 봤는지 기억한 값'을 워터마크라고 부른다","s":"새 경기의 시작값은 매수 쪽 7500, 매도 쪽 6000 · 평점 7.5·6.0을 1,000배 정수로 적은 값이다",
+   "g":[["BotContext",[]]]}],
+
+ [{"k":"calc","t":"이전 기록을 꺼내고 다음 판단용 기억을 갱신한다","s":"노출된 평점으로만 전진한다",
+   "g":[["BotContextFactory",["create"]]]},
+  {"k":"calc","t":"지금 평점과 비교용 이전 기록을 함께 전달한다","s":"기억은 먼저 갱신되지만 이번 판단에 실리는 것은 갱신 전 값이다 · 전략이 계산한 뒤 다시 저장하러 돌아오는 호출은 없다",
+   "g":[["BotContext",[]]]},
+  {"k":"calc","t":"지금 칸에서 이미 본 칸을 빼 주문량을 낸다","s":"칸 수를 먼저 구한 뒤 빼야 경계에서 오차가 안 생긴다",
+   "g":[["PanicStrategy",["evaluate"]]]}],
+
+ [{"k":"calc","a":"none","t":"평점이 없으면 평점 매매도 기억 갱신도 멈춘다","s":"결장자에게 6.5를 대신 넣는 정산 쪽 규칙을 여기로 끌어오지 않는다 — 끌어오면 결장자가 매 회차 6.5로 읽힌다",
+   "g":[["PanicStrategy",["evaluate"]]]},
+  {"k":"calc","t":"주문이 생략되거나 거절돼도 본 기록은 되돌리지 않는다","s":"되돌리면 같은 평점에 매 회차 다시 발사되고, 나중에 돈이 생겼을 때 지나간 평점에 뒤늦게 반응한다",
+   "g":[["BotContextFactory",["create"]]]}],
+
+ [{"k":"doc","a":"none","t":"설계 문서와 다른 곳 — 첫 평점에 주문하지 않는 예외",
+   "s":"문서: 서버를 다시 켠 뒤 첫 평점만 기억을 세우고 주문하지 않는다(새 경기는 7500·6000에서 시작). 코드: 경기마다 첫 평점에 적용하므로, 서버가 계속 떠 있어도 새 경기의 첫 평점에는 주문이 나가지 않는다",
+   "g":[["BotContextFactory",["create"]]]}],
+
+ [{"k":"calc","a":"back","t":"사건 반응과 겹치면 한쪽이 생략된다","s":"같은 회차에 사건 주문과 평점 주문이 부딪히는 경우",
+   "g":[["PanicStrategy",["evaluate"]]],
+   "j":"패닉봇 — 사건과 평점이 겹칠 때"}],
+]],
+
+
+["패닉봇 — 사건과 평점이 겹칠 때", "공포형 봇은 두 재료를 같이 본다. 골·부상 같은 사건과 라이브 평점이다. 한 회차에 둘이 반대 방향이면 사건 쪽이 이긴다.", [
+ [{"k":"calc","t":"① 이번에 본 사건을 호재·악재·중립으로 나눈다","s":"방향별로 몇 건인지도 센다",
+   "g":[["PanicStrategy",["judge","evaluate"]]]}],
+
+ [{"k":"calc","t":"② 담당 선수 본인인지, 상대 팀인지 본다","s":"본인의 부상·퇴장·징계는 악재 · 본인의 골·도움·복귀는 호재 · 상대 팀의 골은 악재 · 팀 정보가 없으면 상대로 보지 않는다",
+   "g":[["PanicStrategy",["judge"]]]},
+  {"k":"calc","t":"③ 골 취소·득점자 변경은 원본을 보고 판정한다","s":"이름이 취소라서가 아니라, 취소된 원본이 담당 선수의 골·도움일 때만 악재다",
+   "g":[["PanicStrategy",["judge"]]]}],
+
+ [{"k":"calc","a":"branch","q":"이번 회차에 보인 사건은?","e":"악재가 하나라도 있다","t":"④ 악재 방향을 택한다",
+   "s":"같이 보인 호재는 버리고 잊는다 — 다음 회차에 되살아나지 않는다",
+   "g":[["PanicStrategy",["evaluate"]]]},
+  {"k":"calc","e":"호재만 있다","t":"안도 매수를 만든다","s":"가용 현금 × 매수 비중",
+   "g":[["PanicStrategy",["evaluate"]]]},
+  {"k":"calc","e":"없다","t":"사건 주문은 없다","s":"평점 쪽만 본다",
+   "g":[["PanicStrategy",["evaluate"]]]}],
+
+ [{"k":"calc","t":"⑤ 사건에 대한 주문을 먼저 만든다","s":"매도값 = 기준값 − 투매 비율 · 수량 = 가용 재고 × 투매 비중 · 같은 방향 사건이 여럿이면 비중을 최대 두 배까지 키운다",
+   "g":[["PanicStrategy",["evaluate"]],["OrderIntent",[]]]}],
+
+ [{"k":"calc","t":"⑥ 남은 자산으로 평점 주문을 계산한다","s":"사건 주문이 쓰고 남은 현금·재고가 평점 쪽 기준 금액이 된다",
+   "g":[["PanicStrategy",["evaluate"]]],
+   "j":"평점이 오르면 얼마나 더 사나"}],
+
+ [{"k":"calc","a":"branch","q":"사건 방향과 평점 방향이 어떻게 겹치나?","e":"악재 매도 + 평점 매수","t":"⑦ 평점 매수를 생략한다",
+   "s":"악재 직후에 사는 주문이 튀어나오지 않게",
+   "g":[["PanicStrategy",["evaluate"]]]},
+  {"k":"calc","e":"호재 매수 + 평점 매도","t":"⑧ 평점 매도를 생략한다","s":"반대쪽도 같은 규칙으로 막는다",
+   "g":[["PanicStrategy",["evaluate"]]]},
+  {"k":"calc","e":"같은 방향","t":"⑨ 사건 주문 다음에 평점 주문도 낸다","s":"한 회차에 같은 방향 두 건까지 · 선수·방향별 활성 주문 3건 한도 안이다",
+   "g":[["PanicStrategy",["evaluate"]]]}],
+
+ [{"k":"calc","t":"⑩ 매수 예산은 수수료까지 포함해 살 수 있는 최대 정수 주수로 바꾼다","s":"값 × 수량 + 올림 수수료가 예산을 넘지 않는 선",
+   "g":[["PanicStrategy",["evaluate"]],["Money",["ptToUnit","feeCeilUnit"]]]},
+  {"k":"calc","t":"⑪ 계산 결과가 0주면 그 주문만 생략한다","s":"관망이지 실패가 아니다",
+   "g":[["PanicStrategy",["evaluate"]]]}],
+
+ [{"k":"calc","a":"none","t":"생략된 평점 반응은 다음 회차에 살아나지 않는다","s":"본 기록(워터마크)은 주문을 냈는지와 무관하게 노출된 순간 이미 전진했기 때문이다",
+   "g":[["BotContextFactory",["create"]]],
+   "j":"평점이 오르면 얼마나 더 사나"}],
+
+ [{"k":"out","t":"⑫ 성공·실패는 주문 서비스가 정한다","s":"여기까지는 의도일 뿐이다",
+   "g":[["OrderService",["placeOrder"]]],
+   "j":"주문 접수 → 체결"}],
+]],
+
+
+["전략 넷은 무엇을 보고 정하나", "네 전략은 보는 재료부터 다르다. 공정가를 계산하는 것은 실적봇뿐이고, 경기 사건을 읽는 것은 공포형뿐이다. 각자 입력 → 비교 → 매수·매도·관망 → 값과 수량 순으로 정한다.", [
+ [{"k":"calc","t":"실적봇 — 정산 성적과 뉴스로 기대치를 만든다","s":"정산된 경기마다 기대치를 그 성적 쪽으로 옮기고 뉴스 계수를 곱한다",
+   "g":[["BotContextFactory",["esRelativeMilli"]],["BotExpectationCalculator",["updateEsMilli"]]],
+   "j":"정산 결과·뉴스 → 봇 기대치 E[s]"},
+  {"k":"calc","t":"적정값 = 상장가 × 기대치","s":"기대치가 없으면 적정값도 없다 — 임의 기본값을 쓰지 않고 예외로 멈춘다",
+   "g":[["FairValueCalculator",["fairPricePt"]]]},
+  {"k":"calc","t":"현재값과 비교 → 무시 폭 안이면 관망","s":"수수료보다 기대 이익이 클 때만 움직인다 · 경계값은 관망",
+   "g":[["ValueInvestorStrategy",["evaluate"]]]},
+  {"k":"calc","t":"싸면 매수 · 비싸면 매도","s":"매수값 = min(적정값, 현재값 × 1.05) · 매도값 = max(적정값, 현재값 × 0.95) · 수량은 가용 현금·보유량의 비중만큼",
+   "g":[["ValueInvestorStrategy",["evaluate"]]]}],
+
+ [{"k":"calc","t":"모멘텀봇 — 값 이력이 충분한지부터 본다","s":"관찰 구간 + 1개가 모이기 전에는 아무것도 하지 않는다 · 사건도 평점도 보지 않는다",
+   "g":[["MomentumStrategy",["evaluate"]],["BotContextFactory",["captureReferencePriceHistory"]]]},
+  {"k":"calc","t":"몇 회차 전 값과 지금 값을 비교한다","s":"관찰 구간은 봇마다 2~5회차",
+   "g":[["MomentumStrategy",["evaluate"]]]},
+  {"k":"calc","t":"변화가 기준을 넘으면 따라간다","s":"오르면 현재값 +3%로 매수 · 내리면 −3%로 매도 · 기준과 같으면 관망",
+   "g":[["MomentumStrategy",["evaluate"]]]}],
+
+ [{"k":"calc","t":"시장조성봇 — 현재값·현금·재고만 본다","s":"값이 오를지 내릴지에 대한 의견이 없다",
+   "g":[["MarketMakerStrategy",["evaluate"]]]},
+  {"k":"calc","t":"재고가 목표에서 벗어난 만큼 호가를 기울인다","s":"기울기에 한도를 둬 밴드 밖으로 나가지 않게 한다",
+   "g":[["MarketMakerStrategy",["evaluate"]]]},
+  {"k":"calc","t":"현금·재고·한도 안에서만 수량을 낸다","s":"매수 = min(호가 크기, 현금으로 살 수 있는 수량, 재고 한도 − 현재 재고) · 매도 = min(호가 크기, 재고)",
+   "g":[["MarketMakerStrategy",["evaluate"]],["Money",["ptToUnit","feeCeilUnit"]]]},
+  {"k":"calc","t":"한쪽 수량이 0이면 그쪽만 생략한다","s":"상장 직후처럼 재고가 꽉 차면 자연히 파는 쪽만 남는다",
+   "g":[["MarketMakerStrategy",["evaluate"]]]}],
+
+ [{"k":"calc","t":"공포형봇 — 사건과 평점을 본다","s":"네 전략 중 경기 사건을 읽는 것은 이 전략뿐이다",
+   "g":[["PanicStrategy",["evaluate","judge"]]],
+   "j":"패닉봇 — 사건과 평점이 겹칠 때"}],
+
+ [{"k":"out","a":"back","t":"어느 전략이든 결과는 주문 의도 목록이다","s":"수량 0이면 목록이 비고, 그것이 관망이다 · 접수와 체결은 다음 단계다",
+   "g":[["OrderIntent",[]],["BotEngine",["tick"]]],
+   "j":"주문 접수 → 체결"}],
+]],
+
+
+["봇 기억 — 언제 생기고 언제 지워지나", "봇이 기억하는 것은 대부분 메모리에만 있다. 무엇이 경기 종료로 지워지고 무엇이 서버를 껐다 켤 때 사라지는지, 지워진 뒤 무엇부터 다시 시작하는지 나눠 본다.", [
+ [{"k":"out","t":"본 사건 기록","s":"봇별 사건 번호 묶음 · 노출되는 순간 생긴다 · 경기가 끝나도 지우지 않는다 · 서버를 끄면 사라진다",
+   "g":[["BotContextFactory",["create"]]]},
+  {"k":"calc","t":"지운 뒤 — 노출 하한이 옛 사건을 막는다","s":"다시 켠 뒤에는 서버 기동 시각(봇을 다시 켰다면 그 시각) 이전에 받은 사건을 보지 않는다 · 그래서 기록이 비어도 옛 골이 한꺼번에 터지지 않는다",
+   "g":[["BotContextFactory",["create"]]]}],
+
+ [{"k":"out","t":"평점 기록과 본 평점 기록","s":"경기·선수·스냅샷 번호가 키 · 평점이 들어올 때 생긴다 · 경기가 끝나면 55초 뒤에 지운다 · VOID면 바로 지운다",
+   "g":[["BotContextFactory",["updateRating","markFixtureClosing","clearFixture"]]]},
+  {"k":"calc","t":"지운 뒤 — 그 경기 평점은 더 이상 보이지 않는다","s":"다음 경기가 생기면 그 경기 키로 새로 쌓인다",
+   "g":[["BotContextFactory",["clearExpiredClosingFixtures"]]]}],
+
+ [{"k":"out","t":"경기별 매수·매도 워터마크","s":"(봇, 경기)가 키 · 평점이 노출될 때 전진한다 · 평점 기록과 같은 시점에 지워진다",
+   "g":[["BotContextFactory",["create","clearFixture"]]]},
+  {"k":"calc","t":"지운 뒤 — 다음 경기는 7500·6000에서 다시 시작","s":"경기가 바뀌면 키가 바뀌므로 따로 초기화하는 동작이 없다",
+   "g":[["BotContextFactory",["create"]]],
+   "j":"평점이 오르면 얼마나 더 사나"}],
+
+ [{"k":"out","t":"값 이력","s":"선수별 줄 · 봇 실행마다 한 칸씩 쌓인다 · 필요한 길이(가장 긴 관찰 구간 + 1)만 남기고 버린다 · 활성 봇이 없으면 통째로 비운다",
+   "g":[["BotContextFactory",["captureReferencePriceHistory","readLookbackTicks"]]]},
+  {"k":"calc","t":"지운 뒤 — 모멘텀봇은 이력이 찰 때까지 관망","s":"빈 구간을 이어 붙여 없던 추세를 만들지 않으려는 것이다",
+   "g":[["MomentumStrategy",["evaluate"]]]}],
+
+ [{"k":"out","t":"순회 시작점","s":"엔진이 가진 숫자 하나 · 회차마다 1씩 는다 · 서버를 끄면 0으로 돌아간다",
+   "g":[["BotEngine",["tick"]]]},
+  {"k":"out","t":"DB에 남는 것 — 봇 계정·지갑·보유·전략 설정·주문","s":"서버를 껐다 켜도 그대로다 · 미체결 주문도 남아 있어 다음 회차의 취소부터 다시 걸린다",
+   "g":[["BotConfigRepository",["findAllByStatusOrderByBotIdAsc"]],["OrderService",["cancelActiveOrders"]]]}],
+
+ [{"k":"calc","a":"none","t":"경기 종료 때 평점을 바로 지우지 않는 이유","s":"마지막 평점을 아직 못 본 봇이 있다 · 종료 시각 + 55초까지 들고 있다가, 다음 봇 실행이 시작될 때 지운다",
+   "g":[["BotContextFactory",["markFixtureClosing","clearExpiredClosingFixtures"]],
+        ["LiveEventPollingScheduler",["pollFixture"]]]},
+  {"k":"calc","t":"사건 기록 제거와 같은 시점이 아니다","s":"55초는 평점 쪽 이야기다 · 본 사건 기록은 경기 종료로 지우지 않는다",
+   "g":[["BotContextFactory",["clearFixture"]]]}],
+]],
+
+["한 응답이 사건과 평점으로 갈라진다", "경기 하나의 응답 한 장이 어떻게 사건 표와 평점 기억으로 나뉘고, 다시 봇 앞에서 만나는지 예시 하나로 끝까지 따라간다. 아래 번호는 모두 설명용으로 지어낸 값이고 실제 수신 기록이 아니다.", [
+ [{"k":"nu","t":"설명용 예시 — 응답 한 장 안에 사건과 선수 스탯이 같이 온다",
+   "s":"API 경기 번호 1208039 · 우리 DB 경기 번호 900 · API 선수 번호 306 · API 팀 번호 50 · 30분 일반 득점 · 평점 7.35",
+   "x":"{\n  \"fixture\": {\"id\": 1208039},\n  \"events\": [{\n    \"time\": {\"elapsed\": 30, \"extra\": 0},\n    \"team\": {\"id\": 50},\n    \"player\": {\"id\": 306},\n    \"assist\": {\"id\": null},\n    \"type\": \"Goal\",\n    \"detail\": \"Normal Goal\"\n  }],\n  \"players\": [{\n    \"team\": {\"id\": 50},\n    \"players\": [{\n      \"player\": {\"id\": 306},\n      \"statistics\": [{\"games\": {\"rating\": \"7.35\"}}]\n    }]\n  }]\n}",
+   "g":[["ApiFootballFixtureProvider",["fetchByIds"]]]}],
+
+ [{"k":"live","t":"① 5분 폴링이 이번 회차 시각을 한 번 잡는다","s":"이 시각 하나를 이번 회차의 모든 경기·모든 선수가 같이 쓴다",
+   "x":"receivedAt          = 폴링 시작 시각\nreceivedAt.toEpochMilli()\n                    = 1789102800000",
+   "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]]],
+   "j":"라이브 폴링"}],
+
+ [{"k":"ext","t":"② 경기 번호를 묶어 응답을 받는다","s":"API 경기 번호로 조회한다 · 우리 DB 번호 900은 API가 모른다",
+   "x":"fetchByIds([\"1208039\"])\n  → Map<\"1208039\", FixtureSnapshot>",
+   "g":[["ApiFootballFixtureProvider",["fetchByIds","normalizeFixture"]]]},
+  {"k":"calc","t":"③ 응답 한 건을 FixtureSnapshot으로 바꾼다","s":"상태·대진·킥오프와 함께, 사건 목록과 선수 스탯 목록을 손대지 않은 채로 들고 간다",
+   "x":"FixtureSnapshot\n  externalFixtureId   = \"1208039\"\n  status              = LIVE\n  eventListNode       = events  (그대로)\n  playerStatListNode  = players (그대로)",
+   "g":[["ApiFootballFixtureProvider",["normalizeFixture"]],["ApiFootballFixtureData",[]]]}],
+
+ [{"k":"calc","t":"④ 경기 행을 잠그고 내부 번호로 처리한다","s":"여기서부터 우리 DB 경기 번호 900을 쓴다 · 진행 중이고 난이도 w가 동결돼 있어야 아래로 간다",
+   "x":"pollFixture(fixtureId = 900, snapshot, receivedAt)\n  fixture.getId()                = 900   (우리 DB)\n  fixture.getExternalFixtureId() = \"1208039\" (API)",
+   "g":[["LiveEventPollingScheduler",["pollFixture"]],["FixtureRepository",["findWithLockById"]],["Fixture",["markLive"]]]}],
+
+ [{"k":"calc","a":"none","t":"⑤ 같은 응답 하나에서 평점을 먼저, 사건을 다음에 처리한다","s":"API를 두 번 부르는 것도, 두 스레드가 동시에 도는 것도 아니다 · 한 트랜잭션 안의 두 줄이다 · 평점이 먼저여야 첫 사건도 올바른 팀으로 판단된다",
+   "x":"pollStats(fixture, snapshot, receivedAt, false);   // 평점 먼저\neventProvider.ingestSnapshot(900, snapshot.eventListNode());  // 사건 다음",
+   "g":[["LiveEventPollingScheduler",["pollFixture","pollStats"]],["ApiFootballEventProvider",["ingestSnapshot"]]]}],
+
+ [{"k":"calc","e":"평점 경로 — 먼저","t":"⑥ 선수·팀·평점을 읽어 StatLine으로 만든다","s":"팀 블록의 팀 번호로 홈·원정을 먼저 확정하고, 그 팀의 선수 행을 펼친다",
+   "x":"normalize() → normalizeTeam()\n\n\"7.35\" → new BigDecimal(\"7.35\")\n          .movePointRight(3)\n          .intValueExact()   = 7350\n\nStatLine\n  externalPlayerId = 306\n  externalTeamId   = 50\n  ratingMilli      = 7350",
+   "g":[["ApiFootballMatchStatProvider",["normalize","normalizeTeam","parseRatingMilli"]],["StatLine",[]]]},
+  {"k":"calc","e":"사건 경로 — 다음","t":"⑥ 사건 한 건의 필드를 읽는다","s":"배열 순서와 선수 이름은 다시 받을 때 달라질 수 있어 키 재료로 쓰지 않는다",
+   "x":"normalizeEvent(item, fixtureId = 900)\n  minute           = 30\n  extra            = \"0\"\n  teamId           = 50\n  externalPlayerId = 306\n  type             = \"Goal\"\n  detail           = \"Normal Goal\"\n  externalAssistId = null",
+   "g":[["ApiFootballEventProvider",["ingestSnapshot","normalizeEvent"]]]}],
+
+ [{"k":"calc","e":"평점 경로","t":"⑦ 이번 회차의 평점 묶음 번호를 만든다","s":"공급자 · API 경기 번호 · 이번 폴링 시각 세 조각이다",
+   "x":"\"API_FOOTBALL|\" + fixture.getExternalFixtureId()\n        + \"|\" + receivedAt.toEpochMilli()\n\n= API_FOOTBALL|1208039|1789102800000\n  └────┬────┘ └──┬──┘ └──────┬──────┘\n    공급자   API 경기 번호  이번 폴링 시각",
+   "g":[["LiveEventPollingScheduler",["pollStats"]]]},
+  {"k":"calc","e":"사건 경로","t":"⑦ 사건의 외부 식별자를 만든다","s":"필드 조합으로만 만든다 · 이 안에 폴링 시각이 들어가지 않는다 — 같은 사건을 다시 받아도 같은 문자열이 나와야 하기 때문이다",
+   "x":"EventKey.with(GOAL)\n\n= 900|30|0|50|306|Goal|Normal Goal|null|GOAL\n  │   │  │ │  │   │    │           │    └ 우리 이벤트 종류\n  │   │  │ │  │   │    │           └ 도움 선수(없으면 null)\n  │   │  │ │  │   │    └ API 상세\n  │   │  │ │  │   └ API 종류\n  │   │  │ │  └ API 선수 번호\n  │   │  │ └ API 팀 번호\n  │   │  └ 추가시간\n  │   └ 발생 분\n  └ 우리 DB 경기 번호",
+   "g":[["ApiFootballEventProvider",["normalizeEvent"]],["NormalizedEvent",[]]]}],
+
+ [{"k":"out","e":"평점 경로","t":"⑧ 선수마다 키를 만들어 메모리 평점 기억에 넣는다","s":"묶음 번호에는 선수 번호가 없다 · 같은 회차에 받은 그 경기 선수들이 같은 묶음 번호를 함께 쓰고, 선수 구분은 키의 선수 번호가 한다",
+   "x":"RatingKey                       ← 키\n  fixtureId        = 900\n  externalPlayerId = 306\n  ratingSnapshotId = \"API_FOOTBALL|1208039|1789102800000\"\n\nRatingSnapshot                  ← 값\n  externalTeamId   = 50\n  ratingMilli      = 7350\n  receivedAt       = 이번 폴링 시각\n\n이 키와 값 한 쌍이 ratingMap의 Map.Entry 하나다.\n따로 만들어지는 객체가 아니라, 맵에 담긴 짝을 부르는 이름이다.",
+   "g":[["BotContextFactory",["updateRating"]],["BotSnapshotData",[]]]},
+  {"k":"calc","e":"사건 경로","t":"⑧ 이 경기의 기존 사건과 대조한다","s":"이미 있는 외부 식별자는 새 사건이 아니다 · 정정(취소·득점자 변경)은 옛 사건을 가리키는 새 행으로 들어간다",
+   "x":"기존 활성 사건 = findActiveEventsByFixtureIdAndProvider(900, \"API_FOOTBALL\")\n신규 = 이번 응답에는 있고 기존에는 없는 externalEventId",
+   "g":[["ApiFootballEventProvider",["ingestSnapshot","resolveNewEventList"]],["PlayerMatchEventRepository",["findActiveEventsByFixtureIdAndProvider"]]]}],
+
+ [{"k":"out","e":"평점 경로","t":"⑨ 같은 키가 다시 오면 처음 값을 지킨다","s":"덮어쓰지 않는다 · 종료 뒤 정리를 기다리는 경기에는 새 평점을 아예 넣지 않는다",
+   "x":"ratingMap.putIfAbsent(key, new RatingSnapshot(50, 7350, receivedAt));",
+   "g":[["BotContextFactory",["updateRating"]]]},
+  {"k":"out","e":"사건 경로","t":"⑨ 새 사건만 DB에 저장한다","s":"저장하는 순간 DB 내부 번호가 생긴다 · 여기 적히는 시각은 폴링 시작 시각이 아니라 저장 시각이다",
+   "x":"PlayerMatchEvent\n  id              = 4871   ← DB가 매기는 내부 번호\n  provider        = \"API_FOOTBALL\"\n  externalEventId = \"900|30|0|50|306|Goal|Normal Goal|null|GOAL\"\n  fixture         = 900\n  externalPlayerId= 306\n  eventType       = GOAL\n  minute          = 30\n  receivedAt      = 저장 시각",
+   "g":[["EventIngestService",["ingest"]],["PlayerMatchEvent",[]]]}],
+
+ [{"k":"calc","a":"none","t":"사건에는 번호가 둘이고 쓰임이 다르다","s":"하나는 중복을 가리는 문자열, 하나는 봇이 추적에 쓰는 DB 번호다 · 둘을 같은 '이벤트 번호'로 묶어 부르면 안 된다",
+   "x":"externalEventId  \"900|30|0|50|306|Goal|Normal Goal|null|GOAL\"\n   → 공급자와 함께 \"이 사건을 이미 받았나\"를 가린다 (UNIQUE)\n\nPlayerMatchEvent.id  4871\n   → 봇이 본 사건을 기억하는 번호\n   → 봇별 추가 대기 = floorMod(hash(botId, 4871), 지터 폭)\n\n평점 쪽 추가 대기는 번호가 아니라 묶음 번호로 계산한다\n   → floorMod(hash(botId, \"API_FOOTBALL|1208039|1789102800000\"), 지터 폭)",
+   "g":[["EventIngestService",["ingest"]],["BotContextFactory",["create","isVisible"]]]}],
+
+ [{"k":"calc","a":"back","t":"⑩ 봇 실행에서 둘이 다시 만난다","s":"사건은 DB에서 전부 읽어 정정된 원본을 걷어내고, 평점은 메모리 기억을 그대로 복사해 간다",
+   "x":"DB의 PlayerMatchEvent ─┐\n                       ├→ loadTickSnapshot() → create() → BotContext → evaluate()\n메모리의 ratingMap ─────┘",
+   "g":[["BotContextFactory",["loadTickSnapshot","create"]],["PlayerMatchEventRepository",["findAll"]]],
+   "j":"봇 틱"}],
+
+ [{"k":"calc","t":"⑪ 모였다고 모든 봇에게 바로 가는 것은 아니다","s":"봇마다 담당 선수가 다르고, 볼 수 있게 되는 시각도 다르다 · 아래는 평점 한 장을 고르는 순서다",
+   "x":"① 담당 선수 306의 평점 항목만 남긴다\n② 이 봇이 이미 본 키는 뺀다\n③ 수신 시각 + 기본 대기 + 추가 대기가 지난 것만 남긴다\n④ 남은 것 중 가장 먼저 수신된 한 장을 고른다\n⑤ 수신 시각이 같으면 묶음 번호 문자열 순서로 고른다\n⑥ 남은 것이 없으면 이번에 전달할 평점은 없다",
+   "g":[["BotContextFactory",["create","isVisible"]]]},
+  {"k":"out","t":"⑫ 고른 한 장을 본 기록에 넣고 전략에 넘긴다","s":"이번 평점과, 비교에 쓸 이전 기록(워터마크)을 함께 넘긴다",
+   "x":"seenRatingKeySet.add(key)\nBotContext\n  ratingMilli        = 7350\n  buyWatermarkMilli  = 7500  (새 경기 시작값)\n  sellWatermarkMilli = 6000",
+   "g":[["BotContextFactory",["create"]],["BotContext",[]]],
+   "j":"평점이 오르면 얼마나 더 사나"}],
+
+ [{"k":"calc","a":"none","t":"보조 — 옛 경로로 들어온 평점","s":"묶음 번호 없이 들어오던 시절의 값은 키에 legacy가 붙는다 · 이 값은 본 기록에서 빼지 않고 본 기록에 넣지도 않는다 · 위 API 경로의 중복 처리와 섞어 읽지 않는다",
+   "x":"ratingSnapshotId = \"legacy|900|306|<수신 밀리초>\"",
+   "g":[["BotContextFactory",["updateRating"]]]}],
+
+ [{"k":"live","a":"none","t":"두 번째 장면 — 5분 뒤 같은 내용을 다시 받는다","s":"골도 그대로, 평점도 7.35 그대로라고 하자 · 이번 회차 시각만 바뀐다",
+   "x":"receivedAt.toEpochMilli() = 1789103100000",
+   "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]]]}],
+
+ [{"k":"calc","e":"평점 경로","t":"평점 — 새 기록으로 보관된다","s":"묶음 번호에 폴링 시각이 들어 있어 키가 달라진다 · 값이 같아도 다른 한 장이다",
+   "x":"API_FOOTBALL|1208039|1789103100000\n\nRatingKey(900, 306, 위 묶음 번호) → 새 Map.Entry",
+   "g":[["LiveEventPollingScheduler",["pollStats"]],["BotContextFactory",["updateRating"]]]},
+  {"k":"calc","e":"사건 경로","t":"사건 — 같은 사건이라 추가되지 않는다","s":"구성 필드가 같으니 외부 식별자도 같다 · 기존 대조에서 신규가 아니고, 저장 직전 검사도 한 번 더 막는다",
+   "x":"900|30|0|50|306|Goal|Normal Goal|null|GOAL   ← 첫 번째와 같은 문자열\n\nexistsByProviderAndExternalEventId(...) = true → 무시",
+   "g":[["ApiFootballEventProvider",["resolveNewEventList"]],["EventIngestService",["ingest"]],
+        ["PlayerMatchEventRepository",["existsByProviderAndExternalEventId"]]]}],
+
+ [{"k":"calc","a":"none","t":"새 평점 기록이 생겼다고 새 주문이 나오는 것은 아니다","s":"네 가지는 서로 다른 사건이다 · 이 예시의 7.35는 아무 반응도 하지 않는 구간이다",
+   "x":"새 기록으로 저장됨   ratingMap에 새 Map.Entry가 생겼다\n      ↓\n봇이 볼 시간이 됨    수신 시각 + 기본 대기 + 추가 대기가 지났다\n      ↓\n봇이 판단함          전략이 이 평점으로 계산했다\n      ↓\n필요할 때 주문함     7350은 6000~7500 무반응 구간이라 이번엔 주문 없음\n                     (반응 구간이어도 이미 반응한 칸이면 워터마크가 막는다)",
+   "g":[["PanicStrategy",["evaluate"]],["BotContextFactory",["create"]]],
+   "j":"평점이 오르면 얼마나 더 사나"}],
+]],
+
+
+]
+
+
+# 사이드바 분류 — [분류 이름, [흐름 제목, ...]]. 여기 없는 흐름은 "기타"로 들어간다
+GROUPS = [
+ ["전체", ["시장이 한 바퀴 도는 길", "경기 하나가 배당까지 — 전체 흐름"]],
+ ["경기 · 데이터 수집", ["매일 경기 등록", "경기 전 확인 — 킥오프 30분 전", "odds 스냅샷 → 난이도 w",
+   "라이브 폴링", "리플레이 재생", "수기 입력 — 게임마스터"]],
+ ["정산 · 배당", ["경기 종료 → 배당", "정산 보류·해제"]],
+ ["관리자 개입", ["관리자가 경기·명단을 확정한다", "종료 뒤 누락 선수 보완"]],
+ ["장애 · 복구", ["장애 · 서버가 죽었다 살아날 때"]],
+ ["시장 · 주문 · 주가", ["주문 접수 → 체결", "주문 정정·취소", "주가 — 체결 → 봉 → 차트·실시간"]],
+ ["봇", ["봇 틱", "새 정보가 봇에게 닿기까지", "한 응답이 사건과 평점으로 갈라진다", "전략 넷은 무엇을 보고 정하나",
+   "평점이 오르면 얼마나 더 사나", "패닉봇 — 사건과 평점이 겹칠 때",
+   "정산 결과·뉴스 → 봇 기대치 E[s]", "봇 기억 — 언제 생기고 언제 지워지나"]],
+ ["선수 · 상장", ["상장 전 준비 데이터", "선수 상장", "상장 직후 봇 배치"]],
+ ["회원 · 자산 · 운영", ["회원가입·로그인·요청 인증", "총자산 → 일별 스냅샷 → 리더보드",
+   "저자산 충전 보너스", "알림", "거래 기록 무결성 검증"]],
+]

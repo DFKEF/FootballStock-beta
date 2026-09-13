@@ -228,7 +228,7 @@ class EventIngestServiceTest {
             // given — onFullTime javadoc: "이미 FINISHED면 무시"
             Fixture finished = mock(Fixture.class);
             when(finished.getStatus()).thenReturn(FixtureStatus.FINISHED);
-            when(fixtureRepository.findById(1L)).thenReturn(Optional.of(finished));
+            when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(finished));
 
             // when — 예외 없이 무시
             assertDoesNotThrow(() -> service.onFullTime(1L));
@@ -243,7 +243,7 @@ class EventIngestServiceTest {
         void fullTimeWhileSettlementHeldIsIgnored() {
             Fixture held = mock(Fixture.class);
             when(held.getStatus()).thenReturn(FixtureStatus.SETTLEMENT_HELD);
-            when(fixtureRepository.findById(1L)).thenReturn(Optional.of(held));
+            when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(held));
 
             assertDoesNotThrow(() -> service.onFullTime(1L));
 
@@ -257,7 +257,7 @@ class EventIngestServiceTest {
             // given — 진행 중이던 경기
             Fixture live = mock(Fixture.class);
             when(live.getStatus()).thenReturn(FixtureStatus.LIVE);
-            when(fixtureRepository.findById(1L)).thenReturn(Optional.of(live));
+            when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(live));
             var firstRosterEntry = mock(com.dfkef.footballstock.feed.domain.FixtureListedPlayer.class);
             var secondRosterEntry = mock(com.dfkef.footballstock.feed.domain.FixtureListedPlayer.class);
             when(firstRosterEntry.getPlayerId()).thenReturn(7L);

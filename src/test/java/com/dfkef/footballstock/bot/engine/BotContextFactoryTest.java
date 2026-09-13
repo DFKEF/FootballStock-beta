@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.bot.engine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -28,11 +29,11 @@ import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingSnapshot;
 import com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -53,6 +54,25 @@ class BotContextFactoryTest {
     private final HoldingRepository holdingRepository = mock(HoldingRepository.class);
     private final WalletRepository walletRepository = mock(WalletRepository.class);
     private final MarketConfigService marketConfigService = mock(MarketConfigService.class);
+    private final Clock clock = mock(Clock.class);
+    private BotContextFactory factory;
+
+    @BeforeEach
+    void setUp() {
+        when(clock.instant()).thenReturn(STARTED_AT);
+        factory = new BotContextFactory(
+                eventRepository,
+                dividendPayoutRepository,
+                tradeRepository,
+                holdingRepository,
+                walletRepository,
+                marketConfigService,
+                new BotExpectationCalculator(),
+                new ObjectMapper(),
+                clock
+        );
+        factory.initialize();
+    }
 
     @Test
     @DisplayName("예약분을 포함한 총 현금과 총 보유량을 BotContext에 담는다")
@@ -73,7 +93,6 @@ class BotContextFactoryTest {
         when(holding.getQuantity()).thenReturn(30L);
         when(holding.getLockedQuantity()).thenReturn(10L);
 
-        BotContextFactory factory = factory();
         BotContext context = factory.create(botConfig, factory.loadTickSnapshot(List.of(botConfig)));
 
         assertEquals(408_000_000L, context.availableBalanceUnit());
@@ -111,7 +130,6 @@ class BotContextFactoryTest {
         when(eventRepository.findAll()).thenReturn(List.of());
         stubWallet();
 
-        BotContextFactory factory = factory();
         TickSnapshot snapshot = factory.loadTickSnapshot(List.of(botConfig));
         BotContext context = factory.create(botConfig, snapshot);
 
@@ -138,7 +156,6 @@ class BotContextFactoryTest {
         when(eventRepository.findAll()).thenReturn(List.of());
         stubWallet();
 
-        BotContextFactory factory = factory();
         factory.loadTickSnapshot(List.of(botConfig));
         TickSnapshot secondTick = factory.loadTickSnapshot(List.of(botConfig));
 
@@ -159,7 +176,7 @@ class BotContextFactoryTest {
         EventSnapshot news = event(
                 3L, null, PLAYER_ID, EventType.INJURY, EXTERNAL_PLAYER_ID, null, STARTED_AT);
 
-        BotContext context = factory().create(
+        BotContext context = factory.create(
                 botConfig,
                 snapshot(STARTED_AT.plusSeconds(300), List.of(ownEvent, teammateEvent, news), Map.of())
         );
@@ -175,7 +192,6 @@ class BotContextFactoryTest {
     @DisplayName("한 번 노출한 이벤트는 다음 틱에 다시 노출하지 않는다")
     void excludesSeenEventFromNextTick() {
         BotConfig botConfig = botConfig(null);
-        BotContextFactory factory = factory();
         TickSnapshot snapshot = snapshot(
                 STARTED_AT.plusSeconds(300),
                 List.of(event(1L, null, PLAYER_ID, EventType.INJURY,
@@ -194,7 +210,6 @@ class BotContextFactoryTest {
     void keepsSeenEventsSeparateForEachBot() {
         BotConfig firstBot = botConfig(BOT_ID, null, 0L);
         BotConfig secondBot = botConfig(OTHER_BOT_ID, null, 0L);
-        BotContextFactory factory = factory();
         TickSnapshot snapshot = new TickSnapshot(
                 STARTED_AT.plusSeconds(300),
                 Map.of(
@@ -230,7 +245,7 @@ class BotContextFactoryTest {
                         EXTERNAL_PLAYER_ID, null, STARTED_AT.plusSeconds(60))
         );
 
-        BotContext context = factory().create(
+        BotContext context = factory.create(
                 botConfig,
                 snapshot(STARTED_AT.plusSeconds(300), events, Map.of())
         );
@@ -251,7 +266,7 @@ class BotContextFactoryTest {
                         EXTERNAL_PLAYER_ID, null, STARTED_AT)
         );
 
-        BotContext context = factory().create(
+        BotContext context = factory.create(
                 botConfig,
                 snapshot(STARTED_AT.plusSeconds(300), events, Map.of())
         );
@@ -265,7 +280,6 @@ class BotContextFactoryTest {
     @DisplayName("이벤트는 반응 지연과 결정론적 지터가 모두 지난 뒤 노출한다")
     void appliesReactionLatencyBeforeExposure() {
         BotConfig botConfig = botConfig(BOT_ID, null, 30L);
-        BotContextFactory factory = factory();
         List<EventSnapshot> events = List.of(
                 event(1L, null, PLAYER_ID, EventType.INJURY,
                         EXTERNAL_PLAYER_ID, null, STARTED_AT)
@@ -291,11 +305,11 @@ class BotContextFactoryTest {
     void suppliesLatestRatingAndFixtureTeam() {
         BotConfig botConfig = botConfig(null);
         Map<RatingKey, RatingSnapshot> ratings = Map.of(
-                new RatingKey(900L, EXTERNAL_PLAYER_ID),
+                new RatingKey(900L, EXTERNAL_PLAYER_ID, "snapshot-1"),
                 new RatingSnapshot(50L, 8_100, STARTED_AT.plusSeconds(1))
         );
 
-        BotContext context = factory().create(
+        BotContext context = factory.create(
                 botConfig,
                 snapshot(STARTED_AT.plusSeconds(300), List.of(), ratings)
         );
@@ -305,9 +319,84 @@ class BotContextFactoryTest {
     }
 
     @Test
+    @DisplayName("같은 스냅샷은 봇별로 한 번만 소비하고 다른 ID의 같은 평점은 다시 소비한다")
+    void consumesEachRatingSnapshotOncePerBot() {
+        BotConfig firstBot = botConfig(null);
+        BotConfig secondBot = botConfig(OTHER_BOT_ID, null, 0L);
+        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_350, "snapshot-1", STARTED_AT);
+        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 9_000, "snapshot-1", STARTED_AT);
+        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_350, "snapshot-2", STARTED_AT.plusSeconds(1));
+
+        Map<RatingKey, RatingSnapshot> ratings = factory.loadTickSnapshot(List.of()).ratingMap();
+        TickSnapshot snapshot = new TickSnapshot(
+                STARTED_AT.plusSeconds(300),
+                Map.of(BOT_ID, new AssetSnapshot(100_000L, 0L),
+                        OTHER_BOT_ID, new AssetSnapshot(100_000L, 0L)),
+                Map.of(), Map.of(), Map.of(PLAYER_ID, LISTING_PRICE_PT), List.of(), Map.of(), ratings, 0);
+
+        assertEquals(2, ratings.size());
+        for (BotConfig botConfig : List.of(firstBot, secondBot)) {
+            assertEquals(7_350, factory.create(botConfig, snapshot).ratingMilli());
+            assertEquals(7_350, factory.create(botConfig, snapshot).ratingMilli());
+            assertNull(factory.create(botConfig, snapshot).ratingMilli());
+        }
+    }
+
+    @Test
+    @DisplayName("FT 평점을 55초 뒤에도 보존해 느린 봇이 지연 후 한 번 읽는다")
+    void retainsClosingRatingForDelayedBot() {
+        BotConfig botConfig = botConfig(BOT_ID, null, 120L);
+        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_180, "final", STARTED_AT);
+        factory.markFixtureClosing(900L, STARTED_AT);
+
+        // 기존 삭제 시각에 틱을 돌려도, 아직 못 본 마지막 평점이 사라지면 안 된다.
+        when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(55));
+        TickSnapshot waiting = factory.loadTickSnapshot(List.of());
+        assertNull(factory.create(botConfig,
+                snapshot(waiting.now(), List.of(), waiting.ratingMap())).ratingMilli());
+
+        // 최대 기본 지연 120초 + 지터 59초 이후의 실행에서도 마지막 평점을 읽는다.
+        when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(185));
+        TickSnapshot loaded = factory.loadTickSnapshot(List.of());
+        TickSnapshot visible = snapshot(loaded.now(), List.of(), loaded.ratingMap());
+        assertEquals(7_180, factory.create(botConfig, visible).ratingMilli());
+        assertNull(factory.create(botConfig, visible).ratingMilli());
+    }
+
+    @Test
+    @DisplayName("종료 평점은 5분 경계에서만 정리하고 LIVE 경기의 평점은 유지한다")
+    void clearsClosingRatingAfterFiveMinutes() {
+        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_180, "final", STARTED_AT);
+        factory.updateRating(901L, EXTERNAL_PLAYER_ID, 50L, 7_500, "live", STARTED_AT);
+        factory.markFixtureClosing(900L, STARTED_AT);
+        // 중복 종료 신호로 최초 보존 만료 시각이 뒤로 밀리지 않는다.
+        factory.markFixtureClosing(900L, STARTED_AT.plusSeconds(100));
+
+        when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(299));
+        assertEquals(2, factory.loadTickSnapshot(List.of()).ratingMap().size());
+
+        when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(300));
+        assertEquals(Set.of(new RatingKey(901L, EXTERNAL_PLAYER_ID, "live")),
+                factory.loadTickSnapshot(List.of()).ratingMap().keySet());
+    }
+
+    @Test
+    @DisplayName("종료 대기 중에는 새 평점을 추가하지 않고 마지막 수신값만 유지한다")
+    void rejectsNewRatingWhileClosing() {
+        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_180, "final", STARTED_AT);
+        factory.markFixtureClosing(900L, STARTED_AT);
+        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 9_000, "late", STARTED_AT.plusSeconds(60));
+
+        when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(120));
+        assertEquals(Map.of(new RatingKey(900L, EXTERNAL_PLAYER_ID, "final"),
+                        new RatingSnapshot(50L, 7_180, STARTED_AT)),
+                factory.loadTickSnapshot(List.of()).ratingMap());
+    }
+
+    @Test
     @DisplayName("담당 선수 ID와 초기 평점 워터마크를 전달한다")
     void suppliesInitialRatingWatermarks() {
-        BotContext context = factory().create(botConfig(null),
+        BotContext context = factory.create(botConfig(null),
                 snapshot(STARTED_AT, List.of(), Map.of()));
 
         assertEquals(EXTERNAL_PLAYER_ID, context.externalPlayerId());
@@ -319,16 +408,14 @@ class BotContextFactoryTest {
     @DisplayName("현재 평점은 다음 Context의 워터마크로 전진한다")
     void suppliesPreviousRatingWatermarks() {
         BotConfig botConfig = botConfig(null);
-        BotContextFactory factory = factory();
-
-        factory.create(botConfig, snapshot(STARTED_AT, List.of(), rating(7_800)));
+        factory.create(botConfig, snapshot(STARTED_AT.plusSeconds(300), List.of(), rating("snapshot-1", 7_800)));
         BotContext afterBuy = factory.create(
-                botConfig, snapshot(STARTED_AT, List.of(), rating(5_500)));
+                botConfig, snapshot(STARTED_AT.plusSeconds(300), List.of(), rating("snapshot-2", 5_500)));
         BotContext afterSell = factory.create(
-                botConfig, snapshot(STARTED_AT, List.of(), rating(7_900)));
+                botConfig, snapshot(STARTED_AT.plusSeconds(300), List.of(), rating("snapshot-3", 7_900)));
 
         assertEquals(7_800, afterBuy.buyWatermarkMilli());
-        assertEquals(6_000, afterBuy.sellWatermarkMilli());
+        assertEquals(7_800, afterBuy.sellWatermarkMilli());
         assertEquals(7_800, afterSell.buyWatermarkMilli());
         assertEquals(5_500, afterSell.sellWatermarkMilli());
     }
@@ -337,7 +424,6 @@ class BotContextFactoryTest {
     @DisplayName("지터 때문에 늦게 풀린 앞선 이벤트도 다음 틱에서 유실 없이 노출한다")
     void exposesEarlierEventAfterLaterEventWhenJitterReversesOrder() {
         BotConfig botConfig = botConfig(null);
-        BotContextFactory factory = factory();
         List<EventSnapshot> events = List.of(
                 event(1L, null, PLAYER_ID, EventType.GOAL,
                         EXTERNAL_PLAYER_ID, null, STARTED_AT),
@@ -383,7 +469,6 @@ class BotContextFactoryTest {
         when(eventRepository.findAll()).thenReturn(List.of(original, cancellation));
         stubWallet();
 
-        BotContextFactory factory = factory();
         TickSnapshot loaded = factory.loadTickSnapshot(List.of(botConfig));
         BotContext context = factory.create(botConfig, new TickSnapshot(
                 STARTED_AT.plusSeconds(300),
@@ -397,20 +482,6 @@ class BotContextFactoryTest {
                         12L, EventType.VAR_CANCEL, EXTERNAL_PLAYER_ID, null,
                         EventType.GOAL, 999L)),
                 context.visibleEvents()
-        );
-    }
-
-    private BotContextFactory factory() {
-        return new BotContextFactory(
-                eventRepository,
-                dividendPayoutRepository,
-                tradeRepository,
-                holdingRepository,
-                walletRepository,
-                marketConfigService,
-                new BotExpectationCalculator(),
-                new ObjectMapper(),
-                Clock.fixed(STARTED_AT, ZoneOffset.UTC)
         );
     }
 
@@ -456,10 +527,11 @@ class BotContextFactoryTest {
     }
 
     private static Map<RatingKey, RatingSnapshot> rating(
+            String ratingSnapshotId,
             int ratingMilli
     ) {
         return Map.of(
-                new RatingKey(900L, EXTERNAL_PLAYER_ID),
+                new RatingKey(900L, EXTERNAL_PLAYER_ID, ratingSnapshotId),
                 new RatingSnapshot(50L, ratingMilli, STARTED_AT)
         );
     }

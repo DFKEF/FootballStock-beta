@@ -125,6 +125,32 @@ class ReplayProviderTest {
         verify(botContextFactory).markFixtureClosing(1L, NOW);
     }
 
+    @Test
+    @DisplayName("리플레이 JSON의 서로 다른 평점 스냅샷 ID를 각각 한 번 공급한다")
+    void forwardsExplicitSnapshotIdsFromReplayJson() {
+        tools.jackson.databind.node.ObjectNode root =
+                (tools.jackson.databind.node.ObjectNode) replayFixture("");
+        tools.jackson.databind.node.ArrayNode snapshots = root.putArray("ratingSnapshots");
+        for (int index = 1; index <= 2; index++) {
+            tools.jackson.databind.node.ObjectNode snapshot = snapshots.addObject();
+            snapshot.put("ratingSnapshotId", "replay-" + index);
+            snapshot.put("minute", 0);
+            snapshot.set("stats", root.path("stats"));
+        }
+        when(fixtureFileReader.read("1208037.json")).thenReturn(root);
+        ReplayMatchStatProvider realMatchStatProvider = new ReplayMatchStatProvider(fixtureFileReader);
+        provider = new ReplayProvider(fixtureRepository, eventIngestService, statIngestService,
+                realMatchStatProvider, botContextFactory, fixtureFileReader, Clock.fixed(NOW, ZoneOffset.UTC));
+
+        provider.start(1L, 30);
+        provider.tick();
+        provider.tick();
+
+        verify(botContextFactory, times(1)).updateRating(1L, 276L, 50L, 8_100, "replay-1", NOW);
+        verify(botContextFactory, times(1)).updateRating(1L, 276L, 50L, 8_100, "replay-2", NOW);
+        verify(eventIngestService, times(1)).onFullTime(1L);
+    }
+
     private tools.jackson.databind.JsonNode replayFixture(String events) {
         return new ObjectMapper().readTree("""
                 {

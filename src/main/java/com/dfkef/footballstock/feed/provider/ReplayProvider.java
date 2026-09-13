@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -59,6 +60,10 @@ public class ReplayProvider implements MatchEventProvider {
     private final BotContextFactory botContextFactory;
     private final ReplayFixtureFileReader fixtureFileReader;
     private final Clock clock;
+
+    private final SimpMessagingTemplate messagingTemplate;
+    private static final String DESTINATION_PREFIX = "/topic/admin/fixture/";
+    private static final String DESTINATION_SUFFIX = "/replay";
 
     /** 재생 틱 주기(ms). 30배속이면 경기 1분이 2초라 이 주기로 충분하다. */
     private static final long TICK_MILLIS = 1_000L;
@@ -256,5 +261,10 @@ public class ReplayProvider implements MatchEventProvider {
             throw new IllegalStateException("Replay event field is missing: " + fieldName);
         }
         return value;
+    }
+
+    private void publishMinutes(long fixtureId, int minutes) {
+        String destination = DESTINATION_PREFIX + fixtureId + DESTINATION_SUFFIX;
+        messagingTemplate.convertAndSend(destination, minutes);
     }
 }

@@ -156,9 +156,13 @@ class OrderServiceTest {
             walletWithBalance(2_000_000L);
             Order persisted = mock(Order.class);
             when(persisted.getId()).thenReturn(7L);
+            when(persisted.getPlayer()).thenReturn(player);
+            when(persisted.getSide()).thenReturn(OrderSide.BUY);
+            when(persisted.getPrice()).thenReturn(1_000L);
             when(persisted.getStatus()).thenReturn(OrderStatus.NEW);
             when(persisted.getQuantity()).thenReturn(1L);
             when(persisted.getRemainingQuantity()).thenReturn(1L);
+            when(persisted.getCreatedAt()).thenReturn(FIXED_NOW);
             when(orderRepository.save(any(Order.class))).thenReturn(persisted);
             when(matchingEngine.match(any(Order.class))).thenReturn(List.of());
 
@@ -213,16 +217,20 @@ class OrderServiceTest {
         @DisplayName("정상 접수: 잔액이 정확히 예약 필요액이면 접수 — NEW로 INSERT, 밴드 검증 위임, 매칭 호출")
         void acceptsWhenBalanceExactlyCoversReservation() {
             // given — 예약 필요액과 정확히 같은 잔액 11,027,500 unit (경계의 통과 쪽)
-            listedPlayer();
+            Player player = listedPlayer();
             Wallet wallet = walletWithBalance(11_027_500L);
 
             // save는 id가 채워진 영속 인스턴스를 돌려준다(JPA 관례) — 서비스는 반환
             // 인스턴스를 써야 한다. 원본 인스턴스의 id는 null이라 응답을 못 만든다.
             Order persisted = mock(Order.class);
             when(persisted.getId()).thenReturn(7L);
+            when(persisted.getPlayer()).thenReturn(player);
+            when(persisted.getSide()).thenReturn(OrderSide.BUY);
+            when(persisted.getPrice()).thenReturn(1_100L);
             when(persisted.getStatus()).thenReturn(OrderStatus.NEW);
             when(persisted.getQuantity()).thenReturn(10L);
             when(persisted.getRemainingQuantity()).thenReturn(10L);
+            when(persisted.getCreatedAt()).thenReturn(FIXED_NOW);
             when(orderRepository.save(any(Order.class))).thenReturn(persisted);
             when(matchingEngine.match(any(Order.class))).thenReturn(List.of());   // 반대편 호가 없음
 
@@ -562,7 +570,7 @@ class OrderServiceTest {
         @DisplayName("주문이 있으면 체결 수량과 잔량을 환산해 응답한다")
         void mapsOrderToResponse() {
             Order order = responseOrder(8L, OrderStatus.FILLED, 5L, 0L);
-            when(orderRepository.findById(8L)).thenReturn(Optional.of(order));
+            when(orderRepository.findWithPlayerById(8L)).thenReturn(Optional.of(order));
 
             OrderResponse response = service.getOrderById(8L);
 
@@ -588,7 +596,8 @@ class OrderServiceTest {
         void mapsAllOrdersToResponses() {
             Order partial = responseOrder(7L, OrderStatus.PARTIALLY_FILLED, 10L, 4L);
             Order filled = responseOrder(8L, OrderStatus.FILLED, 5L, 0L);
-            when(orderRepository.findAll()).thenReturn(List.of(partial, filled));
+            when(orderRepository.findAllWithPlayerOrderByCreatedAtDesc())
+                    .thenReturn(List.of(partial, filled));
 
             List<OrderResponse> responses = service.getAllOrders();
 

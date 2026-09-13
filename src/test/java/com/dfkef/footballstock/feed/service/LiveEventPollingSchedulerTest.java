@@ -158,7 +158,7 @@ class LiveEventPollingSchedulerTest {
     }
 
     @Test
-    @DisplayName("FT를 감지하면 마지막 스탯을 저장하고 종료 뒤 55초 정리 대상으로 표시한다")
+    @DisplayName("FT를 감지하면 마지막 스탯을 저장하고 종료 뒤 지연 정리 대상으로 표시한다")
     void performsFinalDiffAndMarksFixtureClosingOnFullTime() {
         Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
         stubPollingCandidates(fixture);
@@ -325,6 +325,21 @@ class LiveEventPollingSchedulerTest {
         verify(fixture, never()).markVoid();
         verify(eventIngestService, never()).onFullTime(anyLong());
         verify(botContextFactory, never()).markFixtureClosing(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("API 경기 번호와 폴링 시각으로 만든 평점 ID를 봇에게 전달한다")
+    void forwardsGeneratedRatingSnapshotId() {
+        Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.LIVE));
+        when(matchStatProvider.normalize(fixture, playerStatListNode)).thenReturn(List.of(STAT_LINE));
+
+        scheduler.pollLiveFixtures();
+
+        verify(botContextFactory).updateRating(
+                1L, 306L, 50L, 7_400, "API_FOOTBALL|1001|" + NOW.toEpochMilli(), NOW);
+        verify(eventProvider).ingestSnapshot(1L, eventListNode);
     }
 
     /** 폴링 대상으로 조회되고 잠금까지 되는 경기 하나를 만든다. */

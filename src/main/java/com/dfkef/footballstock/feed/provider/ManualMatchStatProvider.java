@@ -64,7 +64,7 @@ public class ManualMatchStatProvider implements MatchStatProvider {
                 fixtureId, snapshot.ratingSnapshotId(), statLineList.size());
     }
 
-    /** 수기 FT 선언 뒤에도 마지막 스냅샷은 지연 노출될 수 있으므로 55초 보존한다. */
+    /** 수기 FT 선언 뒤에도 마지막 스냅샷은 지연 노출될 수 있으므로 공통 Factory의 5분 보존 정책을 따른다. */
     public void markFixtureClosing(long fixtureId) {
         botContextFactory.markFixtureClosing(fixtureId, clock.instant());
         log.info("Manual fixture marked closing: fixtureId={}", fixtureId);
