@@ -8,6 +8,11 @@
 반영되고, 가격은 유저와 규칙 기반 봇이 같은 주문 API로 낸 주문이
 체결되면서 발견됩니다.
 
+## 구현 전에 읽는 기준 문서
+
+경기 수집·봇·FT·배당의 동작은 [System Structure의 운영 흐름](</D:/BackendStudy/Markdown/Project/FootballStock/System Structure.md#feed-operation>)에 정리되어 있습니다.
+같은 문서 §7.3에서 구현 상태와 남은 작업을 확인할 수 있습니다.
+
 ## 왜 만들었나
 
 CRUD를 넘어, 돈이 오가는 시스템의 정합성을 직접 증명해보기 위한

@@ -41,6 +41,8 @@ public enum ErrorCode {
     NOTIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "Notification not found"),
     FIXTURE_NOT_FOUND(HttpStatus.NOT_FOUND, "Fixture not found"),
     INVALID_FIXTURE(HttpStatus.BAD_REQUEST, "Fixture data is invalid or unsupported"),
+    INVALID_REPLAY_FIXTURE_FILE(HttpStatus.BAD_REQUEST, "Replay fixture file must be a JSON object with externalFixtureId"),
+    REPLAY_FIXTURE_FILE_CONFLICT(HttpStatus.CONFLICT, "Replay fixture file already exists with different content"),
     BONUS_NOT_ELIGIBLE(HttpStatus.CONFLICT, "Not eligible for daily bonus (total assets above threshold or already claimed, D25)");
 
     private final HttpStatus status;

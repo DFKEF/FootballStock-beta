@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.economy.service.DividendService;
 import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.provider.ApiFootballEventProvider;
 import com.dfkef.footballstock.feed.provider.ApiFootballFixtureProvider;
@@ -51,6 +52,8 @@ class FixtureSettlementServiceFinalCheckTest {
     private static final String API_EXTERNAL_ID = "1208037";
 
     private FixtureRepository fixtureRepository;
+    private FixtureListedPlayerRepository fixtureListedPlayerRepository;
+    private PlayerRepository playerRepository;
     private ApiFootballFixtureProvider fixtureProvider;
     private ApiFootballMatchStatProvider matchStatProvider;
     private ApiFootballEventProvider eventProvider;
@@ -67,6 +70,8 @@ class FixtureSettlementServiceFinalCheckTest {
     @BeforeEach
     void setUp() {
         fixtureRepository = mock(FixtureRepository.class);
+        fixtureListedPlayerRepository = mock(FixtureListedPlayerRepository.class);
+        playerRepository = mock(PlayerRepository.class);
         fixtureProvider = mock(ApiFootballFixtureProvider.class);
         matchStatProvider = mock(ApiFootballMatchStatProvider.class);
         eventProvider = mock(ApiFootballEventProvider.class);
@@ -84,8 +89,8 @@ class FixtureSettlementServiceFinalCheckTest {
 
         service = new FixtureSettlementService(
                 fixtureRepository,
-                mock(FixtureListedPlayerRepository.class),
-                mock(PlayerRepository.class),
+                fixtureListedPlayerRepository,
+                playerRepository,
                 mock(PlayerMatchStatRepository.class),
                 mock(DividendService.class),
                 mock(MarketConfigService.class),
@@ -129,6 +134,39 @@ class FixtureSettlementServiceFinalCheckTest {
 
         assertEquals(Set.of(MANUAL_FIXTURE_ID), result);
         verify(fixtureProvider, never()).fetchByIds(any());
+    }
+
+    @Test
+    @DisplayName("정상 FT 응답에 명단 선수 한 명의 기록이 없어도 받은 스탯을 저장으로 넘기고 정산 가능으로 돌려준다")
+    void normalFinalResponseWithAbsentPlayerRemainsSettleable() {
+        FixtureListedPlayer first = FixtureListedPlayer.builder()
+                .fixtureId(API_FIXTURE_ID).playerId(7L)
+                .teamSide(MatchSide.HOME).externalTeamId(50L).build();
+        FixtureListedPlayer missing = FixtureListedPlayer.builder()
+                .fixtureId(API_FIXTURE_ID).playerId(8L)
+                .teamSide(MatchSide.AWAY).externalTeamId(51L).build();
+        com.dfkef.footballstock.player.domain.Player firstPlayer = mock(
+                com.dfkef.footballstock.player.domain.Player.class);
+        com.dfkef.footballstock.player.domain.Player absentPlayer = mock(
+                com.dfkef.footballstock.player.domain.Player.class);
+        when(fixtureListedPlayerRepository.findByFixtureIdOrderByPlayerIdAsc(API_FIXTURE_ID))
+                .thenReturn(List.of(first, missing));
+        when(firstPlayer.getExternalPlayerId()).thenReturn(276L);
+        when(absentPlayer.getExternalPlayerId()).thenReturn(277L);
+        when(playerRepository.findAllById(List.of(7L, 8L)))
+                .thenReturn(List.of(firstPlayer, absentPlayer));
+        when(fixtureProvider.fetchByIds(List.of(API_EXTERNAL_ID)))
+                .thenReturn(Map.of(API_EXTERNAL_ID, snapshot(FixtureStatus.FINISHED)));
+        List<StatLine> receivedStatLineList = List.of(new StatLine(
+                276L, 50L, 90, 1, 0, 7_500, 0, MatchSide.HOME));
+        when(matchStatProvider.normalize(apiFixture, playerStatListNode))
+                .thenReturn(receivedStatLineList);
+
+        Set<Long> result = service.finalCheck(List.of(API_FIXTURE_ID));
+
+        assertEquals(Set.of(API_FIXTURE_ID), result);
+        verify(statIngestService).ingest(API_FIXTURE_ID, receivedStatLineList);
+        verify(eventProvider).ingestSnapshot(API_FIXTURE_ID, eventListNode);
     }
 
     @Test
@@ -202,6 +240,9 @@ class FixtureSettlementServiceFinalCheckTest {
                 .kickoffAt(Instant.parse("2024-08-24T14:00:00Z"))
                 .status(FixtureStatus.FINISHED)
                 .build();
+        // 정산 직전 확인이 보류로 빼지 않도록 odds가 동결된 경기로 만든다.
+        fixture.snapshotOdds(2_000L, 3_500L, 4_000L, 1_000L, 1_000L, provider,
+                Instant.parse("2024-08-24T13:00:00Z"));
         ReflectionTestUtils.setField(fixture, "id", id);
         return fixture;
     }

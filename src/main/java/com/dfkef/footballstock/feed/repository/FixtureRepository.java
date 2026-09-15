@@ -37,7 +37,7 @@ public interface FixtureRepository extends JpaRepository<Fixture, Long> {
     /**
      * 이미 시작된 LIVE 경기와 폴링 진입 시각에 도달한 SCHEDULED 경기를 함께 조회한다.
      * <p>
-     * {@code scheduledThrough}은 현재 시각에 리드 타임을 더한 값이다. 이 쿼리는 5분마다
+     * {@code scheduledThrough}은 현재 시각에 리드 타임을 더한 값이다. 이 쿼리는 설정 주기마다
      * 실행되는 스윕의 후보를 고를 뿐, 특정 시각에 작업을 예약하지 않는다. 과거 하한을
      * 두지 않으므로 서버 중단 중 시작·종료된 SCHEDULED 경기도 재기동 후 다시 조회된다.
      * <p>

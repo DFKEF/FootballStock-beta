@@ -18,7 +18,7 @@ import com.dfkef.footballstock.feed.provider.dto.StatLine;
  * 갱신하며, 정정 유예 만료 자체가 외부 스탯을 다시 조회하지는 않는다.
  * <p>
  * <b>봇용 라이브 평점</b>은 같은 {@link StatLine}을 사용하지만 DB에 저장하지 않고
- * {@code BotContextFactory}의 메모리 이력으로 흐른다. API-Football은 5분 통합 폴링
+ * {@code BotContextFactory}의 메모리 이력으로 흐른다. API-Football은 통합 폴링
  * 응답을 변환하고, Replay와 Manual은 각 입력 시점에 공급한다.
  */
 public interface MatchStatProvider {

@@ -34,6 +34,24 @@ class FixtureSettlementHoldTest {
         assertEquals(FixtureStatus.SETTLEMENT_HELD, fixture.getStatus());
     }
 
+    @Test
+    void cancelsOnlyHeldFixtureAndNeverReopensIt() {
+        Fixture finishedFixture = fixture(FixtureStatus.FINISHED);
+        Fixture fixture = fixture(FixtureStatus.FINISHED);
+        fixture.holdSettlement();
+
+        assertThrows(BusinessException.class, finishedFixture::cancelSettlement);
+
+        fixture.cancelSettlement();
+        assertEquals(FixtureStatus.SETTLEMENT_CANCELED, fixture.getStatus());
+
+        assertThrows(BusinessException.class, fixture::releaseSettlementHold);
+        assertThrows(BusinessException.class, () -> fixture.finish(Instant.EPOCH));
+        assertThrows(BusinessException.class, fixture::markVoid);
+        assertThrows(BusinessException.class, fixture::markSettled);
+        assertEquals(FixtureStatus.SETTLEMENT_CANCELED, fixture.getStatus());
+    }
+
     private Fixture fixture(FixtureStatus status) {
         return Fixture.builder()
                 .provider("MANUAL")

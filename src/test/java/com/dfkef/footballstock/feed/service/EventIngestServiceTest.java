@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -216,6 +217,32 @@ class EventIngestServiceTest {
             assertEquals(50L, saved.getExternalTeamId());
             assertSame(player, saved.getPlayer());
         }
+
+        @Test
+        @DisplayName("API 경기의 수기 이벤트를 보충해도 경기 수집·정산 provider는 유지한다")
+        void manualEventDoesNotReplaceOriginalFixtureProvider() {
+            Fixture apiFixture = Fixture.builder()
+                    .provider("API_FOOTBALL")
+                    .externalFixtureId("1557406")
+                    .competition("Premier League")
+                    .homeTeam("Home")
+                    .awayTeam("Away")
+                    .kickoffAt(NOW.plusSeconds(3_600))
+                    .status(FixtureStatus.LIVE)
+                    .build();
+            when(fixtureRepository.findById(10L)).thenReturn(Optional.of(apiFixture));
+            NormalizedEvent manualEvent = new NormalizedEvent(
+                    "MANUAL", "manual-1557406-goal", 10L, 276L, 50L,
+                    "Player 7", EventType.GOAL, 64, null);
+
+            service.ingest(manualEvent);
+
+            assertEquals("API_FOOTBALL", apiFixture.getProvider());
+            ArgumentCaptor<PlayerMatchEvent> captor = ArgumentCaptor.forClass(PlayerMatchEvent.class);
+            verify(eventRepository).save(captor.capture());
+            assertEquals("MANUAL", captor.getValue().getProvider());
+            assertSame(apiFixture, captor.getValue().getFixture());
+        }
     }
 
     @Nested
@@ -273,6 +300,31 @@ class EventIngestServiceTest {
             InOrder order = org.mockito.Mockito.inOrder(dividendService);
             order.verify(dividendService).onFullTime(1L, 7L);
             order.verify(dividendService).onFullTime(1L, 8L);
+        }
+
+        @Test
+        @DisplayName("반복 FT는 최초 종료 시각과 최초 보유량 스냅샷을 유지한다")
+        void repeatedFullTimePreservesFinishedAtAndEntitlementTrigger() {
+            Fixture live = Fixture.builder()
+                    .provider("API_FOOTBALL")
+                    .externalFixtureId("1557406")
+                    .competition("Premier League")
+                    .homeTeam("Home")
+                    .awayTeam("Away")
+                    .kickoffAt(NOW.minusSeconds(7_200))
+                    .status(FixtureStatus.LIVE)
+                    .build();
+            var rosterEntry = mock(com.dfkef.footballstock.feed.domain.FixtureListedPlayer.class);
+            when(rosterEntry.getPlayerId()).thenReturn(7L);
+            when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(live));
+            when(fixtureRosterService.findRoster(1L)).thenReturn(List.of(rosterEntry));
+
+            service.onFullTime(1L);
+            service.onFullTime(1L);
+
+            assertEquals(NOW, live.getFinishedAt());
+            assertEquals(FixtureStatus.FINISHED, live.getStatus());
+            verify(dividendService, times(1)).onFullTime(1L, 7L);
         }
     }
 }

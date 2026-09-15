@@ -66,6 +66,8 @@ public final class BotSnapshotData {
      * @param externalTeamId 원본 외부 팀 번호
      * @param supersededEventType 정정이 무효화한 원본 종류
      * @param supersededExternalPlayerId 정정이 무효화한 원본 선수 번호
+     * @param minute 경기 사건이 발생한 경기 분. 뉴스면 {@code null}
+     * @param provider 사건을 수신한 공급자
      * @param receivedAt 서버가 이벤트를 받은 시각
      */
     public record EventSnapshot(
@@ -77,8 +79,40 @@ public final class BotSnapshotData {
             Long externalTeamId,
             EventType supersededEventType,
             Long supersededExternalPlayerId,
+            Integer minute,
+            String provider,
             Instant receivedAt
     ) {
+        public EventSnapshot(
+                long eventId,
+                Long fixtureId,
+                Long playerId,
+                EventType eventType,
+                Long externalPlayerId,
+                Long externalTeamId,
+                EventType supersededEventType,
+                Long supersededExternalPlayerId,
+                Instant receivedAt
+        ) {
+            this(eventId, fixtureId, playerId, eventType, externalPlayerId, externalTeamId,
+                    supersededEventType, supersededExternalPlayerId, null, null, receivedAt);
+        }
+
+        public EventSnapshot(
+                long eventId,
+                Long fixtureId,
+                Long playerId,
+                EventType eventType,
+                Long externalPlayerId,
+                Long externalTeamId,
+                EventType supersededEventType,
+                Long supersededExternalPlayerId,
+                Integer minute,
+                Instant receivedAt
+        ) {
+            this(eventId, fixtureId, playerId, eventType, externalPlayerId, externalTeamId,
+                    supersededEventType, supersededExternalPlayerId, minute, null, receivedAt);
+        }
     }
 
     /**

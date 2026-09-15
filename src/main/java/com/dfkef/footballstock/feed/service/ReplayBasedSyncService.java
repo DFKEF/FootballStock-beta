@@ -20,7 +20,7 @@ import tools.jackson.databind.JsonNode;
 /**
  * 리플레이 픽스처 기반 경기 등록 — <b>MVP 필수.</b>
  * <p>
- * {@code resources/replay/*.json}의 경기 메타(팀·킥오프·정본 번호)를 읽어
+ * 업로드로 보관한 리플레이 JSON의 경기 메타(팀·킥오프·정본 번호)를 읽어
  * fixture로 등록하고, JSON에 구워진 odds를
  * ({@code ReplayFixtureOddsProvider}) 함께 스냅샷한다.
  * {@code ReplayProvider.start()}로 재생을 시작하기 전에 이 등록이 먼저다 —
@@ -67,7 +67,7 @@ public class ReplayBasedSyncService implements FixtureSyncService {
      * odds가 없으면 경기 행을 만들기 전에 거부한다.
      * 마지막으로 {@code stats} 블록의 선수들을 그 경기의 배당 대상 명단으로 등록한다.
      *
-     * @param fixtureFileName {@code resources/replay/} 아래 파일 이름
+     * @param fixtureFileName 업로드로 보관한 파일 이름
      * @return 등록된 fixture ID
      */
     @Transactional

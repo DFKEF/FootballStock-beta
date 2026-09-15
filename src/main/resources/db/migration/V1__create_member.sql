@@ -348,6 +348,16 @@ CREATE TABLE fixture_listed_player
     FOREIGN KEY (player_id) REFERENCES player (id)
 );
 
+-- 관리자가 업로드한 리플레이 경기 JSON. 경기 준비와 재생 시작이 file_name으로 다시 읽는다.
+CREATE TABLE replay_fixture_file
+(
+    id          BIGINT       NOT NULL AUTO_INCREMENT,
+    file_name   VARCHAR(255) NOT NULL UNIQUE,
+    content     JSON         NOT NULL,
+    uploaded_at DATETIME(6)  NOT NULL,
+    PRIMARY KEY (id)
+);
+
 CREATE TABLE price_candle
 (
     id              BIGINT      NOT NULL AUTO_INCREMENT,
@@ -382,6 +392,8 @@ VALUES ('fee_rate_bp', '25'),
        ('daily_bonus_threshold_pt', '20000'),
        -- 정정 유예(분) — FT 처리 뒤 이 시간이 지나야 최종 배당을 확정한다 (D23).
        ('settlement_grace_minutes', '1440'),
+       -- 라이브 폴링 주기(ms) — 서버 기동 때 한 번 읽는다. 킥오프 전 대기 구간도 이 값이고, 1분 미만이면 1분이다.
+       ('live_polling_interval_millis', '300000'),
        -- 봇 주문 위생 (§7.1b) — TTL 60초, LOW는 2틱에 한 번 절반 수량으로 참여한다 (D10).
        ('bot_order_ttl_seconds', '60'),
        ('bot_low_tick_divisor', '2'),

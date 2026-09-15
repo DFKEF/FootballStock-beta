@@ -3,14 +3,18 @@ package com.dfkef.footballstock.feed.api;
 import com.dfkef.footballstock.feed.provider.ReplayProvider;
 import com.dfkef.footballstock.global.config.OpenApiConfig;
 import com.dfkef.footballstock.feed.service.ReplayBasedSyncService;
+import com.dfkef.footballstock.feed.service.ReplayFixtureFileService;
 import lombok.RequiredArgsConstructor;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 /** 리플레이 시작·정지 API — 관리자가 개발·데모용으로 조작한다 (§9.1). */
 @RestController
@@ -21,15 +25,30 @@ public class AdminReplayController {
 
     private final ReplayProvider replayProvider;
     private final ReplayBasedSyncService replayBasedSyncService;
+    private final ReplayFixtureFileService replayFixtureFileService;
 
     /**
-     * classpath의 리플레이 경기 파일을 읽어 재생할 경기를 등록한다.
+     * 리플레이 경기 JSON을 올려 서버에 보관한다.
+     * <p>
+     * 경기 준비와 재생 시작이 서로 다른 요청에서 같은 파일을 다시 읽으므로, 업로드한 내용을 먼저 보관해 둔다.
      *
-     * @param fixtureFileName {@code replay/} 아래의 경기 JSON 파일명
+     * @param fixtureFile 리플레이 경기 JSON 파일
+     * @return 리플레이 준비에 넘길 보관 파일 이름 ({@code {externalFixtureId}.json})
+     */
+    @PostMapping(value = "/api/admin/replay/files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "리플레이 파일 업로드", description = "리플레이 경기 JSON을 서버에 보관하고 리플레이 준비에 쓸 파일명을 돌려줍니다.")
+    public String uploadFixtureFile(@RequestPart("fixtureFile") MultipartFile fixtureFile) {
+        return replayFixtureFileService.upload(fixtureFile);
+    }
+
+    /**
+     * 업로드로 보관한 리플레이 경기 파일을 읽어 재생할 경기를 등록한다.
+     *
+     * @param fixtureFileName 업로드가 돌려준 보관 파일 이름
      * @return 생성된 경기 ID
      */
     @PostMapping("/api/admin/replay/prepare")
-    @Operation(summary = "리플레이 준비", description = "classpath replay 경로의 JSON 파일을 읽어 재생할 경기를 등록합니다.")
+    @Operation(summary = "리플레이 준비", description = "업로드로 보관한 JSON 파일을 읽어 재생할 경기를 등록합니다.")
     public long prepare(@RequestParam String fixtureFileName) {
         return replayBasedSyncService.prepareFromFixtureFile(fixtureFileName);
     }

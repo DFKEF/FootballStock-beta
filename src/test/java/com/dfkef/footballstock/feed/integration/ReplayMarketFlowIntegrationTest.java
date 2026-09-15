@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.domain.BotLifecycleStatus;
@@ -35,6 +36,8 @@ import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureFileReader;
+import com.dfkef.footballstock.feed.provider.ApiFootballEventProvider;
+import com.dfkef.footballstock.feed.provider.ApiFootballMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
 import com.dfkef.footballstock.feed.provider.ReplayMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.ReplayProvider;
@@ -42,12 +45,14 @@ import com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
 import com.dfkef.footballstock.feed.service.EventIngestService;
+import com.dfkef.footballstock.feed.service.APIbasedSyncService;
 import com.dfkef.footballstock.feed.service.FixtureRosterService;
 import com.dfkef.footballstock.feed.service.FixtureSaveService;
 import com.dfkef.footballstock.feed.dto.RosterEntry;
 import com.dfkef.footballstock.feed.service.FixtureSettlementScheduler;
 import com.dfkef.footballstock.feed.service.FixtureSettlementService;
 import com.dfkef.footballstock.feed.service.ReplayBasedSyncService;
+import com.dfkef.footballstock.feed.service.ReplayFixtureFileService;
 import com.dfkef.footballstock.feed.service.StatIngestService;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.common.Money;
@@ -83,6 +88,9 @@ import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
 import com.dfkef.footballstock.player.provider.dto.ListingData.TeamSeasonFixture;
 import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
 import com.dfkef.footballstock.player.dto.StatScoreData.Stat;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -107,7 +115,11 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.testcontainers.junit.jupiter.Container;
@@ -163,10 +175,14 @@ import tools.jackson.databind.ObjectMapper;
         FixtureRosterService.class,
         StatIngestService.class,
         EventIngestService.class,
+        com.dfkef.footballstock.feed.service.FeedAdminAlertService.class,
         ReplayFixtureFileReader.class,
+        ApiFootballEventProvider.class,
         ReplayFixtureOddsProvider.class,
         ReplayMatchStatProvider.class,
+        ApiFootballMatchStatProvider.class,
         FixtureSaveService.class,
+        ReplayFixtureFileService.class,
         ReplayBasedSyncService.class,
         ReplayProvider.class,
         FixtureSettlementService.class,
@@ -226,6 +242,9 @@ class ReplayMarketFlowIntegrationTest {
 
     @Autowired
     private ReplayBasedSyncService replayBasedSyncService;
+
+    @Autowired
+    private ReplayFixtureFileService replayFixtureFileService;
 
     @Autowired
     private ReplayProvider replayProvider;
@@ -330,13 +349,15 @@ class ReplayMarketFlowIntegrationTest {
         );
 
         /*
-            2단계: 픽스처 파일로 경기를 등록한다.
+            2단계: 픽스처 파일을 업로드로 보관하고 그 파일로 경기를 등록한다.
                   파일에 구워진 odds가 홈·원정 난이도 w로 동결되어야 배당까지 갈 수 있다 (D36)
          */
-        long fixtureId = replayBasedSyncService.prepareFromFixtureFile(FIXTURE_FILE);
+        String storedFixtureFileName = replayFixtureFileService.upload(replayFixtureUpload());
+        long fixtureId = replayBasedSyncService.prepareFromFixtureFile(storedFixtureFileName);
         Fixture registeredFixture = fixtureRepository.findById(fixtureId).orElseThrow();
 
         assertAll("경기 등록",
+                () -> assertEquals(FIXTURE_FILE, storedFixtureFileName),
                 () -> assertEquals(FixtureStatus.SCHEDULED, registeredFixture.getStatus()),
                 () -> assertEquals("REPLAY", registeredFixture.getOddsSource()),
                 () -> assertNotNull(registeredFixture.getHomeDifficultyWeightMilli()),
@@ -522,6 +543,16 @@ class ReplayMarketFlowIntegrationTest {
         return eventRepository.findByProviderAndExternalEventId("REPLAY", externalEventId).orElseThrow();
     }
 
+    /** 테스트 리소스의 리플레이 JSON을 관리자 업로드와 같은 multipart 파일로 만든다. */
+    private MockMultipartFile replayFixtureUpload() {
+        try (InputStream inputStream = new ClassPathResource("replay/" + FIXTURE_FILE).getInputStream()) {
+            return new MockMultipartFile(
+                    "fixtureFile", FIXTURE_FILE, MediaType.APPLICATION_JSON_VALUE, inputStream);
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
+    }
+
     /** 시장조성 봇의 회원 ID — 상장 직후 유일하게 재고를 배정받은 봇이다. */
     private long marketMakerId(List<BotConfig> activeBotList) {
         return activeBotList.stream()
@@ -628,7 +659,8 @@ class ReplayMarketFlowIntegrationTest {
                 "competition_classification",
                 "competition",
                 "member",
-                "market_config"
+                "market_config",
+                "replay_fixture_file"
         ).forEach(table -> jdbcTemplate.execute("DELETE FROM " + table));
     }
 
@@ -698,6 +730,21 @@ class ReplayMarketFlowIntegrationTest {
         @Bean
         ObjectMapper objectMapper() {
             return new ObjectMapper();
+        }
+
+        @Bean
+        SimpMessagingTemplate messagingTemplate() {
+            return mock(SimpMessagingTemplate.class);
+        }
+
+        @Bean
+        com.dfkef.footballstock.feed.provider.ApiFootballFixtureProvider apiFootballFixtureProvider() {
+            return mock(com.dfkef.footballstock.feed.provider.ApiFootballFixtureProvider.class);
+        }
+
+        @Bean
+        APIbasedSyncService apiBasedSyncService() {
+            return mock(APIbasedSyncService.class);
         }
 
         @Bean

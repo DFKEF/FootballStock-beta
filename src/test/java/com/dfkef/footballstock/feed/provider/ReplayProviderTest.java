@@ -1,6 +1,8 @@
 package com.dfkef.footballstock.feed.provider;
 
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -24,6 +26,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
 
@@ -38,6 +41,7 @@ class ReplayProviderTest {
     private ReplayMatchStatProvider matchStatProvider;
     private BotContextFactory botContextFactory;
     private ReplayFixtureFileReader fixtureFileReader;
+    private SimpMessagingTemplate messagingTemplate;
     private ReplayProvider provider;
 
     @BeforeEach
@@ -49,6 +53,7 @@ class ReplayProviderTest {
         matchStatProvider = mock(ReplayMatchStatProvider.class);
         botContextFactory = mock(BotContextFactory.class);
         fixtureFileReader = mock(ReplayFixtureFileReader.class);
+        messagingTemplate = mock(SimpMessagingTemplate.class);
         provider = new ReplayProvider(
                 fixtureRepository,
                 eventIngestService,
@@ -56,7 +61,8 @@ class ReplayProviderTest {
                 matchStatProvider,
                 botContextFactory,
                 fixtureFileReader,
-                Clock.fixed(NOW, ZoneOffset.UTC)
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                messagingTemplate
         );
 
         when(fixture.getExternalFixtureId()).thenReturn("1208037");
@@ -109,11 +115,12 @@ class ReplayProviderTest {
     }
 
     @Test
-    @DisplayName("FT 처리가 실패해도 리플레이의 경기별 메모리는 정리한다")
-    void clearsMemoryEvenWhenFullTimeFails() {
+    @DisplayName("FT 처리가 실패하면 세션을 유지해 다음 틱에서 다시 시도한다")
+    void retriesFullTimeWithoutLosingReplaySession() {
         when(fixtureFileReader.read("1208037.json"))
                 .thenReturn(replayFixture(""));
         doThrow(new IllegalStateException("full time failed"))
+                .doNothing()
                 .when(eventIngestService).onFullTime(1L);
         provider.start(1L, 30);
 
@@ -121,8 +128,59 @@ class ReplayProviderTest {
                 IllegalStateException.class,
                 provider::tick
         );
+        provider.tick();
 
-        verify(botContextFactory).markFixtureClosing(1L, NOW);
+        verify(eventIngestService, times(2)).onFullTime(1L);
+        verify(botContextFactory, times(1)).markFixtureClosing(1L, NOW);
+    }
+
+    @Test
+    @DisplayName("최종 스탯 저장이 실패하면 같은 입력을 다음 틱에서 다시 저장하고 FT를 처리한다")
+    void retriesFinalStatsWithoutLosingReplaySession() {
+        when(fixtureFileReader.read("1208037.json"))
+                .thenReturn(replayFixture(""));
+        doThrow(new IllegalStateException("stat save failed"))
+                .doNothing()
+                .when(statIngestService).ingest(1L, List.of(new StatLine(
+                        276L, 50L, 90, 1, 0, 8_100, 0, MatchSide.HOME)));
+        provider.start(1L, 30);
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalStateException.class,
+                provider::tick
+        );
+        provider.tick();
+
+        verify(statIngestService, times(2)).ingest(1L, List.of(new StatLine(
+                276L, 50L, 90, 1, 0, 8_100, 0, MatchSide.HOME)));
+        verify(eventIngestService).onFullTime(1L);
+    }
+
+    @Test
+    @DisplayName("이벤트 저장이 실패하면 같은 사건을 다음 틱에서 다시 시도한다")
+    void retriesFailedEventWithoutLosingReplayInput() {
+        when(fixtureFileReader.read("1208037.json"))
+                .thenReturn(replayFixture("""
+                        {
+                          "externalEventId": "1208037|0|GOAL",
+                          "externalPlayerId": 276,
+                          "externalTeamId": 50,
+                          "playerName": "E. Haaland",
+                          "eventType": "GOAL",
+                          "minute": 0,
+                          "supersedesExternalEventId": null
+                        }
+                        """));
+        doThrow(new IllegalStateException("event save failed"))
+                .doNothing()
+                .when(eventIngestService).ingest(any(NormalizedEvent.class));
+        provider.start(1L, 30);
+
+        provider.tick();
+        provider.tick();
+
+        verify(eventIngestService, times(2)).ingest(any(NormalizedEvent.class));
+        verify(eventIngestService).onFullTime(1L);
     }
 
     @Test
@@ -140,7 +198,8 @@ class ReplayProviderTest {
         when(fixtureFileReader.read("1208037.json")).thenReturn(root);
         ReplayMatchStatProvider realMatchStatProvider = new ReplayMatchStatProvider(fixtureFileReader);
         provider = new ReplayProvider(fixtureRepository, eventIngestService, statIngestService,
-                realMatchStatProvider, botContextFactory, fixtureFileReader, Clock.fixed(NOW, ZoneOffset.UTC));
+                realMatchStatProvider, botContextFactory, fixtureFileReader,
+                Clock.fixed(NOW, ZoneOffset.UTC), messagingTemplate);
 
         provider.start(1L, 30);
         provider.tick();

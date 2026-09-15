@@ -42,6 +42,27 @@ import tools.jackson.databind.ObjectMapper;
 class ManualProviderNewsTest {
 
     @Test
+    @DisplayName("전체 선수 스탯 없이 수기 경기 이벤트 한 건만 원래 경기 ID에 보충한다")
+    void submitsSingleManualFixtureEventWithoutStats() {
+        EventIngestService eventIngestService = mock(EventIngestService.class);
+        ManualProvider provider = new ManualProvider(eventIngestService);
+        NormalizedEvent request = new NormalizedEvent(
+                "UNTRUSTED", "manual-goal-1", 999L, 276L, 50L,
+                "E. Haaland", EventType.GOAL, 64, null);
+
+        provider.submitEvent(7L, request);
+
+        ArgumentCaptor<NormalizedEvent> captor = ArgumentCaptor.forClass(NormalizedEvent.class);
+        verify(eventIngestService).ingest(captor.capture());
+        NormalizedEvent event = captor.getValue();
+        assertEquals("MANUAL", event.provider());
+        assertEquals(7L, event.fixtureId());
+        assertEquals("manual-goal-1", event.externalEventId());
+        assertEquals(EventType.GOAL, event.eventType());
+        assertEquals(64, event.minute());
+    }
+
+    @Test
     @DisplayName("수기 뉴스는 MANUAL 출처이며 경기와 팀 없이 수집 경로로 전달한다")
     void submitsManualNewsWithoutFixtureOrTeam() {
         EventIngestService eventIngestService = mock(EventIngestService.class);

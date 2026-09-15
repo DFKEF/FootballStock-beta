@@ -74,7 +74,7 @@ public class AdminManualFeedController {
      * API가 확보하지 못한 1X2 odds를 관리자가 수기로 스냅샷한다 (D36).
      * <p>
      * odds 3종을 받아 홈·원정 {@code w}와 함께 fixture에 스냅샷한다.
-     * 킥오프 이후에도 입력할 수 있으며, odds 부족으로 {@code VOID}가 된 경기라면
+     * 킥오프 이후에도 입력할 수 있으며, {@code VOID}가 된 경기라면
      * 같은 트랜잭션에서 {@code SCHEDULED}로 복구해 기존 폴링이 다시 처리하게 한다.
      * 이미 저장된 odds는 덮어쓰지 않는다.
      *

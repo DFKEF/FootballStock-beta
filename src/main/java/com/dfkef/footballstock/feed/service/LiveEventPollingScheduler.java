@@ -11,6 +11,8 @@ import com.dfkef.footballstock.feed.provider.ApiFootballMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.FixtureSnapshot;
 import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.global.common.MarketConfigService;
+import jakarta.annotation.PostConstruct;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -36,7 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p><strong>배당률이 없는 경기</strong><br>
  * LIVE 응답이면 상태·스탯·이벤트 반영을 보류한다.<br>
- * FINISHED 응답이면 API-Football 배당률 조회를 다시 실행해 종료 여부를 결정한다.</p>
+ * FINISHED 응답이면 API-Football 배당률 조회를 한 번 더 실행한다. 끝내 없어도 종료 처리하고, 정산 직전 확인에서 보류한다.</p>
  *
  * <p><strong>트랜잭션 범위</strong><br>
  * 경기마다 독립된 트랜잭션을 사용한다.<br>
@@ -47,8 +49,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @RequiredArgsConstructor
 public class LiveEventPollingScheduler {
 
-    private static final long POLLING_INTERVAL_MILLIS = 300_000L;
-    private static final Duration POLLING_LEAD_TIME = Duration.ofMinutes(4);
+    private static final String POLLING_INTERVAL_MILLIS = "live_polling_interval_millis";
+    private static final Duration MIN_POLLING_LEAD_TIME = Duration.ofMinutes(1);
 
     private final FixtureRepository fixtureRepository;
     private final ApiFootballFixtureProvider fixtureProvider;
@@ -62,15 +64,39 @@ public class LiveEventPollingScheduler {
     private final ApplicationEventPublisher eventPublisher;
     private final TransactionTemplate transactionTemplate;
     private final Clock clock;
+    private final MarketConfigService marketConfigService;
+
+    private Duration pollingLeadTime;
+
+    /**
+     * <h4>서버 기동 때 관리자가 정한 폴링 주기로 킥오프 전 대기 구간을 계산한다.</h4>
+     *
+     * <p><strong>대기 구간</strong></p>
+     * <ul>
+     *     <li>폴링 주기와 같다. 5분이면 킥오프까지 5분 미만 남은 경기부터 폴링한다.</li>
+     *     <li>주기가 1분 미만이면 1분으로 고정한다. 30초면 킥오프까지 1분 미만 남은 경기부터 폴링한다.</li>
+     * </ul>
+     *
+     * <p>폴링 주기와 같은 기동 시점에 읽으므로 설정을 바꾸면 재시작 뒤 둘이 함께 반영된다.</p>
+     */
+    @PostConstruct
+    public void initialize() {
+        Duration pollingInterval = Duration.ofMillis(
+                marketConfigService.getLong(POLLING_INTERVAL_MILLIS));
+        pollingLeadTime = pollingInterval.compareTo(MIN_POLLING_LEAD_TIME) < 0
+                ? MIN_POLLING_LEAD_TIME
+                : pollingInterval;
+    }
 
     /**
      * <h4>폴링 대상 경기를 조회하고 상태에 맞는 수집 경로를 실행한다.</h4>
      *
      * <p><strong>실행 주기</strong><br>
-     * {@code fixedDelay = 300_000}은 이전 실행이 끝난 뒤 5분 후 다음 회차를 시작한다.</p>
+     * 이전 실행이 끝난 뒤 관리자가 정한 {@code live_polling_interval_millis}만큼 기다렸다가 다음 회차를 시작한다.<br>
+     * 이 값은 서버 기동 때 한 번 읽으므로 바꾸면 재시작해야 반영된다.</p>
      *
      * <p><strong>조회 범위</strong><br>
-     * {@code POLLING_LEAD_TIME = 4분}은 예약 시각이 아니라 예정 경기를 고르는 상한이다.<br>
+     * {@code pollingLeadTime = 폴링 주기(최소 1분)}은 예약 시각이 아니라 예정 경기를 고르는 상한이다.<br>
      * 서버 중단 중 킥오프가 지난 경기도 복구하기 위해 과거 하한은 두지 않는다.</p>
      *
      * <p><strong>외부 API 호출</strong><br>
@@ -84,17 +110,17 @@ public class LiveEventPollingScheduler {
      *     <li>경기 하나의 실패는 다른 경기에 전파하지 않는다.</li>
      * </ul>
      */
-    @Scheduled(fixedDelay = POLLING_INTERVAL_MILLIS)
+    @Scheduled(fixedDelayString = "#{@marketConfigService.getLong('" + POLLING_INTERVAL_MILLIS + "')}")
     public void pollLiveFixtures() {
         if (apiBasedSyncService.isRequestLimitPaused()) {
             return;
         }
         Instant now = clock.instant();
 
-        // LIVE 전체와 시작 4분 전까지 도달한 SCHEDULED를 읽어 재기동 중 누락도 복구한다.
+        // LIVE 전체와 시작 폴링 주기(최소 1분) 전까지 도달한 SCHEDULED를 읽어 재기동 중 누락도 복구한다.
         List<Fixture> fixtureList = fixtureRepository.findPollingCandidates(
                 "API_FOOTBALL", FixtureStatus.SCHEDULED, FixtureStatus.LIVE,
-                now.plus(POLLING_LEAD_TIME));
+                now.plus(pollingLeadTime));
         if (fixtureList.isEmpty()) {
             return;
         }
@@ -119,12 +145,31 @@ public class LiveEventPollingScheduler {
                     return;
                 }
 
-                PollOutcome outcome = transactionTemplate.execute(status ->
+                PollResult result = transactionTemplate.execute(status ->
                         pollFixture(fixture.getId(), snapshot, now));
 
-                if (outcome == PollOutcome.VOID) {
+                // 트랜잭션이 정상 완료된 평점만 봇 메모리에 공개한다.
+                String ratingSnapshotId = "API_FOOTBALL|" + fixture.getExternalFixtureId()
+                        + "|" + now.toEpochMilli();
+                result.statLineList().stream()
+                        .forEach(statLine -> {
+                            Integer ratingMilliForBot = statLine.minutes() == 0
+                                    && Integer.valueOf(0).equals(statLine.ratingMilli())
+                                    ? null
+                                    : statLine.ratingMilli();
+                            botContextFactory.updateRating(
+                                    fixture.getId(),
+                                    statLine.externalPlayerId(),
+                                    statLine.externalTeamId(),
+                                    ratingMilliForBot,
+                                    ratingSnapshotId,
+                                    now
+                            );
+                        });
+
+                if (result.outcome() == PollOutcome.VOID) {
                     botContextFactory.clearFixture(fixture.getId());
-                } else if (outcome == PollOutcome.FINISHED) {
+                } else if (result.outcome() == PollOutcome.FINISHED) {
                     botContextFactory.markFixtureClosing(fixture.getId(), now);
                 }
 
@@ -146,9 +191,9 @@ public class LiveEventPollingScheduler {
      * @param fixtureId 처리할 내부 경기 ID
      * @param snapshot 상태·스탯·이벤트가 함께 든 API 스냅샷
      * @param receivedAt 이번 폴링에서 한 번 고정한 수신 시각
-     * @return 커밋 뒤 봇 평점 메모리를 정리할 방법
+     * @return 커밋 뒤 공개할 평점과 봇 메모리를 정리할 방법
      */
-    private PollOutcome pollFixture(
+    private PollResult pollFixture(
             long fixtureId,
             FixtureSnapshot snapshot,
             Instant receivedAt
@@ -160,7 +205,7 @@ public class LiveEventPollingScheduler {
         // API 조회 중 상태가 바뀌었다면 오래된 응답으로 종료·정산 결과를 다시 처리하지 않는다.
         if (fixture.getStatus() != FixtureStatus.SCHEDULED
                 && fixture.getStatus() != FixtureStatus.LIVE) {
-            return PollOutcome.NONE;
+            return new PollResult(PollOutcome.NONE, List.of());
         }
 
         FixtureStatus previousStatus = fixture.getStatus();
@@ -181,7 +226,7 @@ public class LiveEventPollingScheduler {
             fixtureRepository.save(fixture);
             publishScheduleChange(fixture, kickoffChanged, previousStatus);
 
-            return PollOutcome.VOID;
+            return new PollResult(PollOutcome.VOID, List.of());
         }
 
         /*
@@ -190,42 +235,37 @@ public class LiveEventPollingScheduler {
         */
         if (snapshot.status() == FixtureStatus.FINISHED) {
 
-            // 경기 끝났는데 아직도 odds 안들어오면 버려
+            // 경기 끝났는데 아직도 odds 안들어오면 한 번 더 받아 보고, 끝내 없으면 종료 처리한 뒤 정산 직전에 보류된다
             if (fixture.getOddsSnapshottedAt() == null) {
                 APIbasedSyncService.OddsFetchResult oddsFetchResult =
                         apiBasedSyncService.fetchAndSnapshotOdds(fixture.getId());
                 if (oddsFetchResult == APIbasedSyncService.OddsFetchResult.ALL_EMPTY) {
-                    fixture.markVoid();
-                    fixtureRepository.save(fixture);
                     adminAlertService.alert(
-                            "Full-time fixture has no odds and was marked VOID. fixtureId={}",
+                            "Full-time fixture has no odds; settlement will be held. fixtureId={}",
                             fixture.getId());
-                    publishScheduleChange(fixture, kickoffChanged, previousStatus);
-                    return PollOutcome.VOID;
                 }
                 if (oddsFetchResult == APIbasedSyncService.OddsFetchResult.ERROR) {
-                    return PollOutcome.NONE;
+                    return new PollResult(PollOutcome.NONE, List.of());
                 }
             }
 
             // FT 응답의 마지막 스탯은 평점 스냅샷과 배당 입력에 같은 값으로 남긴다.
-            List<StatLine> finalStatLineList = pollStats(
-                    fixture, snapshot, receivedAt, true);
+            List<StatLine> finalStatLineList = pollStats(fixture, snapshot, true);
             statIngestService.ingest(fixture.getId(), finalStatLineList);
             eventProvider.ingestSnapshot(fixture.getId(), snapshot.eventListNode());
 
             // 여기서는 FT 보유량만 확정한다. 실제 지급은 유예(하루) 뒤 정산 직전 마지막 확인을 거쳐 실행된다.
             eventIngestService.onFullTime(fixture.getId());
             publishScheduleChange(fixture, kickoffChanged, previousStatus);
-            return PollOutcome.FINISHED;
+            return new PollResult(PollOutcome.FINISHED, finalStatLineList);
         }
 
         if (snapshot.status() == FixtureStatus.LIVE) {
             if (fixture.getOddsSnapshottedAt() == null) {
-                // w가 없으면 상태·스탯·이벤트는 올리지 않고 다음 5분 폴링 회차를 기다린다.
+                // w가 없으면 상태·스탯·이벤트는 올리지 않고 다음 폴링 회차를 기다린다.
                 fixtureRepository.save(fixture);
                 publishScheduleChange(fixture, kickoffChanged, previousStatus);
-                return PollOutcome.NONE;
+                return new PollResult(PollOutcome.NONE, List.of());
             }
 
             // API가 진행 중이라고 알린 경기를 내부 LIVE로 바꿔 다음 폴링 후보로 유지한다.
@@ -233,16 +273,16 @@ public class LiveEventPollingScheduler {
             fixtureRepository.save(fixture);
 
             // 팀·평점을 이벤트보다 먼저 공급해 첫 이벤트도 올바른 팀으로 판단한다.
-            pollStats(fixture, snapshot, receivedAt, false);
+            List<StatLine> statLineList = pollStats(fixture, snapshot, false);
             eventProvider.ingestSnapshot(fixture.getId(), snapshot.eventListNode());
             publishScheduleChange(fixture, kickoffChanged, previousStatus);
-            return PollOutcome.NONE;
+            return new PollResult(PollOutcome.NONE, statLineList);
         }
 
         // 아직 시작 전이면 연기 등으로 바뀐 킥오프 정보만 저장한다.
         fixtureRepository.save(fixture);
         publishScheduleChange(fixture, kickoffChanged, previousStatus);
-        return PollOutcome.NONE;
+        return new PollResult(PollOutcome.NONE, List.of());
     }
 
     /*
@@ -260,14 +300,12 @@ public class LiveEventPollingScheduler {
      *
      * @param fixture 스탯이 속한 내부 경기
      * @param snapshot 상태·이벤트·선수 스탯이 함께 든 API 응답 한 건
-     * @param receivedAt 이번 폴링 회차에서 고정한 수신 시각
      * @param required {@code true}면 빈 스탯이나 변환 실패를 허용하지 않음
      * @return 저장과 최종 정산 입력으로 재사용할 표준 선수 스탯 목록
      */
     private List<StatLine> pollStats(
             Fixture fixture,
             FixtureSnapshot snapshot,
-            Instant receivedAt,
             boolean required
     ) {
         try {
@@ -278,16 +316,6 @@ public class LiveEventPollingScheduler {
                 throw new IllegalStateException(
                         "Final player stats are missing. fixtureId=" + fixture.getId());
             }
-            String ratingSnapshotId = "API_FOOTBALL|" + fixture.getExternalFixtureId()
-                    + "|" + receivedAt.toEpochMilli();
-            statLineList.forEach(statLine -> botContextFactory.updateRating(
-                    fixture.getId(),
-                    statLine.externalPlayerId(),
-                    statLine.externalTeamId(),
-                    statLine.ratingMilli(),
-                    ratingSnapshotId,
-                    receivedAt
-            ));
             return statLineList;
         } catch (RuntimeException exception) {
             if (required) {
@@ -332,5 +360,8 @@ public class LiveEventPollingScheduler {
         NONE,
         VOID,
         FINISHED
+    }
+
+    private record PollResult(PollOutcome outcome, List<StatLine> statLineList) {
     }
 }

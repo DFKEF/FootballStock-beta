@@ -83,6 +83,10 @@ public class BotContextFactory {
     // 봇별로 이미 본 이벤트 ID를 저장한다.
     private final Map<Long, Set<Long>> seenEventIdSetMap = new ConcurrentHashMap<>();
 
+    // 봇별 경기 사건에 이미 본 provider를 저장해 다른 provider의 재수신에만 반응하지 않는다.
+    private final Map<Long, Map<EventIncidentKey, Set<String>>> seenEventIncidentProviderSetMap =
+            new ConcurrentHashMap<>();
+
     // 경기·선수·스냅샷별로 수신한 평점을 저장한다.
     private final Map<RatingKey, RatingSnapshot> ratingMap = new ConcurrentHashMap<>();
 
@@ -91,6 +95,9 @@ public class BotContextFactory {
 
     // 봇별로 첫 평점을 이미 본 경기 ID를 저장한다.
     private final Map<Long, Set<Long>> baselineRatingFixtureIdSetMap = new ConcurrentHashMap<>();
+
+    // 봇별로 마지막 평점에서 확인한 경기·팀 정보를 저장한다.
+    private final Map<Long, FixtureTeamContext> fixtureTeamContextMap = new ConcurrentHashMap<>();
 
     // 종료 경기별로 평점 관련 메모리를 정리할 시각을 저장한다.
     private final Map<Long, Instant> closingFixtureCleanupAtMap = new ConcurrentHashMap<>();
@@ -289,8 +296,15 @@ public class BotContextFactory {
                             .thenComparing(entry -> entry.getKey().ratingSnapshotId()))
                     .orElse(null);
 
-        Long currentFixtureId = visibleRatingEntry == null ? null : visibleRatingEntry.getKey().fixtureId();
         RatingSnapshot currentRating = visibleRatingEntry == null ? null : visibleRatingEntry.getValue();
+        FixtureTeamContext fixtureTeamContext = visibleRatingEntry == null
+                ? fixtureTeamContextMap.get(botId)
+                : new FixtureTeamContext(
+                        visibleRatingEntry.getKey().fixtureId(), currentRating.externalTeamId());
+        if (visibleRatingEntry != null) {
+            fixtureTeamContextMap.put(botId, fixtureTeamContext);
+        }
+        Long currentFixtureId = fixtureTeamContext == null ? null : fixtureTeamContext.fixtureId();
 
         /*
             평점 워터마크는 실제 노출 때만 전진한다. 서버 기동 뒤 각 경기의 첫 스냅샷은
@@ -319,10 +333,10 @@ public class BotContextFactory {
 
         if (visibleRatingEntry != null) {
             seenRatingKeySet.add(visibleRatingEntry.getKey());
-            boolean isBaseline = baselineRatingFixtureIdSetMap
-                    .computeIfAbsent(botId, ignored -> ConcurrentHashMap.newKeySet())
-                    .add(currentFixtureId);
             if (ratingMilli != null && watermarkKey != null) {
+                boolean isBaseline = baselineRatingFixtureIdSetMap
+                        .computeIfAbsent(botId, ignored -> ConcurrentHashMap.newKeySet())
+                        .add(currentFixtureId);
                 if (isBaseline) {
                     buyWatermarkMilli = ratingMilli;
                     sellWatermarkMilli = ratingMilli;
@@ -350,6 +364,9 @@ public class BotContextFactory {
                 ? statusChangedAt : startedAt;
         Set<Long> seenEventIdSet = seenEventIdSetMap.computeIfAbsent(
                 botId, ignored -> ConcurrentHashMap.newKeySet());
+        Map<EventIncidentKey, Set<String>> seenEventIncidentProviderSet =
+                seenEventIncidentProviderSetMap.computeIfAbsent(
+                        botId, ignored -> new ConcurrentHashMap<>());
 
         // 관련 사건마다 반응 지연과 결정론적 지터를 적용해 이번 틱의 최초 노출만 모은다.
         List<BotVisibleEvent> visibleEventList = new ArrayList<>();
@@ -365,6 +382,21 @@ public class BotContextFactory {
                 continue;
             }
 
+            EventIncidentKey incidentKey = event.fixtureId() == null ? null : new EventIncidentKey(
+                    event.fixtureId(), event.minute(), event.eventType(), event.externalPlayerId(),
+                    event.supersededEventType(), event.supersededExternalPlayerId());
+            Set<String> seenProviderSet = incidentKey == null
+                    ? null
+                    : seenEventIncidentProviderSet.get(incidentKey);
+            if (seenProviderSet != null
+                    && (event.provider() == null || !seenProviderSet.contains(event.provider()))) {
+                if (event.provider() != null) {
+                    seenProviderSet.add(event.provider());
+                }
+                seenEventIdSet.add(event.eventId());
+                continue;
+            }
+
             int jitterSec = Math.floorMod(Objects.hash(botId, event.eventId()), JITTER_RANGE_SECONDS);
             Instant visibleAt = event.receivedAt().plusSeconds(latencySec).plusSeconds(jitterSec);
             if (visibleAt.isAfter(snapshot.now())) {
@@ -372,6 +404,13 @@ public class BotContextFactory {
             }
 
             seenEventIdSet.add(event.eventId());
+            if (incidentKey != null) {
+                Set<String> providerSet = seenEventIncidentProviderSet.computeIfAbsent(
+                        incidentKey, ignored -> ConcurrentHashMap.newKeySet());
+                if (event.provider() != null) {
+                    providerSet.add(event.provider());
+                }
+            }
             visibleEventList.add(new BotVisibleEvent(
                     event.eventId(), event.eventType(), event.externalPlayerId(), event.externalTeamId(),
                     event.supersededEventType(), event.supersededExternalPlayerId()
@@ -394,7 +433,7 @@ public class BotContextFactory {
                 snapshot.feeRateBp(),
                 params,
                 externalPlayerId,
-                currentRating == null ? null : currentRating.externalTeamId(),
+                fixtureTeamContext == null ? null : fixtureTeamContext.externalTeamId(),
                 ratingMilli,
                 buyWatermarkMilli,
                 sellWatermarkMilli,
@@ -460,6 +499,11 @@ public class BotContextFactory {
         ratingMap.keySet().removeIf(key -> key.fixtureId() == fixtureId);
         seenRatingKeySetMap.values().forEach(seen -> seen.removeIf(key -> key.fixtureId() == fixtureId));
         baselineRatingFixtureIdSetMap.values().forEach(fixtureIdSet -> fixtureIdSet.remove(fixtureId));
+        seenEventIncidentProviderSetMap.values().forEach(
+                incidentProviderSet -> incidentProviderSet.keySet()
+                        .removeIf(key -> key.fixtureId() == fixtureId));
+        fixtureTeamContextMap.entrySet().removeIf(
+                entry -> entry.getValue().fixtureId() == fixtureId);
         buyWatermarkMilliMap.keySet().removeIf(key -> key.fixtureId() == fixtureId);
         sellWatermarkMilliMap.keySet().removeIf(key -> key.fixtureId() == fixtureId);
         closingFixtureCleanupAtMap.remove(fixtureId);
@@ -658,6 +702,8 @@ public class BotContextFactory {
                 event.getExternalTeamId(),
                 superseded == null ? null : superseded.getEventType(),
                 superseded == null ? null : superseded.getExternalPlayerId(),
+                event.getMinute(),
+                event.getProvider(),
                 event.getReceivedAt()
         );
     }
@@ -704,5 +750,18 @@ public class BotContextFactory {
 
     /* 워터마크는 경기 단위 상태다 — 새 경기 = 새 키 = 자동 초기화 (BOT-DESIGN §2.3). */
     private record WatermarkKey(long botId, long fixtureId) {
+    }
+
+    private record FixtureTeamContext(long fixtureId, Long externalTeamId) {
+    }
+
+    private record EventIncidentKey(
+            long fixtureId,
+            Integer minute,
+            EventType eventType,
+            Long externalPlayerId,
+            EventType supersededEventType,
+            Long supersededExternalPlayerId
+    ) {
     }
 }

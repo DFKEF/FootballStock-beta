@@ -168,14 +168,15 @@ public class Fixture {
      * FT 신호를 받아 경기를 종료 상태로 바꾼다.
      * <p>
      * 정상 종료가 아니라 끝난 경기({@code VOID}), 정산 보류 경기({@code SETTLEMENT_HELD}),
-     * 이미 정산된 경기({@code SETTLED})는 되돌리지 않는다.
+     * 이미 정산된 경기({@code SETTLED}), 배당을 취소한 경기({@code SETTLEMENT_CANCELED})는 되돌리지 않는다.
      *
      * @param finishedAt 종료 처리 시각 — 정정 유예의 기산점으로 보관한다
      */
     public void finish(Instant finishedAt) {
         if (status == FixtureStatus.VOID
                 || status == FixtureStatus.SETTLEMENT_HELD
-                || status == FixtureStatus.SETTLED) {
+                || status == FixtureStatus.SETTLED
+                || status == FixtureStatus.SETTLEMENT_CANCELED) {
             throw new BusinessException(ErrorCode.INVALID_FIXTURE);
         }
 
@@ -205,6 +206,18 @@ public class Fixture {
         }
 
         this.status = FixtureStatus.FINISHED;
+    }
+
+    /**
+     * 보류 중인 경기의 배당을 영구히 취소한다.
+     * {@code SETTLEMENT_HELD}에서만 넘어가며, 취소한 경기는 다시 정산 대상으로 돌아가지 않는다.
+     */
+    public void cancelSettlement() {
+        if (status != FixtureStatus.SETTLEMENT_HELD) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+
+        this.status = FixtureStatus.SETTLEMENT_CANCELED;
     }
 
     /**
@@ -246,7 +259,8 @@ public class Fixture {
         }
         if (status == FixtureStatus.FINISHED
                 || status == FixtureStatus.SETTLEMENT_HELD
-                || status == FixtureStatus.SETTLED) {
+                || status == FixtureStatus.SETTLED
+                || status == FixtureStatus.SETTLEMENT_CANCELED) {
             throw new BusinessException(ErrorCode.INVALID_FIXTURE);
         }
 

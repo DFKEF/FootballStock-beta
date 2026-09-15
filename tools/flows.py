@@ -28,7 +28,7 @@ FLOWS = [
    "g":[["FixturePreflightScheduler",["runPreflight"]],["APIbasedSyncService",["recheckFixture"]]],
    "j":"경기 전 확인 — 킥오프 30분 전"}],
 
- [{"k":"live","t":"5분마다 경기를 조회한다","s":"LIVE 전체 + 킥오프 4분 전까지 온 SCHEDULED · 상태·이벤트·스탯이 한 응답에",
+ [{"k":"live","t":"설정 주기마다 경기를 조회한다","s":"LIVE 전체 + 킥오프 폴링 주기(최소 1분) 전까지 온 SCHEDULED · 상태·이벤트·스탯이 한 응답에",
    "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]]],
    "j":"라이브 폴링"}],
 
@@ -39,7 +39,7 @@ FLOWS = [
   {"k":"calc","e":"FT·AET·PEN · 종료","t":"종료 확인","s":"아래로 이어진다",
    "g":[["LiveEventPollingScheduler",["pollFixture"]]]}],
 
- [{"k":"calc","t":"FT — odds부터 확인한다","s":"w가 없으면 체인을 한 번 돌린다 · 전원 없음이면 VOID로 빠진다",
+ [{"k":"calc","t":"FT — odds부터 확인한다","s":"w가 없으면 체인을 한 번 돌린다 · 전원 없음이어도 종료 처리하고 알린다 — 보류는 정산 직전 확인에서",
    "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]]],
    "j":"odds 스냅샷 → 난이도 w"}],
 
@@ -202,7 +202,7 @@ FLOWS = [
  [{"k":"calc","t":"실행 시각을 정한다","s":"킥오프 −30분 · 그 시각이 이미 지났으면 즉시 실행",
    "g":[["FixturePreflightScheduler",["schedule"]]]},
   {"k":"fail","t":"킥오프가 이미 지났다 — 예약하지 않는다","s":"재기동이 늦었거나 일정이 당겨진 경우",
-   "r":"5분 라이브 폴링이 그 경기를 집는다. odds가 없으면 FT 분기에서 체인이 한 번 더 시도한다",
+   "r":"라이브 폴링이 그 경기를 집는다. odds가 없으면 FT 분기에서 체인이 한 번 더 시도한다",
    "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]]]}],
 
  [{"k":"calc","t":"대상인지 본다","s":"API 경기 · SCHEDULED · 명단이 비어 있지 않을 것 · 한도 정지 중이면 그만둔다",
@@ -224,28 +224,28 @@ FLOWS = [
    "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]]],
    "j":"odds 스냅샷 → 난이도 w"},
   {"k":"fail","t":"odds를 못 받았다 — w 없이 둔다","s":"전원 없음이거나 예외 · 경기는 SCHEDULED 그대로 남는다",
-   "r":"어드민에게 알린다. 관리자가 비상문으로 넣거나, 못 넣으면 FT 분기에서 체인이 한 번 더 돈다. 그때도 없으면 VOID",
+   "r":"어드민에게 알린다. 관리자가 비상문으로 넣거나, 못 넣으면 FT 분기에서 체인이 한 번 더 돈다. 그때도 없으면 종료 처리 뒤 정산 직전 확인에서 보류",
    "g":[["FeedAdminAlertService",["alert"]],["AdminManualFeedController",["snapshotOdds"]]]}],
 ]],
 
 
-["라이브 폴링", "5분마다. 조회 대상은 LIVE 전체와 킥오프 4분 전까지 온 SCHEDULED다. 상태·이벤트·선수 스탯을 한 응답에서 받아 상태로 갈라진다.", [
- [{"k":"live","t":"5분마다 깨어난다","s":"한도 정지 중이면 아무것도 안 하고 끝난다",
+["라이브 폴링", "관리자가 정한 주기마다. 조회 대상은 LIVE 전체와 킥오프 폴링 주기(최소 1분) 전까지 온 SCHEDULED다. 상태·이벤트·선수 스탯을 한 응답에서 받아 상태로 갈라진다.", [
+ [{"k":"live","t":"설정 주기마다 깨어난다","s":"한도 정지 중이면 아무것도 안 하고 끝난다",
    "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]],["APIbasedSyncService",["isRequestLimitPaused"]]]}],
 
- [{"k":"calc","t":"조회 대상을 고른다","s":"API 경기 중 LIVE 전체 + 킥오프 4분 전까지 온 SCHEDULED · w 유무는 안 본다 · VOID·FINISHED는 안 든다",
+ [{"k":"calc","t":"조회 대상을 고른다","s":"API 경기 중 LIVE 전체 + 킥오프 폴링 주기(최소 1분) 전까지 온 SCHEDULED · w 유무는 안 본다 · VOID·FINISHED는 안 든다",
    "g":[["FixtureRepository",["findPollingCandidates"]]]}],
 
  [{"k":"ext","t":"경기 20개씩 묶어 조회한다","s":"상태·이벤트·스탯이 한 응답에",
    "g":[["ApiFootballFixtureProvider",["fetchByIds"]]]},
   {"k":"fail","t":"조회 자체가 실패 — 이번 틱 통째로 건너뜀","s":"경기별 처리 바깥이라 상태·이벤트·스탯 아무것도 저장되지 않는다",
-   "r":"5분 뒤 다음 틱에 같은 대상을 다시 조회한다. 그동안 봇은 새 이벤트 없이 DB만 보고 거래한다",
+   "r":"다음 폴링 틱에 같은 대상을 다시 조회한다. 그동안 봇은 새 이벤트 없이 DB만 보고 거래한다",
    "g":[["ApiFootballFixtureProvider",["fetchWithRetry"]]]},
   {"k":"fail","t":"한도 초과 — 자정까지 폴링 정지","s":"플래그를 켜고 이번 틱을 끝낸다",
    "r":"다음 UTC 00:00에 풀린다. 진행 중이던 경기는 상태가 멈춘 채 남고, 복구 뒤 첫 틱이 FT까지 한 번에 처리한다",
    "g":[["APIbasedSyncService",["pauseForRequestLimit"]]]},
   {"k":"fail","t":"응답에 그 경기만 없다","s":"묶음은 왔는데 그 경기가 빠짐 · 로그만 남기고 넘어간다",
-   "r":"5분 뒤 다음 틱에 다시. 같은 묶음의 다른 경기는 그대로 처리된다",
+   "r":"다음 폴링 틱에 다시. 같은 묶음의 다른 경기는 그대로 처리된다",
    "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]]]}],
 
  [{"k":"calc","t":"경기 하나씩 상태로 나눈다","s":"경기 하나가 트랜잭션 하나 · 하나가 실패해도 나머지는 계속",
@@ -272,18 +272,19 @@ FLOWS = [
 
  [{"k":"calc","t":"종료 — odds부터 본다","s":"w가 없으면 체인 한 번 · 받으면 계속 진행",
    "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]]]},
-  {"k":"fail","t":"FT인데 전원 없음 — VOID + 어드민 알림","s":"난이도를 정할 수 없어 배당을 계산할 수 없다",
-   "r":"자동으로 되돌리는 경로가 없다. 사람이 판단한다",
-   "g":[["Fixture",["markVoid"]],["FeedAdminAlertService",["alert"]]]},
+  {"k":"fail","t":"FT인데 전원 없음 — 알리고 종료 처리는 계속","s":"난이도를 정할 수 없어 지금은 배당을 계산할 수 없다",
+   "r":"FINISHED까지는 그대로 간다. 유예 뒤 정산 직전 확인에서 odds가 여전히 없으면 보류된다",
+   "g":[["FeedAdminAlertService",["alert"]]],
+   "j":"정산 보류·해제"},
   {"k":"fail","t":"FT인데 odds 호출이 예외 — 이번 틱 중단","s":"FINISHED로 올리지 않고 그대로 둔다",
-   "r":"5분 뒤 다음 틱에 다시 FT 분기로 들어온다",
+   "r":"다음 폴링 틱에 다시 FT 분기로 들어온다",
    "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]]]}],
 
  [{"k":"out","t":"FT 스탯·이벤트를 저장한다","s":"명단에 있고 응답에 없는 선수는 결장 0점 행",
    "g":[["LiveEventPollingScheduler",["pollStats"]],["StatIngestService",["ingest"]],
         ["ApiFootballEventProvider",["ingestSnapshot"]]]},
   {"k":"fail","t":"FT 스탯이 통째로 비어 있다 — 트랜잭션 롤백","s":"명단 전원이 결장 0점으로 확정되는 것을 막는다 · 상태도 안 바뀐다",
-   "r":"5분 뒤 다음 틱에 FT 분기를 다시 탄다. 응답이 계속 비면 종료되지 않은 채로 남는다",
+   "r":"다음 폴링 틱에 FT 분기를 다시 탄다. 응답이 계속 비면 종료되지 않은 채로 남는다",
    "g":[["LiveEventPollingScheduler",["pollStats"]]]}],
 
  [{"k":"out","t":"FINISHED로 바꾸고 보유량을 얼린다","s":"finishedAt = 지금 · 명단 전원의 FT 시점 보유 수량",
@@ -309,6 +310,13 @@ FLOWS = [
 
  [{"k":"calc","t":"유예 하루가 지났는지 본다","s":"finishedAt + 1,440분 · 보류 중인 경기는 조회에서 빠진다",
    "g":[["FixtureSettlementService",["findDueFixtureIds"]],["FixtureRepository",["findByStatusAndFinishedAtBefore"]]],
+   "j":"정산 보류·해제"}],
+
+ [{"k":"calc","a":"branch","q":"그 경기에 odds가 있나?","e":"있다","t":"마지막 확인으로 넘어간다","s":"수기·리플레이는 등록할 때 odds가 필수라 늘 이쪽이다",
+   "g":[["FixtureSettlementService",["finalCheck"]]]},
+  {"k":"calc","e":"없다","t":"정산하지 않고 보류한다","s":"경기 행을 잠근 뒤 다시 보고 보류 · 관리자에게 알린다",
+   "g":[["FixtureSettlementService",["finalCheck","holdFixtureWithoutOdds"]],["Fixture",["holdSettlement"]],
+        ["FeedAdminAlertService",["alert"]]],
    "j":"정산 보류·해제"}],
 
  [{"k":"ext","t":"마지막 확인 — 스탯·이벤트를 한 번 더 받는다","s":"API 경기만 · 20개씩 묶어 한 번 · 경기 하나가 트랜잭션 하나 · 수기·리플레이는 건너뛴다",
@@ -439,7 +447,7 @@ FLOWS = [
    "r":"어드민 알림. 경기는 SCHEDULED로 남고 폴링도 계속되지만 상태는 안 올라간다. FT 분기에서 체인이 한 번 더 돈다",
    "g":[["FeedAdminAlertService",["alert"]],["LiveEventPollingScheduler",["pollFixture"]]]},
   {"k":"fail","e":"예외","t":"예외 — 이번만 건너뛴다","s":"연결 오류·타임아웃·408·429·499·5xx만 예외로 친다",
-   "r":"30분 전이면 5분 뒤 재확인에서 다시. FT면 5분 뒤 다음 폴링 틱에서 다시",
+   "r":"30분 전이면 5분 뒤 재확인에서 다시. FT면 다음 폴링 틱에서 다시",
    "g":[["ApiFootballFixtureProvider",["isRetryable"]],["FixturePreflightScheduler",["scheduleRetry"]]]}],
 
  [{"k":"out","t":"세 경로가 여기로 모인다","s":"등록과 함께 · 또는 odds만 나중에",
@@ -458,8 +466,9 @@ FLOWS = [
    "g":[["DividendService",["settle"]]],
    "j":"경기 종료 → 배당"},
   {"k":"fail","t":"FT까지 w가 없으면 — 체인 마지막 한 번","s":"받으면 FINISHED로 진행한다",
-   "r":"전원 없음이면 VOID + 어드민 알림으로 끝난다. 예외면 5분 뒤 다음 틱에 다시 FT 분기로 들어온다",
-   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]],["Fixture",["markVoid"]],["FeedAdminAlertService",["alert"]]]}],
+   "r":"전원 없음이면 알리고 종료 처리는 계속한다. 정산 직전 확인에서 odds가 여전히 없으면 보류된다. 예외면 다음 폴링 틱에 다시 FT 분기로 들어온다",
+   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]],["FeedAdminAlertService",["alert"]],
+        ["FixtureSettlementService",["holdFixtureWithoutOdds"]]]}],
 
  [{"k":"nu","t":"VOID가 된 경기는 수기 odds 하나로 되살린다","s":"경기 행을 잠그고 저장과 상태 복구를 한 트랜잭션에서 한다",
    "g":[["AdminManualFeedController",["snapshotOdds"]],["FixtureSaveService",["snapshotOddsAndRestoreVoid"]]]}],
@@ -477,7 +486,7 @@ FLOWS = [
 
 
 ["새 정보가 봇에게 닿기까지", "사건과 평점은 들어오는 문이 다르다. 저장됐다고 봇이 바로 보는 것도 아니다 — 봇마다 볼 수 있게 되는 시각이 따로 있고, 실제로 보는 것은 그 뒤 첫 봇 실행 때다.", [
- [{"k":"ext","t":"API·수기·리플레이가 새 정보를 준다","s":"5분 폴링 · 관리자 입력 · 리플레이 1초 틱 · 이 주기는 봇 실행 주기(5초)와 아무 상관이 없다",
+ [{"k":"ext","t":"API·수기·리플레이가 새 정보를 준다","s":"설정 주기 폴링 · 관리자 입력 · 리플레이 1초 틱 · 이 주기는 봇 실행 주기(5초)와 아무 상관이 없다",
    "g":[["LiveEventPollingScheduler",["pollLiveFixtures"],"alt"],
         ["ManualMatchStatProvider",["submitStats"]],["ReplayProvider",["tick"]]]}],
 
@@ -535,7 +544,7 @@ FLOWS = [
   {"k":"calc","t":"30분 전은 지났고 킥오프는 안 지남","s":"기동 직후 바로 실행해 놓친 확인을 메운다",
    "g":[["FixturePreflightScheduler",["schedule","runPreflight"]]]},
   {"k":"fail","t":"킥오프가 이미 지남 — 예약하지 않는다","s":"사전 확인은 포기한다",
-   "r":"5분 폴링이 그 경기를 집는다. odds가 없으면 FT 분기에서 체인이 한 번 더 시도한다",
+   "r":"라이브 폴링이 그 경기를 집는다. odds가 없으면 FT 분기에서 체인이 한 번 더 시도한다",
    "g":[["FixtureRepository",["findPollingCandidates"]]]}],
 
  [{"k":"live","t":"폴링이 밀린 상태를 한 번에 처리한다","s":"꺼져 있는 동안 시작했든 끝났든 첫 틱에서 따라잡는다",
@@ -544,8 +553,8 @@ FLOWS = [
   {"k":"calc","t":"SCHEDULED인데 API가 종료 — 바로 종료 처리","s":"같은 FT 순서를 그대로 탄다 · finishedAt은 복구 시각",
    "g":[["Fixture",["finish"]],["EventIngestService",["onFullTime"]]]},
   {"k":"fail","t":"w 없이 꺼졌다 살아난 경기","s":"FT 분기에서 체인을 한 번 돌린다",
-   "r":"받으면 FINISHED로 진행. 전원 없음이면 VOID + 알림. 예외면 5분 뒤 다시",
-   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]],["Fixture",["markVoid"]]]}],
+   "r":"받으면 FINISHED로 진행. 전원 없음이면 알림 후 FINISHED, 정산 직전에 보류. 예외면 다음 폴링 틱에 다시",
+   "g":[["APIbasedSyncService",["fetchAndSnapshotOdds"]],["FeedAdminAlertService",["alert"]]]}],
 
  [{"k":"fail","t":"안 이어지는 것 — 실패 선수 목록","s":"메모리에만 있어서 재기동에 사라진다",
    "r":"기동 시 동기화 한 번이 전체를 다시 돌아 같은 선수를 다시 실패로 잡는다. 결과는 같아진다",
@@ -823,9 +832,12 @@ FLOWS = [
    "g":[["AuthController",["getMyInfo","changePassword","uploadProfileImage"]],["AuthService",["changePassword"]],["ProfileImageService",["upload"]]]}],
 ]],
 
-["정산 보류·해제", "관리자가 종료된 경기의 자동 정산을 멈추고 다시 푼다. 보류하면 정산 대상 조회에서 빠지고, 풀면 그 자리로 돌아온다.", [
- [{"k":"nu","t":"보류한다","s":"FINISHED 경기만 · 다른 상태면 거부한다",
-   "g":[["AdminFixtureController",["holdSettlement"]],["FixtureSettlementService",["holdSettlement"]]]}],
+["정산 보류·해제", "종료된 경기의 자동 정산을 멈추고 다시 푼다. 보류하면 정산 대상 조회에서 빠지고, 풀면 그 자리로 돌아온다. 영구히 지급하지 않기로 하면 배당 취소로 닫는다.", [
+ [{"k":"nu","t":"관리자가 보류한다","s":"FINISHED 경기만 · 다른 상태면 거부한다",
+   "g":[["AdminFixtureController",["holdSettlement"]],["FixtureSettlementService",["holdSettlement"]]]},
+  {"k":"calc","t":"odds 없이 유예가 끝나면 알아서 보류된다","s":"정산 직전 확인이 odds를 보고 보류로 보낸다 · 관리자에게 알린다",
+   "g":[["FixtureSettlementService",["finalCheck","holdFixtureWithoutOdds"]]],
+   "j":"경기 종료 → 배당"}],
 
  [{"k":"out","t":"FINISHED → SETTLEMENT_HELD","s":"finishedAt은 그대로 둔다",
    "g":[["Fixture",["holdSettlement"]]]}],
@@ -848,9 +860,20 @@ FLOWS = [
   {"k":"calc","e":"아직 남았다","t":"남은 시간만큼 더 기다린다","s":"종료 직후에 묶었다가 금방 풀면 여기에 해당한다",
    "g":[["FixtureRepository",["findByStatusAndFinishedAtBefore"]]]}],
 
- [{"k":"calc","t":"다음 1분 틱의 마지막 확인부터 다시 탄다","s":"보류 전에 서 있던 자리로 돌아온다",
+ [{"k":"calc","t":"다음 1분 틱의 마지막 확인부터 다시 탄다","s":"보류 전에 서 있던 자리로 돌아온다 · odds를 넣지 않고 풀었으면 거기서 다시 보류된다",
    "g":[["FixtureSettlementScheduler",["tick"]],["FixtureSettlementService",["finalCheck"]]],
    "j":"경기 종료 → 배당"}],
+
+ [{"k":"nu","a":"none","t":"배당 취소 — 보류한 경기를 영구히 지급하지 않는다","s":"SETTLEMENT_HELD에서만 · 관리자가 누를 HTTP 문은 아직 열지 않았다",
+   "g":[["FixtureSettlementService",["cancelSettlement"]]]}],
+
+ [{"k":"out","t":"SETTLEMENT_HELD → SETTLEMENT_CANCELED","s":"되돌리지 않는 끝 상태",
+   "g":[["Fixture",["cancelSettlement"]]]}],
+
+ [{"k":"calc","t":"어느 경로도 이 경기를 다시 열지 않는다","s":"해제·정산 대상 조회·FT 신호·매일 동기화·명단 확정·누락 선수 보완이 모두 거부하거나 건너뛴다",
+   "g":[["Fixture",["releaseSettlementHold","finish","markVoid"],"ind"],["EventIngestService",["onFullTime"]],
+        ["APIbasedSyncService",["applyPolledStatus","upsertFixture","rejectCompletedFixture"],"ind"],
+        ["FixtureRosterService",["registerManual"]],["FixtureSettlementService",["supplementPlayer"]]]}],
 ]],
 
 
@@ -990,26 +1013,26 @@ FLOWS = [
 
 
 ["평점이 오르면 얼마나 더 사나", "공포형 봇만 쓰는 두 번째 재료다. 평점이 좋아진 만큼만 더 사고, 나빠진 만큼만 더 판다. 같은 평점을 다시 봐도 또 사지는 않는다.", [
- [{"k":"calc","t":"평점 6.0~7.5 사이에서는 평점 때문에 매매하지 않는다","s":"평범한 경기력에 반응하지 않는 구간",
+ [{"k":"calc","t":"평점 6.5 이상 7.0 미만(1인분)에서는 평점 때문에 매매하지 않는다","s":"평범한 경기력에 반응하지 않는 구간 · 6.5 미만은 bad, 7.0 이상은 good",
    "g":[["PanicStrategy",["evaluate"]]]}],
 
- [{"k":"calc","t":"7.5를 넘는 0.1마다 가용 현금의 2%가 매수 예산","s":"7.8이면 세 칸 = 6%",
+ [{"k":"calc","t":"7.0부터 0.1마다 가용 현금의 2%가 매수 예산","s":"7.0이면 한 칸 = 2% · 7.2면 세 칸 = 6%",
    "g":[["PanicStrategy",["evaluate"]]]},
-  {"k":"calc","t":"6.0 밑으로 내려가는 0.1마다 보유량의 2%가 매도량","s":"5.7이면 세 칸 = 6%",
+  {"k":"calc","t":"6.5 밑으로 내려가면 0.1마다 보유량의 2%가 매도량","s":"6.45면 한 칸 = 2% · 6.3이면 두 칸 = 4%",
    "g":[["PanicStrategy",["evaluate"]]]}],
 
  [{"k":"calc","a":"none","t":"이미 반응한 구간은 빼고 계산한다","s":"이번 주문량 = 지금 칸 수 − 이미 낸 칸 수 · 아래는 새 경기에서 벌어지는 보통의 순서다",
    "g":[["PanicStrategy",["evaluate"]]]}],
 
- [{"k":"calc","t":"① 처음 본 평점이 7.8","s":"7.5보다 0.3 높다 → 세 칸 → 현금 6%를 매수 예산으로 잡는다"},
-  {"k":"calc","t":"② 같은 7.8을 다시 봐도 더 사지 않는다","s":"세 칸까지는 이미 반응했다"},
-  {"k":"calc","t":"③ 7.9를 보면 새로 오른 0.1만","s":"한 칸 = 2%"}],
+ [{"k":"calc","t":"① 이 경기에서 처음 본 유효 평점이 6.8","s":"기준만 세우고 주문하지 않는다 · 매수·매도 기억이 둘 다 6.8에서 시작한다"},
+  {"k":"calc","t":"② 7.2를 보면 세 칸을 산다","s":"7.0 이상 세 칸 − 이미 낸 칸 0 → 현금 6%를 매수 예산으로 잡는다"},
+  {"k":"calc","t":"③ 같은 7.2를 다시 봐도 더 사지 않는다","s":"세 칸까지는 이미 반응했다"}],
 
- [{"k":"calc","t":"④ 7.7로 내렸다가 7.8로 돌아와도 더 사지 않는다","s":"올라간 적 있는 구간이라 새로 오른 칸이 없다"},
+ [{"k":"calc","t":"④ 7.1로 내렸다가 7.2로 돌아와도 더 사지 않는다","s":"올라간 적 있는 구간이라 새로 오른 칸이 없다"},
   {"k":"calc","t":"⑤ 파는 쪽 기억은 따로 둔다","s":"매수 기억과 매도 기억이 서로를 건드리지 않는다"},
-  {"k":"calc","t":"⑥ 새 경기가 되면 그 경기 기억을 새로 시작한다","s":"기억의 키가 (봇, 경기)라서 경기가 바뀌면 새 칸이 생긴다"}],
+  {"k":"calc","t":"⑥ 새 경기가 되면 그 경기 기억을 새로 시작한다","s":"기억의 키가 (봇, 경기)라서 경기가 바뀌면 새 칸이 생기고, 그 경기의 첫 유효 평점에서 다시 시작한다"}],
 
- [{"k":"calc","a":"none","t":"이 '어디까지 봤는지 기억한 값'을 워터마크라고 부른다","s":"새 경기의 시작값은 매수 쪽 7500, 매도 쪽 6000 · 평점 7.5·6.0을 1,000배 정수로 적은 값이다",
+ [{"k":"calc","a":"none","t":"이 '어디까지 봤는지 기억한 값'을 워터마크라고 부른다","s":"시작값은 그 경기에서 처음 본 유효 평점이다 · 평점을 1,000배 정수로 적는다(6.8 → 6800)",
    "g":[["BotContext",[]]]}],
 
  [{"k":"calc","t":"이전 기록을 꺼내고 다음 판단용 기억을 갱신한다","s":"노출된 평점으로만 전진한다",
@@ -1024,8 +1047,8 @@ FLOWS = [
   {"k":"calc","t":"주문이 생략되거나 거절돼도 본 기록은 되돌리지 않는다","s":"되돌리면 같은 평점에 매 회차 다시 발사되고, 나중에 돈이 생겼을 때 지나간 평점에 뒤늦게 반응한다",
    "g":[["BotContextFactory",["create"]]]}],
 
- [{"k":"doc","a":"none","t":"설계 문서와 다른 곳 — 첫 평점에 주문하지 않는 예외",
-   "s":"문서: 서버를 다시 켠 뒤 첫 평점만 기억을 세우고 주문하지 않는다(새 경기는 7500·6000에서 시작). 코드: 경기마다 첫 평점에 적용하므로, 서버가 계속 떠 있어도 새 경기의 첫 평점에는 주문이 나가지 않는다",
+ [{"k":"doc","a":"none","t":"설계 문서와 다른 곳 — 평점 없음이 첫 관측을 써 버린다",
+   "s":"문서: 평점이 비어 있는 장은 관측으로 치지 않고, 첫 유효 평점에서 기준만 세운다. 코드: 비어 있는 장도 그 경기의 첫 관측으로 기록해, 뒤이은 첫 유효 평점(예: 7.8)에 기준을 세우지 않고 매수한다",
    "g":[["BotContextFactory",["create"]]]}],
 
  [{"k":"calc","a":"back","t":"사건 반응과 겹치면 한쪽이 생략된다","s":"같은 회차에 사건 주문과 평점 주문이 부딪히는 경우",
@@ -1131,7 +1154,7 @@ FLOWS = [
 
  [{"k":"out","t":"경기별 매수·매도 워터마크","s":"(봇, 경기)가 키 · 평점이 노출될 때 전진한다 · 평점 기록과 같은 시점에 지워진다",
    "g":[["BotContextFactory",["create","clearFixture"]]]},
-  {"k":"calc","t":"지운 뒤 — 다음 경기는 7500·6000에서 다시 시작","s":"경기가 바뀌면 키가 바뀌므로 따로 초기화하는 동작이 없다",
+  {"k":"calc","t":"지운 뒤 — 다음 경기는 그 경기의 첫 유효 평점에서 다시 시작","s":"경기가 바뀌면 키가 바뀌므로 따로 초기화하는 동작이 없다",
    "g":[["BotContextFactory",["create"]]],
    "j":"평점이 오르면 얼마나 더 사나"}],
 
@@ -1158,7 +1181,7 @@ FLOWS = [
    "x":"{\n  \"fixture\": {\"id\": 1208039},\n  \"events\": [{\n    \"time\": {\"elapsed\": 30, \"extra\": 0},\n    \"team\": {\"id\": 50},\n    \"player\": {\"id\": 306},\n    \"assist\": {\"id\": null},\n    \"type\": \"Goal\",\n    \"detail\": \"Normal Goal\"\n  }],\n  \"players\": [{\n    \"team\": {\"id\": 50},\n    \"players\": [{\n      \"player\": {\"id\": 306},\n      \"statistics\": [{\"games\": {\"rating\": \"7.35\"}}]\n    }]\n  }]\n}",
    "g":[["ApiFootballFixtureProvider",["fetchByIds"]]]}],
 
- [{"k":"live","t":"① 5분 폴링이 이번 회차 시각을 한 번 잡는다","s":"이 시각 하나를 이번 회차의 모든 경기·모든 선수가 같이 쓴다",
+ [{"k":"live","t":"① 라이브 폴링이 이번 회차 시각을 한 번 잡는다","s":"이 시각 하나를 이번 회차의 모든 경기·모든 선수가 같이 쓴다",
    "x":"receivedAt          = 폴링 시작 시각\nreceivedAt.toEpochMilli()\n                    = 1789102800000",
    "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]]],
    "j":"라이브 폴링"}],
@@ -1219,7 +1242,7 @@ FLOWS = [
    "x":"① 담당 선수 306의 평점 항목만 남긴다\n② 이 봇이 이미 본 키는 뺀다\n③ 수신 시각 + 기본 대기 + 추가 대기가 지난 것만 남긴다\n④ 남은 것 중 가장 먼저 수신된 한 장을 고른다\n⑤ 수신 시각이 같으면 묶음 번호 문자열 순서로 고른다\n⑥ 남은 것이 없으면 이번에 전달할 평점은 없다",
    "g":[["BotContextFactory",["create","isVisible"]]]},
   {"k":"out","t":"⑫ 고른 한 장을 본 기록에 넣고 전략에 넘긴다","s":"이번 평점과, 비교에 쓸 이전 기록(워터마크)을 함께 넘긴다",
-   "x":"seenRatingKeySet.add(key)\nBotContext\n  ratingMilli        = 7350\n  buyWatermarkMilli  = 7500  (새 경기 시작값)\n  sellWatermarkMilli = 6000",
+   "x":"seenRatingKeySet.add(key)\nBotContext\n  ratingMilli        = 7350\n  buyWatermarkMilli  = 7350  (이 경기 첫 유효 평점 — 기준만 세움)\n  sellWatermarkMilli = 7350",
    "g":[["BotContextFactory",["create"]],["BotContext",[]]],
    "j":"평점이 오르면 얼마나 더 사나"}],
 
@@ -1227,7 +1250,7 @@ FLOWS = [
    "x":"ratingSnapshotId = \"legacy|900|306|<수신 밀리초>\"",
    "g":[["BotContextFactory",["updateRating"]]]}],
 
- [{"k":"live","a":"none","t":"두 번째 장면 — 5분 뒤 같은 내용을 다시 받는다","s":"골도 그대로, 평점도 7.35 그대로라고 하자 · 이번 회차 시각만 바뀐다",
+ [{"k":"live","a":"none","t":"두 번째 장면 — 다음 회차에 같은 내용을 다시 받는다","s":"골도 그대로, 평점도 7.35 그대로라고 하자 · 이번 회차 시각만 바뀐다",
    "x":"receivedAt.toEpochMilli() = 1789103100000",
    "g":[["LiveEventPollingScheduler",["pollLiveFixtures"]]]}],
 
@@ -1239,8 +1262,8 @@ FLOWS = [
    "g":[["ApiFootballEventProvider",["resolveNewEventList"]],["EventIngestService",["ingest"]],
         ["PlayerMatchEventRepository",["existsByProviderAndExternalEventId"]]]}],
 
- [{"k":"calc","a":"none","t":"새 평점 기록이 생겼다고 새 주문이 나오는 것은 아니다","s":"네 가지는 서로 다른 사건이다 · 이 예시의 7.35는 아무 반응도 하지 않는 구간이다",
-   "x":"새 기록으로 저장됨   ratingMap에 새 Map.Entry가 생겼다\n      ↓\n봇이 볼 시간이 됨    수신 시각 + 기본 대기 + 추가 대기가 지났다\n      ↓\n봇이 판단함          전략이 이 평점으로 계산했다\n      ↓\n필요할 때 주문함     7350은 6000~7500 무반응 구간이라 이번엔 주문 없음\n                     (반응 구간이어도 이미 반응한 칸이면 워터마크가 막는다)",
+ [{"k":"calc","a":"none","t":"새 평점 기록이 생겼다고 새 주문이 나오는 것은 아니다","s":"네 가지는 서로 다른 사건이다 · 이 예시의 7.35는 good 구간이지만 첫 장에서 이미 기준으로 잡혔다",
+   "x":"새 기록으로 저장됨   ratingMap에 새 Map.Entry가 생겼다\n      ↓\n봇이 볼 시간이 됨    수신 시각 + 기본 대기 + 추가 대기가 지났다\n      ↓\n봇이 판단함          전략이 이 평점으로 계산했다\n      ↓\n필요할 때 주문함     7350은 이미 기억한 칸(7350)과 같아 이번엔 주문 없음\n                     (새로 오른 칸이 있어야 주문이 나간다)",
    "g":[["PanicStrategy",["evaluate"]],["BotContextFactory",["create"]]],
    "j":"평점이 오르면 얼마나 더 사나"}],
 ]],

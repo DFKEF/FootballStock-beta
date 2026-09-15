@@ -12,19 +12,27 @@ import static org.mockito.Mockito.when;
 import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
 import com.dfkef.footballstock.economy.dto.WeightPair;
 import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.ReplayFixtureFile;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureFileReader;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
 import com.dfkef.footballstock.feed.provider.ReplayMatchStatProvider;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.feed.repository.ReplayFixtureFileRepository;
 import com.dfkef.footballstock.feed.dto.FixtureDraft;
 import com.dfkef.footballstock.global.error.BusinessException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.core.io.ClassPathResource;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -52,7 +60,9 @@ class ReplayBasedSyncServiceTest {
     private final FixtureWeightCalculator fixtureWeightCalculator = mock(FixtureWeightCalculator.class);
     private final FixtureRosterService fixtureRosterService = mock(FixtureRosterService.class);
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final ReplayFixtureFileReader fixtureFileReader = new ReplayFixtureFileReader(objectMapper);
+    private final ReplayFixtureFileRepository replayFixtureFileRepository = mock(ReplayFixtureFileRepository.class);
+    private final ReplayFixtureFileReader fixtureFileReader =
+            new ReplayFixtureFileReader(objectMapper, replayFixtureFileRepository);
     private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
     private final ReplayBasedSyncService service = new ReplayBasedSyncService(
             new FixtureSaveService(fixtureRepository, fixtureWeightCalculator, clock),
@@ -91,6 +101,7 @@ class ReplayBasedSyncServiceTest {
     @Test
     @DisplayName("리플레이 파일에 odds가 있으면 경기 등록 후 w까지 스냅샷한다")
     void preparesFixtureWithOdds() {
+        givenStoredFixture("fixture-with-odds.json");
         Fixture fixture = mock(Fixture.class);
         when(fixture.getId()).thenReturn(1L);
         when(fixtureRepository.save(any(Fixture.class))).thenReturn(fixture);
@@ -109,6 +120,7 @@ class ReplayBasedSyncServiceTest {
     @Test
     @DisplayName("리플레이 파일에 odds가 없으면 경기 등록을 거부한다")
     void rejectsFixtureWithoutOdds() {
+        givenStoredFixture("fixture-without-odds.json");
         IllegalStateException exception = assertThrows(
                 IllegalStateException.class,
                 () -> service.prepareFromFixtureFile("fixture-without-odds.json"));
@@ -118,5 +130,20 @@ class ReplayBasedSyncServiceTest {
                 exception.getMessage());
         verify(fixtureRepository, never()).save(any(Fixture.class));
         verify(fixtureWeightCalculator, never()).calculate(anyLong(), anyLong(), anyLong());
+    }
+
+    /** 테스트 리소스의 리플레이 JSON을 업로드로 보관된 파일처럼 돌려주게 한다. */
+    private void givenStoredFixture(String fixtureFileName) {
+        try (InputStream inputStream = new ClassPathResource("replay/" + fixtureFileName).getInputStream()) {
+            ReplayFixtureFile storedFile = ReplayFixtureFile.builder()
+                    .fileName(fixtureFileName)
+                    .content(new String(inputStream.readAllBytes(), StandardCharsets.UTF_8))
+                    .uploadedAt(FIXED_NOW)
+                    .build();
+            when(replayFixtureFileRepository.findByFileName(fixtureFileName))
+                    .thenReturn(Optional.of(storedFile));
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
     }
 }

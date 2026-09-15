@@ -89,7 +89,7 @@ public class FixtureSaveService {
     }
 
     /**
-     * 관리자가 입력한 odds를 저장하고, odds 부족으로 {@code VOID}가 된 경기를 복구한다.
+     * 관리자가 입력한 odds를 저장하고, {@code VOID}가 된 경기를 복구한다.
      * <p>
      * 경기 행을 잠근 한 트랜잭션에서 처리하므로 odds만 저장되고 {@code VOID}가 남지 않는다.
      * 기존 odds가 있으면 덮어쓰지 않고 그 값을 유지한 채 상태만 복구한다.

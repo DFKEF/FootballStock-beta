@@ -72,7 +72,7 @@ public class FixturePreflightScheduler {
      * <h4>애플리케이션 기동 뒤 DB의 예정 경기로 메모리 예약을 복구한다.</h4>
      *
      * <p>킥오프 30분 전이 지났지만 아직 시작 전이면 즉시 실행한다.<br>
-     * 킥오프가 지난 경기는 5분 통합 폴링이 처리하므로 여기서 예약하지 않는다.</p>
+     * 킥오프가 지난 경기는 통합 폴링이 처리하므로 여기서 예약하지 않는다.</p>
      */
     @EventListener(ApplicationReadyEvent.class)
     public void restoreScheduledTasks() {
@@ -110,7 +110,7 @@ public class FixturePreflightScheduler {
     private void schedule(Fixture fixture) {
         cancel(fixture.getId());
 
-        // 킥오프가 지난 경기는 5분 통합 폴링이 복구하므로 사전 확인을 중복 실행하지 않는다.
+        // 킥오프가 지난 경기는 통합 폴링이 복구하므로 사전 확인을 중복 실행하지 않는다.
         Instant now = clock.instant();
         if (!fixture.getKickoffAt().isAfter(now)) {
             return;

@@ -34,10 +34,11 @@ class FixtureRepositoryTest {
     private FixtureRepository fixtureRepository;
 
     @Test
-    @DisplayName("배당이 없는 지난 SCHEDULED 경기와 LIVE 경기도 API 폴링 후보에 포함한다")
+    @DisplayName("시작 임박·지난 SCHEDULED 경기와 LIVE 경기를 API 폴링 후보에 포함한다")
     void includesOddslessAndOverdueFixturesInPollingCandidates() {
         // given — 폴링 대상과 시간·provider 조건에서 벗어난 경기를 함께 저장한다.
         saveFixture("overdue", "API_FOOTBALL", FixtureStatus.SCHEDULED, NOW.minusSeconds(60));
+        saveFixture("imminent", "API_FOOTBALL", FixtureStatus.SCHEDULED, NOW.plusSeconds(299));
         saveFixture("live", "API_FOOTBALL", FixtureStatus.LIVE, NOW.plusSeconds(600));
         saveFixture("not-due", "API_FOOTBALL", FixtureStatus.SCHEDULED, NOW.plusSeconds(301));
         saveFixture("manual", "MANUAL", FixtureStatus.SCHEDULED, NOW.minusSeconds(120));
@@ -50,11 +51,40 @@ class FixtureRepositoryTest {
                 NOW.plusSeconds(300)
         );
 
-        // then — odds가 없는 overdue·LIVE 경기만 킥오프 순서대로 반환한다.
+        // then — 시작 임박·overdue·LIVE 경기만 킥오프 순서대로 반환한다.
         assertEquals(
-                List.of("overdue", "live"),
+                List.of("overdue", "imminent", "live"),
                 fixtureList.stream().map(Fixture::getExternalFixtureId).toList()
         );
+    }
+
+    @Test
+    @DisplayName("종료 시각보다 늦은 기준 시각으로만 FINISHED 경기를 DB에서 다시 찾는다")
+    void restoresSettlementTargetAfterFinishedAtBoundary() {
+        // Given: FT 시각과 상태가 DB에 저장되어 프로세스 메모리 없이도 복구 가능한 경기다.
+        Instant finishedAt = NOW;
+        Fixture fixture = Fixture.builder()
+                .provider("API_FOOTBALL")
+                .externalFixtureId("settlement-boundary")
+                .competition("Premier League")
+                .homeTeam("Home")
+                .awayTeam("Away")
+                .kickoffAt(NOW.minusSeconds(7_200))
+                .status(FixtureStatus.LIVE)
+                .build();
+        fixture.finish(finishedAt);
+        fixtureRepository.saveAndFlush(fixture);
+
+        // When: 종료 시각과 그보다 1초 늦은 기준 시각으로 DB를 다시 조회한다.
+        List<Fixture> atFinishedAt = fixtureRepository.findByStatusAndFinishedAtBefore(
+                FixtureStatus.FINISHED, finishedAt);
+        List<Fixture> afterFinishedAt = fixtureRepository.findByStatusAndFinishedAtBefore(
+                FixtureStatus.FINISHED, finishedAt.plusSeconds(1));
+
+        // Then: 메서드 이름대로 같은 시각은 제외하고 더 늦은 기준에서 복구한다.
+        assertEquals(List.of(), atFinishedAt);
+        assertEquals(List.of("settlement-boundary"),
+                afterFinishedAt.stream().map(Fixture::getExternalFixtureId).toList());
     }
 
     private void saveFixture(

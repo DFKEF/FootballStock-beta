@@ -19,6 +19,7 @@ import com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.FixtureS
 import com.dfkef.footballstock.feed.provider.ApiFootballMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import java.time.Clock;
 import java.time.Duration;
@@ -41,8 +42,8 @@ class LiveEventPollingSchedulerTest {
 
     private static final Instant NOW = Instant.parse("2026-08-13T12:00:00Z");
 
-    /** 프로덕션의 POLLING_LEAD_TIME과 같은 값 — 폴링 대상 조회 인자를 맞추기 위해 둔다. */
-    private static final Duration POLLING_LEAD_TIME = Duration.ofMinutes(4);
+    /** 설정 주기 5분과 같은 프로덕션 대기 구간 — 폴링 대상 조회 인자를 맞추기 위해 둔다. */
+    private static final Duration POLLING_LEAD_TIME = Duration.ofMinutes(5);
 
     /** FT 경로는 빈 스탯을 허용하지 않으므로 최종 스탯 라인이 한 줄은 있어야 한다. */
     private static final StatLine STAT_LINE =
@@ -87,6 +88,10 @@ class LiveEventPollingSchedulerTest {
             return callback.doInTransaction(mock(TransactionStatus.class));
         });
 
+        // 관리자 설정 주기 5분을 킥오프 전 대기 구간으로도 쓰게 한다.
+        MarketConfigService marketConfigService = mock(MarketConfigService.class);
+        when(marketConfigService.getLong("live_polling_interval_millis")).thenReturn(300_000L);
+
         scheduler = new LiveEventPollingScheduler(
                 fixtureRepository,
                 fixtureProvider,
@@ -99,8 +104,10 @@ class LiveEventPollingSchedulerTest {
                 feedAdminAlertService,
                 eventPublisher,
                 transactionTemplate,
-                Clock.fixed(NOW, ZoneOffset.UTC)
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                marketConfigService
         );
+        scheduler.initialize();
     }
 
     @Test
@@ -246,6 +253,26 @@ class LiveEventPollingSchedulerTest {
     }
 
     @Test
+    @DisplayName("FT 스탯 저장이 롤백되면 봇에게만 평점 관측을 남기지 않는다")
+    void statSaveFailureDoesNotPublishRatingToBot() {
+        // Given: FT 응답의 평점 정규화는 성공하지만 DB 저장이 실패한다.
+        Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.FINISHED));
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
+                .thenReturn(List.of(STAT_LINE));
+        doThrow(new IllegalStateException("stat save failed"))
+                .when(statIngestService).ingest(1L, List.of(STAT_LINE));
+
+        // When: 실제 FT 폴링 경로가 저장을 시도한다.
+        scheduler.pollLiveFixtures();
+
+        // Then: 커밋되지 않은 평점이 봇 메모리에만 앞서 공개되면 안 된다.
+        verify(botContextFactory, never()).updateRating(
+                anyLong(), anyLong(), anyLong(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("경기 API 조회 오류는 종료 처리나 배당 준비를 만들지 않는다")
     void fixtureApiFailureDoesNotFinishFixture() {
         Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
@@ -295,20 +322,23 @@ class LiveEventPollingSchedulerTest {
     }
 
     @Test
-    @DisplayName("FT까지 모든 공급자에 odds가 없으면 VOID로 닫고 배당 흐름에 넣지 않는다")
-    void voidsFixtureWhenFullTimeOddsAreUnavailable() {
+    @DisplayName("FT까지 모든 공급자에 odds가 없어도 VOID로 닫지 않고 종료 처리한 뒤 알린다")
+    void finishesFixtureWithoutOddsWhenFullTimeOddsAreUnavailable() {
         Fixture fixture = pollingCandidateWithoutOdds(1L, "1001", FixtureStatus.SCHEDULED);
         stubPollingCandidates(fixture);
         stubSnapshots(snapshot("1001", FixtureStatus.FINISHED));
         when(apiBasedSyncService.fetchAndSnapshotOdds(1L))
                 .thenReturn(APIbasedSyncService.OddsFetchResult.ALL_EMPTY);
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
+                .thenReturn(List.of(STAT_LINE));
 
         scheduler.pollLiveFixtures();
 
-        verify(fixture).markVoid();
+        verify(fixture, never()).markVoid();
         verify(feedAdminAlertService).alert(any(String.class), any(Object[].class));
-        verify(eventIngestService, never()).onFullTime(anyLong());
-        verify(botContextFactory).clearFixture(1L);
+        verify(eventIngestService).onFullTime(1L);
+        verify(botContextFactory).markFixtureClosing(1L, NOW);
+        verify(botContextFactory, never()).clearFixture(anyLong());
     }
 
     @Test
@@ -340,6 +370,95 @@ class LiveEventPollingSchedulerTest {
         verify(botContextFactory).updateRating(
                 1L, 306L, 50L, 7_400, "API_FOOTBALL|1001|" + NOW.toEpochMilli(), NOW);
         verify(eventProvider).ingestSnapshot(1L, eventListNode);
+    }
+
+    @Test
+    @DisplayName("0분·0점인 미출전 선수는 봇 평점 판단에 공급하지 않는다")
+    void excludesZeroMinuteZeroRatingFromBotRating() {
+        // Given: 경기 응답에 0분·0점인 미출전 선수 행이 들어 있다.
+        Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
+        StatLine absentPlayer = new StatLine(
+                306L, 50L, 0, 0, 0, 0, 0, MatchSide.HOME);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.LIVE));
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
+                .thenReturn(List.of(absentPlayer));
+
+        // When: 실제 라이브 폴링 경로가 같은 응답의 스탯을 처리한다.
+        scheduler.pollLiveFixtures();
+
+        // Then: 미출전 0점은 봇의 평점 관측으로 전달하지 않는다.
+        verify(botContextFactory, never()).updateRating(
+                anyLong(), anyLong(), anyLong(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("출전 시간이 있는 실제 0점은 봇 평점 판단에 공급한다")
+    void suppliesPlayedZeroRatingToBot() {
+        // Given: 2분 출전했고 실제 평점이 0점인 선수 행이 있다.
+        Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
+        StatLine playedZeroRating = new StatLine(
+                306L, 50L, 2, 0, 0, 0, 0, MatchSide.HOME);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.LIVE));
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
+                .thenReturn(List.of(playedZeroRating));
+
+        // When: 실제 라이브 폴링 경로가 평점을 처리한다.
+        scheduler.pollLiveFixtures();
+
+        // Then: 출전한 선수의 0점은 유효한 관측값으로 전달한다.
+        verify(botContextFactory).updateRating(
+                1L, 306L, 50L, 0,
+                "API_FOOTBALL|1001|" + NOW.toEpochMilli(), NOW);
+    }
+
+    @Test
+    @DisplayName("미출전 평점을 제외해도 같은 응답의 이벤트는 처리한다")
+    void keepsEventsWhenAbsentRatingIsExcluded() {
+        // Given: 미출전 0점과 이벤트가 같은 경기 응답에 들어 있다.
+        Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
+        StatLine absentPlayer = new StatLine(
+                306L, 50L, 0, 0, 0, 0, 0, MatchSide.HOME);
+        stubPollingCandidates(fixture);
+        stubSnapshots(snapshot("1001", FixtureStatus.LIVE));
+        when(matchStatProvider.normalize(fixture, playerStatListNode))
+                .thenReturn(List.of(absentPlayer));
+
+        // When: 실제 라이브 폴링 경로가 통합 응답을 처리한다.
+        scheduler.pollLiveFixtures();
+
+        // Then: 평점 제외 여부와 무관하게 이벤트 배열은 공통 처리 경로에 전달한다.
+        verify(eventProvider).ingestSnapshot(1L, eventListNode);
+    }
+
+    @Test
+    @DisplayName("폴링 주기가 1분 미만이면 킥오프까지 1분 미만 남은 경기부터 폴링한다")
+    void usesOneMinuteLeadTimeWhenPollingIntervalIsShorterThanOneMinute() {
+        MarketConfigService marketConfigService = mock(MarketConfigService.class);
+        when(marketConfigService.getLong("live_polling_interval_millis")).thenReturn(30_000L);
+        LiveEventPollingScheduler shortIntervalScheduler = new LiveEventPollingScheduler(
+                fixtureRepository,
+                fixtureProvider,
+                matchStatProvider,
+                eventProvider,
+                eventIngestService,
+                statIngestService,
+                botContextFactory,
+                apiBasedSyncService,
+                feedAdminAlertService,
+                eventPublisher,
+                transactionTemplate,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                marketConfigService
+        );
+        shortIntervalScheduler.initialize();
+
+        shortIntervalScheduler.pollLiveFixtures();
+
+        verify(fixtureRepository).findPollingCandidates(
+                "API_FOOTBALL", FixtureStatus.SCHEDULED, FixtureStatus.LIVE,
+                NOW.plus(Duration.ofMinutes(1)));
     }
 
     /** 폴링 대상으로 조회되고 잠금까지 되는 경기 하나를 만든다. */

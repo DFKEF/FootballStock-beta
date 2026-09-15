@@ -7,16 +7,27 @@ import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
+import com.dfkef.footballstock.bot.strategy.PanicStrategy;
+import com.dfkef.footballstock.economy.service.DividendService;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
+import com.dfkef.footballstock.feed.provider.ApiFootballEventProvider;
+import com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
+import com.dfkef.footballstock.feed.service.EventIngestService;
+import com.dfkef.footballstock.feed.service.FixtureRosterService;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.Trade;
+import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.player.repository.PlayerRepository;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
 import com.dfkef.footballstock.bot.dto.BotSnapshotData.AssetSnapshot;
@@ -29,13 +40,17 @@ import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingSnapshot;
 import com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /** {@link BotContextFactory}의 전략 입력 스냅샷 조립을 검증한다. */
@@ -206,6 +221,120 @@ class BotContextFactoryTest {
     }
 
     @Test
+    @DisplayName("수기 보충 뒤 API가 복구해 같은 사건을 보내도 봇에는 한 번만 노출한다")
+    void deduplicatesSameIncidentAcrossManualAndApiRecovery() {
+        BotConfig botConfig = botConfig(null);
+        EventSnapshot manualGoal = event(
+                10L, 900L, PLAYER_ID, EventType.GOAL,
+                EXTERNAL_PLAYER_ID, 50L, 64, STARTED_AT);
+        EventSnapshot recoveredApiGoal = event(
+                11L, 900L, PLAYER_ID, EventType.GOAL,
+                EXTERNAL_PLAYER_ID, 50L, 64, STARTED_AT.plusSeconds(1));
+
+        BotContext context = factory.create(
+                botConfig,
+                snapshot(STARTED_AT.plusSeconds(300),
+                        List.of(manualGoal, recoveredApiGoal), Map.of())
+        );
+
+        assertEquals(1, context.visibleEvents().size());
+        assertEquals(EventType.GOAL, context.visibleEvents().getFirst().eventType());
+    }
+
+    @Test
+    @DisplayName("같은 선수가 30분과 64분에 넣은 두 골은 둘 다 노출한다")
+    void exposesTwoGoalsBySamePlayerAtDifferentMinutes() {
+        BotConfig botConfig = botConfig(null);
+        EventSnapshot minute30 = event(
+                12L, 900L, PLAYER_ID, EventType.GOAL,
+                EXTERNAL_PLAYER_ID, 50L, 30, STARTED_AT);
+        EventSnapshot minute64 = event(
+                13L, 900L, PLAYER_ID, EventType.GOAL,
+                EXTERNAL_PLAYER_ID, 50L, 64, STARTED_AT.plusSeconds(1));
+
+        BotContext context = factory.create(
+                botConfig,
+                snapshot(STARTED_AT.plusSeconds(300), List.of(minute30, minute64), Map.of())
+        );
+
+        assertEquals(List.of(12L, 13L), context.visibleEvents().stream()
+                .map(BotVisibleEvent::eventId)
+                .toList());
+    }
+
+    @Test
+    @DisplayName("같은 선수의 추가시간 두 골(90+2, 90+5)은 둘 다 봇에게 보인다")
+    void exposesDistinctAdditionalTimeGoalsThroughActualFlow() {
+        FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+        PlayerRepository playerRepository = mock(PlayerRepository.class);
+        FixtureListedPlayerRepository listedPlayerRepository = mock(FixtureListedPlayerRepository.class);
+        DividendService dividendService = mock(DividendService.class);
+        Fixture fixture = Fixture.builder()
+                .provider("API_FOOTBALL")
+                .externalFixtureId("1557406")
+                .externalCompetitionId(39L)
+                .competition("Premier League")
+                .homeExternalTeamId(47L)
+                .homeTeam("Tottenham")
+                .awayExternalTeamId(40L)
+                .awayTeam("Liverpool")
+                .kickoffAt(STARTED_AT)
+                .status(FixtureStatus.LIVE)
+                .build();
+        ReflectionTestUtils.setField(fixture, "id", 900L);
+        BotConfig botConfig = botConfig(null);
+        Player player = botConfig.getPlayer();
+        List<PlayerMatchEvent> savedEventList = new ArrayList<>();
+        AtomicLong eventId = new AtomicLong();
+
+        when(fixtureRepository.findById(900L)).thenReturn(java.util.Optional.of(fixture));
+        when(playerRepository.findByExternalPlayerId(EXTERNAL_PLAYER_ID))
+                .thenReturn(java.util.Optional.of(player));
+        when(eventRepository.findActiveEventsByFixtureIdAndProvider(900L, "API_FOOTBALL"))
+                .thenAnswer(invocation -> List.copyOf(savedEventList));
+        when(eventRepository.existsByProviderAndExternalEventId(
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(invocation -> savedEventList.stream().anyMatch(event ->
+                        event.getProvider().equals(invocation.getArgument(0))
+                                && event.getExternalEventId().equals(invocation.getArgument(1))));
+        when(eventRepository.save(org.mockito.ArgumentMatchers.any(PlayerMatchEvent.class)))
+                .thenAnswer(invocation -> {
+                    PlayerMatchEvent event = invocation.getArgument(0);
+                    ReflectionTestUtils.setField(event, "id", eventId.incrementAndGet());
+                    savedEventList.add(event);
+                    return event;
+                });
+        when(eventRepository.findAll()).thenAnswer(invocation -> List.copyOf(savedEventList));
+        stubWallet();
+
+        FixtureRosterService rosterService = new FixtureRosterService(
+                listedPlayerRepository, fixtureRepository, playerRepository);
+        EventIngestService eventIngestService = new EventIngestService(
+                eventRepository, fixtureRepository, playerRepository,
+                rosterService, dividendService, clock);
+        ApiFootballEventProvider provider = new ApiFootballEventProvider(
+                eventRepository, eventIngestService);
+        JsonNode eventList = new ObjectMapper().readTree("""
+                [
+                  {"time":{"elapsed":90,"extra":2},"team":{"id":50},
+                   "player":{"id":276,"name":"Player"},"assist":{"id":null,"name":null},
+                   "type":"Goal","detail":"Normal Goal"},
+                  {"time":{"elapsed":90,"extra":5},"team":{"id":50},
+                   "player":{"id":276,"name":"Player"},"assist":{"id":null,"name":null},
+                   "type":"Goal","detail":"Normal Goal"}
+                ]
+                """);
+
+        provider.ingestSnapshot(900L, eventList);
+        when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(300));
+        BotContext context = factory.create(
+                botConfig, factory.loadTickSnapshot(List.of(botConfig)));
+
+        assertEquals(2, savedEventList.size());
+        assertEquals(2, context.visibleEvents().size());
+    }
+
+    @Test
     @DisplayName("다른 봇이 본 이벤트도 이 봇에게는 처음 한 번 노출한다")
     void keepsSeenEventsSeparateForEachBot() {
         BotConfig firstBot = botConfig(BOT_ID, null, 0L);
@@ -316,6 +445,49 @@ class BotContextFactoryTest {
 
         assertEquals(50L, context.externalTeamId());
         assertEquals(8_100, context.ratingMilli());
+    }
+
+    @Test
+    @DisplayName("새 평점이 없는 틱에도 직전 경기·팀을 유지해 새 상대 골을 판단한다")
+    void retainsFixtureTeamForOpponentGoalWithoutNewRating() {
+        BotConfig botConfig = botConfig(null);
+        when(botConfig.getParams()).thenReturn(
+                "{\"dumpRate\":0.05,\"dumpPortion\":0.30,\"buyPortion\":0.05,"
+                        + "\"recovery\":0.05,\"latencySec\":0}");
+        TickSnapshot ratingTick = snapshot(
+                STARTED_AT.plusSeconds(300), List.of(), rating("rating-1", 6_800));
+        factory.create(botConfig, ratingTick);
+        EventSnapshot opponentGoal = event(
+                20L, 900L, null, EventType.GOAL, 777L, 51L,
+                STARTED_AT.plusSeconds(301));
+
+        BotContext eventTickContext = factory.create(
+                botConfig,
+                snapshot(STARTED_AT.plusSeconds(400), List.of(opponentGoal), Map.of())
+        );
+
+        assertEquals(50L, eventTickContext.externalTeamId());
+        assertEquals(OrderSide.SELL,
+                new PanicStrategy().evaluate(eventTickContext).getFirst().side());
+    }
+
+    @Test
+    @DisplayName("평점 없음은 첫 유효 평점 관측과 워터마크를 소모하지 않는다")
+    void missingRatingDoesNotConsumeFirstValidObservation() {
+        BotConfig botConfig = botConfig(null);
+        TickSnapshot missing = snapshot(
+                STARTED_AT.plusSeconds(300), List.of(), rating("missing", null));
+        TickSnapshot firstValid = snapshot(
+                STARTED_AT.plusSeconds(301), List.of(), rating("first-valid", 6_550));
+
+        BotContext missingContext = factory.create(botConfig, missing);
+        BotContext firstValidContext = factory.create(botConfig, firstValid);
+
+        assertNull(missingContext.ratingMilli());
+        assertEquals(6_550, firstValidContext.ratingMilli());
+        // 평점 없음은 관측이 아니므로 6.55가 첫 관측이다 — 기억을 6.55에서 시작해 주문 없이 기준만 세운다.
+        assertEquals(6_550, firstValidContext.buyWatermarkMilli());
+        assertEquals(6_550, firstValidContext.sellWatermarkMilli());
     }
 
     @Test
@@ -494,7 +666,9 @@ class BotContextFactoryTest {
         Player player = mock(Player.class);
         when(botConfig.getBotId()).thenReturn(botId);
         when(botConfig.getPlayer()).thenReturn(player);
-        when(botConfig.getParams()).thenReturn("{\"latencySec\":" + latencySec + "}");
+        when(botConfig.getParams()).thenReturn(
+                "{\"dumpRate\":0.05,\"dumpPortion\":0.30,\"buyPortion\":0.05,"
+                        + "\"recovery\":0.05,\"latencySec\":" + latencySec + "}");
         when(botConfig.getStatusChangedAt()).thenReturn(statusChangedAt);
         when(player.getId()).thenReturn(PLAYER_ID);
         when(player.getExternalPlayerId()).thenReturn(EXTERNAL_PLAYER_ID);
@@ -528,7 +702,7 @@ class BotContextFactoryTest {
 
     private static Map<RatingKey, RatingSnapshot> rating(
             String ratingSnapshotId,
-            int ratingMilli
+            Integer ratingMilli
     ) {
         return Map.of(
                 new RatingKey(900L, EXTERNAL_PLAYER_ID, ratingSnapshotId),
@@ -548,6 +722,22 @@ class BotContextFactoryTest {
         return new EventSnapshot(
                 eventId, fixtureId, playerId, eventType, externalPlayerId, externalTeamId,
                 null, null, receivedAt
+        );
+    }
+
+    private static EventSnapshot event(
+            long eventId,
+            Long fixtureId,
+            Long playerId,
+            EventType eventType,
+            Long externalPlayerId,
+            Long externalTeamId,
+            Integer minute,
+            Instant receivedAt
+    ) {
+        return new EventSnapshot(
+                eventId, fixtureId, playerId, eventType, externalPlayerId, externalTeamId,
+                null, null, minute, receivedAt
         );
     }
 }

@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -34,6 +35,7 @@ import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
@@ -153,6 +155,99 @@ class DividendServiceTest {
         assertEquals(player, entitlement.getPlayer());
         assertEquals(member, entitlement.getMember());
         assertEquals(10L, entitlement.getQuantityAtFt());
+    }
+
+    @Test
+    @DisplayName("FT에서는 보유량만 확정하고 임시 배당을 지갑이나 지급 기록에 반영하지 않는다")
+    void fullTimeSnapshotDoesNotPayProvisionalDividend() {
+        Player player = mock(Player.class);
+        Fixture fixture = mock(Fixture.class);
+        Holding holding = mock(Holding.class);
+        Member member = mock(Member.class);
+        when(playerRepository.findWithLockById(10L)).thenReturn(Optional.of(player));
+        when(fixtureRepository.findById(1L)).thenReturn(Optional.of(fixture));
+        when(holdingRepository.findHoldersForDividendSnapshot(10L)).thenReturn(List.of(holding));
+        when(holding.getMemberId()).thenReturn(20L);
+        when(holding.getQuantity()).thenReturn(10L);
+        when(holding.getLockedQuantity()).thenReturn(0L);
+        when(memberRepository.getReferenceById(20L)).thenReturn(member);
+
+        service.onFullTime(1L, 10L);
+
+        verify(entitlementRepository).saveAll(any());
+        verifyNoInteractions(walletRepository, payoutRepository, accountTransactionService);
+    }
+
+    @Test
+    @DisplayName("FT 처리는 당시 스탯을 읽고 지갑·거래 기록은 건드리지 않는다")
+    void fullTimeReadsCurrentStatsWithoutPaying() {
+        Player player = mock(Player.class);
+        Fixture fixture = mock(Fixture.class);
+        when(playerRepository.findWithLockById(10L)).thenReturn(Optional.of(player));
+        when(fixtureRepository.findById(1L)).thenReturn(Optional.of(fixture));
+        when(holdingRepository.findHoldersForDividendSnapshot(10L)).thenReturn(List.of());
+        when(playerMatchStatRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenReturn(Optional.of(matchStat(MatchSide.HOME, 90, 0, 0, 6_500, 0)));
+
+        service.onFullTime(1L, 10L);
+
+        // 현재 생성자 계약에서는 임시 계산을 하려면 FT 스탯을 읽어야 한다.
+        verify(playerMatchStatRepository).findByFixtureIdAndPlayerId(1L, 10L);
+        verifyNoInteractions(walletRepository, accountTransactionService);
+    }
+
+    @Test
+    @DisplayName("반복 FT는 처음 저장한 보유량을 다시 계산하거나 덮어쓰지 않는다")
+    void repeatedFullTimePreservesFirstEntitlementSnapshot() {
+        DividendEntitlement existing = mock(DividendEntitlement.class);
+        when(entitlementRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenReturn(List.of(existing));
+
+        service.onFullTime(1L, 10L);
+
+        verify(entitlementRepository, never()).saveAll(any());
+        verifyNoInteractions(holdingRepository, playerRepository, fixtureRepository);
+    }
+
+    @Test
+    @DisplayName("FT 권리 10주와 주당 120으로 1,200을 한 번만 지급하고 현재 보유량은 읽지 않는다")
+    void paysFinalDividendFromFtQuantityOnlyOnce() {
+        List<DividendPayout> savedPayoutList = new ArrayList<>();
+        Member member = mock(Member.class);
+        Wallet wallet = mock(Wallet.class);
+        DividendEntitlement entitlement = mock(DividendEntitlement.class);
+        Player player = mock(Player.class);
+        Fixture fixture = mock(Fixture.class);
+        when(member.getId()).thenReturn(20L);
+        when(entitlement.getMember()).thenReturn(member);
+        when(entitlement.getQuantityAtFt()).thenReturn(10L);
+        when(player.getDividendUnit()).thenReturn(120L);
+        when(fixture.getHomeDifficultyWeightMilli()).thenReturn(1_000L);
+        when(playerMatchStatRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenReturn(Optional.of(matchStat(MatchSide.HOME, 90, 0, 0, 6_500, 0)));
+        when(playerRepository.findWithLockById(10L)).thenReturn(Optional.of(player));
+        when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(fixture));
+        when(payoutRepository.existsByFixtureIdAndPlayerId(1L, 10L))
+                .thenAnswer(invocation -> !savedPayoutList.isEmpty());
+        when(payoutRepository.save(any(DividendPayout.class)))
+                .thenAnswer(invocation -> {
+                    DividendPayout payout = invocation.getArgument(0);
+                    savedPayoutList.add(payout);
+                    return payout;
+                });
+        when(entitlementRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenReturn(List.of(entitlement));
+        when(walletRepository.findWithLockByMemberId(20L)).thenReturn(Optional.of(wallet));
+
+        service.settle(1L, 10L);
+        service.settle(1L, 10L);
+
+        // 독립 오라클: 출전 기본점 1,000 × 난이도 1,000 / 1,000 × D 120 / 1,000 = 주당 120.
+        // FT 수량 10주이므로 최종 지급은 10 × 120 = 1,200이며 현재 보유량은 조회하지 않는다.
+        verify(wallet, times(1)).deposit(1_200L);
+        verify(payoutRepository, times(1)).save(any(DividendPayout.class));
+        verify(accountTransactionService, times(1)).record(any(), any());
+        verifyNoInteractions(holdingRepository);
     }
 
     @Test

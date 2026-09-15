@@ -29,7 +29,7 @@ public class ReplayFixtureOddsProvider implements FixtureOddsProvider {
      * <p>배당률 블록이 없으면 빈 값을 반환한다.<br>
      * {@code ReplayBasedSyncService}는 빈 값을 경기 등록 거부로 처리한다.</p>
      *
-     * @param fixtureFileName {@code resources/replay/} 아래 파일 이름
+     * @param fixtureFileName 업로드로 보관한 파일 이름
      * @return JSON에 구워진 킥오프 전 odds. 없으면 empty
      */
     public Optional<OddsQuote> readFromFixtureFile(String fixtureFileName) {

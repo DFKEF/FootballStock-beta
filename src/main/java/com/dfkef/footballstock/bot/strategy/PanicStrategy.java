@@ -35,11 +35,11 @@ public class PanicStrategy implements BotStrategy {
     /** 같은 방향 이벤트가 다건일 때 수량 비율에 곱하는 배수의 상한. */
     private static final long MAX_EVENT_DIRECTION_MULTIPLIER = 2L;
 
-    /** 매수 밸브가 열리는 평점 하한(milli). 이 값을 넘는 0.1(=100milli)마다 1계단이다. */
-    private static final int RATING_BUY_THRESHOLD_MILLI = 7_500;
+    /** 매수 밸브가 열리는 평점 하한(milli). 이 값부터 0.1(=100milli)마다 1계단이다. */
+    private static final int RATING_BUY_THRESHOLD_MILLI = 7_000;
 
     /** 매도 밸브가 열리는 평점 상한(milli). 이 값 밑으로 0.1(=100milli)마다 1계단이다. */
-    private static final int RATING_SELL_THRESHOLD_MILLI = 6_000;
+    private static final int RATING_SELL_THRESHOLD_MILLI = 6_500;
 
     /** 평점 계단 하나의 폭(milli). 0.1 평점마다 1계단이다. */
     private static final int RATING_STEP_MILLI = 100;
@@ -223,16 +223,16 @@ public class PanicStrategy implements BotStrategy {
             빼면 워터마크 근처에서 반올림 오차가 생기므로, 계단 수를 따로 구한 뒤에 뺀다.
          */
         int ratingMilli = ctx.ratingMilli();
-        long buyStepsNow = Math.max(0L,
-                Math.floorDiv(ratingMilli - RATING_BUY_THRESHOLD_MILLI, RATING_STEP_MILLI));
-        long buyStepsPaid = Math.max(0L,
-                Math.floorDiv(ctx.buyWatermarkMilli() - RATING_BUY_THRESHOLD_MILLI, RATING_STEP_MILLI));
+        long buyStepsNow = ratingMilli < RATING_BUY_THRESHOLD_MILLI ? 0L
+                : Math.floorDiv(ratingMilli - RATING_BUY_THRESHOLD_MILLI, RATING_STEP_MILLI) + 1L;
+        long buyStepsPaid = ctx.buyWatermarkMilli() < RATING_BUY_THRESHOLD_MILLI ? 0L
+                : Math.floorDiv(ctx.buyWatermarkMilli() - RATING_BUY_THRESHOLD_MILLI, RATING_STEP_MILLI) + 1L;
         long buySteps = Math.max(0L, buyStepsNow - buyStepsPaid);
 
-        long sellStepsNow = Math.max(0L,
-                Math.floorDiv(RATING_SELL_THRESHOLD_MILLI - ratingMilli, RATING_STEP_MILLI));
-        long sellStepsPaid = Math.max(0L,
-                Math.floorDiv(RATING_SELL_THRESHOLD_MILLI - ctx.sellWatermarkMilli(), RATING_STEP_MILLI));
+        long sellStepsNow = ratingMilli >= RATING_SELL_THRESHOLD_MILLI ? 0L
+                : Math.floorDiv(RATING_SELL_THRESHOLD_MILLI - 1L - ratingMilli, RATING_STEP_MILLI) + 1L;
+        long sellStepsPaid = ctx.sellWatermarkMilli() >= RATING_SELL_THRESHOLD_MILLI ? 0L
+                : Math.floorDiv(RATING_SELL_THRESHOLD_MILLI - 1L - ctx.sellWatermarkMilli(), RATING_STEP_MILLI) + 1L;
         long sellSteps = Math.max(0L, sellStepsNow - sellStepsPaid);
 
         /*

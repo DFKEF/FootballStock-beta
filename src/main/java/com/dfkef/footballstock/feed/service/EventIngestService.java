@@ -155,7 +155,8 @@ public class EventIngestService {
 
         if (fixture.getStatus() == FixtureStatus.FINISHED
                 || fixture.getStatus() == FixtureStatus.SETTLEMENT_HELD
-                || fixture.getStatus() == FixtureStatus.SETTLED) {
+                || fixture.getStatus() == FixtureStatus.SETTLED
+                || fixture.getStatus() == FixtureStatus.SETTLEMENT_CANCELED) {
             return;
         }
 

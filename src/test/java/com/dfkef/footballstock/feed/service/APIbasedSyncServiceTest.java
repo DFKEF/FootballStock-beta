@@ -29,6 +29,7 @@ import com.dfkef.footballstock.player.repository.CompetitionClassificationReposi
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -94,6 +97,259 @@ class APIbasedSyncServiceTest {
                 eventPublisher,
                 transactionTemplate,
                 Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    @Test
+    @DisplayName("상장 추적 선수의 팀만 UTC 오늘부터 7일 범위로 조회하고 지원 대회 경기만 저장한다")
+    void syncsSevenDaySupportedFixturesForTrackedPlayerTeams() {
+        // Given: 외부 번호가 있는 추적 선수와 지원 대회 한 개가 있다.
+        Player trackedPlayer = mock(Player.class);
+        Player playerWithoutExternalId = mock(Player.class);
+        CompetitionClassification classification = mock(CompetitionClassification.class);
+        LocalDate from = LocalDate.of(2026, 9, 8);
+        LocalDate to = LocalDate.of(2026, 9, 15);
+        FixtureSnapshot supportedFixture = snapshot(
+                "1208037", NOW.plusSeconds(3_600), FixtureStatus.SCHEDULED);
+        FixtureSnapshot unsupportedFixture = new FixtureSnapshot(
+                "2208037", 2L, "UEFA Champions League",
+                50L, "Manchester City", 85L, "Paris Saint-Germain",
+                NOW.plusSeconds(7_200), FixtureStatus.SCHEDULED,
+                mock(tools.jackson.databind.JsonNode.class),
+                mock(tools.jackson.databind.JsonNode.class));
+        Fixture savedFixture = fixture(7L, "1208037", FixtureStatus.SCHEDULED, false);
+
+        when(trackedPlayer.getId()).thenReturn(11L);
+        when(trackedPlayer.getExternalPlayerId()).thenReturn(276L);
+        when(trackedPlayer.getExternalTeamId()).thenReturn(50L);
+        when(playerWithoutExternalId.getId()).thenReturn(12L);
+        when(classification.getApiFootballLeagueId()).thenReturn(39L);
+        when(playerRepository.findByStatusInOrderByExternalPlayerIdAscIdAsc(
+                List.of(com.dfkef.footballstock.player.domain.PlayerStatus.LISTED,
+                        com.dfkef.footballstock.player.domain.PlayerStatus.SUSPENDED)))
+                .thenReturn(List.of(trackedPlayer, playerWithoutExternalId));
+        when(playerRepository.findById(11L)).thenReturn(Optional.of(trackedPlayer));
+        when(competitionClassificationRepository.findAll()).thenReturn(List.of(classification));
+        when(fixtureProvider.fetchCandidateTeams(276L)).thenReturn(List.of(
+                new com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.TeamCandidate(
+                        50L, "Manchester City", "Player", "MF", null)));
+        when(fixtureProvider.fetchUpcomingByTeam(50L, from, to))
+                .thenReturn(List.of(supportedFixture, unsupportedFixture));
+        when(fixtureRepository.findByProviderAndStatusOrderByKickoffAtAscIdAsc(
+                "API_FOOTBALL", FixtureStatus.SCHEDULED)).thenReturn(List.of());
+        when(fixtureRepository.findByExternalFixtureId("1208037")).thenReturn(Optional.empty());
+        when(fixtureSaveService.register(
+                org.mockito.ArgumentMatchers.eq("API_FOOTBALL"),
+                any(FixtureDraft.class),
+                org.mockito.ArgumentMatchers.eq(supportedFixture.kickoffAt()),
+                org.mockito.ArgumentMatchers.eq(Optional.empty()),
+                isNull()))
+                .thenReturn(savedFixture);
+
+        // When: 자정 일정 동기화와 같은 공개 동작을 실행한다.
+        int changedFixtureCount = service.syncUpcoming();
+
+        // Then: 정확한 7일 범위와 추적 팀만 조회하고 지원 대회 경기 한 건만 저장한다.
+        assertEquals(1, changedFixtureCount);
+        verify(fixtureProvider).fetchCandidateTeams(276L);
+        verify(fixtureProvider).fetchUpcomingByTeam(50L, from, to);
+        ArgumentCaptor<FixtureDraft> draftCaptor = ArgumentCaptor.forClass(FixtureDraft.class);
+        verify(fixtureSaveService).register(
+                org.mockito.ArgumentMatchers.eq("API_FOOTBALL"),
+                draftCaptor.capture(),
+                org.mockito.ArgumentMatchers.eq(supportedFixture.kickoffAt()),
+                org.mockito.ArgumentMatchers.eq(Optional.empty()),
+                isNull());
+        assertEquals("1208037", draftCaptor.getValue().externalFixtureId());
+    }
+
+    @Test
+    @DisplayName("반복 일정 조회에서 기존 경기의 변경된 대진 정보와 킥오프를 갱신한다")
+    void updatesChangedFixtureInformationOnRepeatedSync() {
+        // Given: 같은 외부 경기 번호가 이전 정보로 이미 저장돼 있다.
+        Player trackedPlayer = mock(Player.class);
+        CompetitionClassification classification = mock(CompetitionClassification.class);
+        LocalDate from = LocalDate.of(2026, 9, 8);
+        LocalDate to = LocalDate.of(2026, 9, 15);
+        Instant changedKickoffAt = NOW.plusSeconds(7_200);
+        Fixture existingFixture = Fixture.builder()
+                .provider("API_FOOTBALL")
+                .externalFixtureId("1208037")
+                .externalCompetitionId(39L)
+                .competition("Old Competition")
+                .homeExternalTeamId(50L)
+                .homeTeam("Old Home")
+                .awayExternalTeamId(42L)
+                .awayTeam("Old Away")
+                .kickoffAt(NOW.plusSeconds(3_600))
+                .status(FixtureStatus.SCHEDULED)
+                .build();
+        ReflectionTestUtils.setField(existingFixture, "id", 7L);
+        FixtureSnapshot changedSnapshot = new FixtureSnapshot(
+                "1208037", 39L, "Premier League",
+                50L, "Manchester City", 42L, "Arsenal",
+                changedKickoffAt, FixtureStatus.SCHEDULED,
+                mock(tools.jackson.databind.JsonNode.class),
+                mock(tools.jackson.databind.JsonNode.class));
+
+        when(trackedPlayer.getId()).thenReturn(11L);
+        when(trackedPlayer.getExternalPlayerId()).thenReturn(276L);
+        when(trackedPlayer.getExternalTeamId()).thenReturn(50L);
+        when(playerRepository.findByStatusInOrderByExternalPlayerIdAscIdAsc(any()))
+                .thenReturn(List.of(trackedPlayer));
+        when(playerRepository.findById(11L)).thenReturn(Optional.of(trackedPlayer));
+        when(classification.getApiFootballLeagueId()).thenReturn(39L);
+        when(competitionClassificationRepository.findAll()).thenReturn(List.of(classification));
+        when(fixtureProvider.fetchCandidateTeams(276L)).thenReturn(List.of(
+                new com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.TeamCandidate(
+                        50L, "Manchester City", "Player", "MF", null)));
+        when(fixtureProvider.fetchUpcomingByTeam(50L, from, to))
+                .thenReturn(List.of(changedSnapshot));
+        when(fixtureRepository.findByProviderAndStatusOrderByKickoffAtAscIdAsc(
+                "API_FOOTBALL", FixtureStatus.SCHEDULED)).thenReturn(List.of());
+        when(fixtureRepository.findByExternalFixtureId("1208037"))
+                .thenReturn(Optional.of(existingFixture));
+        when(fixtureRepository.findWithLockById(7L)).thenReturn(Optional.of(existingFixture));
+
+        // When: 같은 경기 번호를 다시 동기화한다.
+        int changedFixtureCount = service.syncUpcoming();
+
+        // Then: 새 행을 만들지 않고 기존 경기 정보가 최신 응답으로 바뀐다.
+        assertEquals(1, changedFixtureCount);
+        assertEquals("Premier League", existingFixture.getCompetition());
+        assertEquals("Manchester City", existingFixture.getHomeTeam());
+        assertEquals("Arsenal", existingFixture.getAwayTeam());
+        assertEquals(changedKickoffAt, existingFixture.getKickoffAt());
+        verify(fixtureSaveService, never()).register(
+                any(), any(), any(),
+                org.mockito.ArgumentMatchers.<Optional<com.dfkef.footballstock.feed.provider.dto.OddsQuote>>any(),
+                any());
+    }
+
+    @Test
+    @DisplayName("같은 일정을 반복 조회해도 외부 경기 번호가 같은 경기 행을 중복 저장하지 않는다")
+    void doesNotDuplicateFixtureOnRepeatedSync() {
+        // Given: 한 추적 선수 팀에서 같은 지원 경기 응답이 반복된다.
+        Player trackedPlayer = mock(Player.class);
+        CompetitionClassification classification = mock(CompetitionClassification.class);
+        LocalDate from = LocalDate.of(2026, 9, 8);
+        LocalDate to = LocalDate.of(2026, 9, 15);
+        FixtureSnapshot snapshot = snapshot(
+                "1208037", NOW.plusSeconds(3_600), FixtureStatus.SCHEDULED);
+        Fixture savedFixture = Fixture.builder()
+                .provider("API_FOOTBALL")
+                .externalFixtureId("1208037")
+                .externalCompetitionId(39L)
+                .competition("Premier League")
+                .homeExternalTeamId(50L)
+                .homeTeam("Manchester City")
+                .awayExternalTeamId(42L)
+                .awayTeam("Arsenal")
+                .kickoffAt(snapshot.kickoffAt())
+                .status(FixtureStatus.SCHEDULED)
+                .build();
+        ReflectionTestUtils.setField(savedFixture, "id", 7L);
+
+        when(trackedPlayer.getId()).thenReturn(11L);
+        when(trackedPlayer.getExternalPlayerId()).thenReturn(276L);
+        when(trackedPlayer.getExternalTeamId()).thenReturn(50L);
+        when(playerRepository.findByStatusInOrderByExternalPlayerIdAscIdAsc(any()))
+                .thenReturn(List.of(trackedPlayer));
+        when(playerRepository.findById(11L)).thenReturn(Optional.of(trackedPlayer));
+        when(classification.getApiFootballLeagueId()).thenReturn(39L);
+        when(competitionClassificationRepository.findAll()).thenReturn(List.of(classification));
+        when(fixtureProvider.fetchCandidateTeams(276L)).thenReturn(List.of(
+                new com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.TeamCandidate(
+                        50L, "Manchester City", "Player", "MF", null)));
+        when(fixtureProvider.fetchUpcomingByTeam(50L, from, to)).thenReturn(List.of(snapshot));
+        when(fixtureRepository.findByProviderAndStatusOrderByKickoffAtAscIdAsc(
+                "API_FOOTBALL", FixtureStatus.SCHEDULED)).thenReturn(List.of());
+        when(fixtureRepository.findByExternalFixtureId("1208037"))
+                .thenReturn(Optional.empty(), Optional.of(savedFixture));
+        when(fixtureRepository.findWithLockById(7L)).thenReturn(Optional.of(savedFixture));
+        when(fixtureSaveService.register(
+                org.mockito.ArgumentMatchers.eq("API_FOOTBALL"),
+                any(FixtureDraft.class),
+                org.mockito.ArgumentMatchers.eq(snapshot.kickoffAt()),
+                org.mockito.ArgumentMatchers.eq(Optional.empty()),
+                isNull()))
+                .thenReturn(savedFixture);
+
+        // When: 같은 일정을 두 회차 연속 동기화한다.
+        int firstChangedCount = service.syncUpcoming();
+        int secondChangedCount = service.syncUpcoming();
+
+        // Then: 첫 회차만 생성으로 집계하고 저장 경로도 한 번만 호출한다.
+        assertEquals(1, firstChangedCount);
+        assertEquals(0, secondChangedCount);
+        verify(fixtureSaveService).register(
+                org.mockito.ArgumentMatchers.eq("API_FOOTBALL"),
+                any(FixtureDraft.class),
+                org.mockito.ArgumentMatchers.eq(snapshot.kickoffAt()),
+                org.mockito.ArgumentMatchers.eq(Optional.empty()),
+                isNull());
+    }
+
+    @Test
+    @DisplayName("일정 재조회 응답이 예정 상태여도 기존 LIVE 경기 상태를 초기화하지 않는다")
+    void doesNotResetExistingLiveFixtureStatus() {
+        // Given: 로컬에서는 이미 LIVE인 경기가 일정 API에는 SCHEDULED로 응답된다.
+        Player trackedPlayer = mock(Player.class);
+        CompetitionClassification classification = mock(CompetitionClassification.class);
+        LocalDate from = LocalDate.of(2026, 9, 8);
+        LocalDate to = LocalDate.of(2026, 9, 15);
+        FixtureSnapshot scheduledSnapshot = snapshot(
+                "1208037", NOW.plusSeconds(3_600), FixtureStatus.SCHEDULED);
+        Fixture liveFixture = Fixture.builder()
+                .provider("API_FOOTBALL")
+                .externalFixtureId("1208037")
+                .externalCompetitionId(39L)
+                .competition("Premier League")
+                .homeExternalTeamId(50L)
+                .homeTeam("Manchester City")
+                .awayExternalTeamId(42L)
+                .awayTeam("Arsenal")
+                .kickoffAt(scheduledSnapshot.kickoffAt())
+                .status(FixtureStatus.LIVE)
+                .build();
+        ReflectionTestUtils.setField(liveFixture, "id", 7L);
+
+        when(trackedPlayer.getId()).thenReturn(11L);
+        when(trackedPlayer.getExternalPlayerId()).thenReturn(276L);
+        when(trackedPlayer.getExternalTeamId()).thenReturn(50L);
+        when(playerRepository.findByStatusInOrderByExternalPlayerIdAscIdAsc(any()))
+                .thenReturn(List.of(trackedPlayer));
+        when(playerRepository.findById(11L)).thenReturn(Optional.of(trackedPlayer));
+        when(classification.getApiFootballLeagueId()).thenReturn(39L);
+        when(competitionClassificationRepository.findAll()).thenReturn(List.of(classification));
+        when(fixtureProvider.fetchCandidateTeams(276L)).thenReturn(List.of(
+                new com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.TeamCandidate(
+                        50L, "Manchester City", "Player", "MF", null)));
+        when(fixtureProvider.fetchUpcomingByTeam(50L, from, to))
+                .thenReturn(List.of(scheduledSnapshot));
+        when(fixtureRepository.findByProviderAndStatusOrderByKickoffAtAscIdAsc(
+                "API_FOOTBALL", FixtureStatus.SCHEDULED)).thenReturn(List.of());
+        when(fixtureRepository.findByExternalFixtureId("1208037"))
+                .thenReturn(Optional.of(liveFixture));
+        when(fixtureRepository.findWithLockById(7L)).thenReturn(Optional.of(liveFixture));
+
+        // When: 일일 일정 동기화를 다시 실행한다.
+        service.syncUpcoming();
+
+        // Then: 이미 진행 중인 로컬 상태는 그대로 유지한다.
+        assertEquals(FixtureStatus.LIVE, liveFixture.getStatus());
+    }
+
+    @Test
+    @DisplayName("향후 일정 동기화는 매일 UTC 0시에 실행한다")
+    void schedulesUpcomingSyncAtUtcMidnight() throws NoSuchMethodException {
+        // Given: 운영 일정 동기화 진입점의 스케줄 선언을 읽는다.
+        Scheduled scheduled = APIbasedSyncService.class
+                .getMethod("syncUpcomingAtMidnight")
+                .getAnnotation(Scheduled.class);
+
+        // When/Then: 매일 0시 cron과 명시된 UTC 시간대가 함께 고정돼 있다.
+        assertEquals("0 0 0 * * *", scheduled.cron());
+        assertEquals("UTC", scheduled.zone());
     }
 
     @Test

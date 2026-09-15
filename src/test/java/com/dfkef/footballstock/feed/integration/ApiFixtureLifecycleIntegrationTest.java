@@ -155,6 +155,9 @@ class ApiFixtureLifecycleIntegrationTest {
                 eventPublisher,
                 transactionTemplate,
                 clock);
+        // 관리자 설정 주기 5분을 킥오프 전 대기 구간으로도 쓰게 한다.
+        MarketConfigService marketConfigService = mock(MarketConfigService.class);
+        when(marketConfigService.getLong("live_polling_interval_millis")).thenReturn(300_000L);
         pollingScheduler = new LiveEventPollingScheduler(
                 fixtureRepository,
                 fixtureProvider,
@@ -167,7 +170,9 @@ class ApiFixtureLifecycleIntegrationTest {
                 adminAlertService,
                 eventPublisher,
                 transactionTemplate,
-                clock);
+                clock,
+                marketConfigService);
+        pollingScheduler.initialize();
     }
 
     @Test

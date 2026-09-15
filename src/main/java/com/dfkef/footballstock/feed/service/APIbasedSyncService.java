@@ -413,7 +413,8 @@ public class APIbasedSyncService implements FixtureSyncService {
     private void rejectCompletedFixture(Fixture fixture) {
         if (fixture.getStatus() == FixtureStatus.FINISHED
                 || fixture.getStatus() == FixtureStatus.SETTLEMENT_HELD
-                || fixture.getStatus() == FixtureStatus.SETTLED) {
+                || fixture.getStatus() == FixtureStatus.SETTLED
+                || fixture.getStatus() == FixtureStatus.SETTLEMENT_CANCELED) {
             throw new BusinessException(ErrorCode.INVALID_FIXTURE);
         }
     }
@@ -826,7 +827,8 @@ public class APIbasedSyncService implements FixtureSyncService {
                     .orElseThrow(() -> new BusinessException(ErrorCode.FIXTURE_NOT_FOUND));
             if (fixture.getStatus() == FixtureStatus.FINISHED
                     || fixture.getStatus() == FixtureStatus.SETTLEMENT_HELD
-                    || fixture.getStatus() == FixtureStatus.SETTLED) {
+                    || fixture.getStatus() == FixtureStatus.SETTLED
+                    || fixture.getStatus() == FixtureStatus.SETTLEMENT_CANCELED) {
                 return false;
             }
         }
@@ -880,7 +882,8 @@ public class APIbasedSyncService implements FixtureSyncService {
     private void applyPolledStatus(Fixture fixture, FixtureStatus status) {
         if (fixture.getStatus() == FixtureStatus.FINISHED
                 || fixture.getStatus() == FixtureStatus.SETTLEMENT_HELD
-                || fixture.getStatus() == FixtureStatus.SETTLED) {
+                || fixture.getStatus() == FixtureStatus.SETTLED
+                || fixture.getStatus() == FixtureStatus.SETTLEMENT_CANCELED) {
             return;
         }
         if (status == FixtureStatus.SCHEDULED && fixture.getStatus() == FixtureStatus.VOID) {

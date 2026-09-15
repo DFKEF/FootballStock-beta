@@ -1,5 +1,8 @@
 package com.dfkef.footballstock.feed.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -18,8 +21,14 @@ import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.player.repository.PlayerMatchStatRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class FixtureSettlementServiceHoldTest {
@@ -53,5 +62,53 @@ class FixtureSettlementServiceHoldTest {
 
         verifyNoInteractions(listedPlayerRepository, dividendService);
         verify(fixture, never()).markSettled();
+    }
+
+    @Test
+    void holdsFixtureWithoutOddsInsteadOfSettling() {
+        // 유예가 끝난 수기 경기에 odds가 없다.
+        FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+        FeedAdminAlertService adminAlertService = mock(FeedAdminAlertService.class);
+        Fixture fixture = Fixture.builder()
+                .provider("MANUAL")
+                .externalFixtureId("fixture-1")
+                .competition("Premier League")
+                .homeTeam("Arsenal")
+                .awayTeam("Chelsea")
+                .kickoffAt(Instant.EPOCH)
+                .status(FixtureStatus.FINISHED)
+                .build();
+        ReflectionTestUtils.setField(fixture, "id", 1L);
+        when(fixtureRepository.findAllById(List.of(1L))).thenReturn(List.of(fixture));
+        when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(fixture));
+        TransactionTemplate transactionTemplate = new TransactionTemplate() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                return action.doInTransaction(mock(TransactionStatus.class));
+            }
+        };
+        FixtureSettlementService service = new FixtureSettlementService(
+                fixtureRepository,
+                mock(FixtureListedPlayerRepository.class),
+                mock(PlayerRepository.class),
+                mock(PlayerMatchStatRepository.class),
+                mock(DividendService.class),
+                mock(MarketConfigService.class),
+                mock(ApiFootballFixtureProvider.class),
+                mock(ApiFootballMatchStatProvider.class),
+                mock(ApiFootballEventProvider.class),
+                mock(StatIngestService.class),
+                mock(APIbasedSyncService.class),
+                adminAlertService,
+                transactionTemplate,
+                Clock.systemUTC()
+        );
+
+        // 정산 직전 확인은 이 경기를 정산 대상으로 넘기지 않고 보류시킨다.
+        Set<Long> settleableFixtureIdSet = service.finalCheck(List.of(1L));
+
+        assertEquals(Set.of(), settleableFixtureIdSet);
+        assertEquals(FixtureStatus.SETTLEMENT_HELD, fixture.getStatus());
+        verify(adminAlertService).alert(anyString(), any(Object[].class));
     }
 }

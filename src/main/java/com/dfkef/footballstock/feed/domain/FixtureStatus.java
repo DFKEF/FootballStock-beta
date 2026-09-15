@@ -35,6 +35,12 @@ public enum FixtureStatus {
      */
     SETTLEMENT_HELD,
 
+    /**
+     * 보류 중이던 경기의 배당을 관리자가 영구히 취소한 종료 경기.
+     * 되돌리지 않는 끝 상태라 보류 해제·자동 정산·수집 반영 어느 경로도 이 경기를 다시 열지 않는다.
+     */
+    SETTLEMENT_CANCELED,
+
     /** 선수별 배당 지급까지 성공해 자동 정산 생명주기가 끝난 경기. */
     SETTLED
 }

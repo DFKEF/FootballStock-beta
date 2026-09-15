@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.bot.strategy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.dfkef.footballstock.bot.dto.BotContext;
@@ -13,7 +14,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.exc.JsonNodeException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -208,34 +211,100 @@ class PanicStrategyTest {
     }
 
     @Test
-    @DisplayName("평점 7.5는 매수 0계단이다")
-    void ratingSevenPointFiveCreatesNoIntent() {
-        assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_500, 100L)).isEmpty());
+    @DisplayName("6.8을 본 뒤 7.5가 되면 기준가보다 2% 높게 매수한다")
+    void ratingSevenPointFiveAfterSixPointEightCreatesBuy() {
+        List<OrderIntent> intentList = strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 7_500, 100L, 6_800, 6_800));
+
+        assertEquals(OrderSide.BUY, intentList.getFirst().side());
+        assertEquals(10_200L, intentList.getFirst().price());
     }
 
     @Test
-    @DisplayName("평점 8.0은 매수 5계단을 현재가보다 2% 높게 주문한다")
-    void ratingEightCreatesFiveBuySteps() {
-        assertEquals(
-                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 10L)),
-                strategy.evaluate(ratingContext(BOT_MEMBER_ID, 8_000, 100L))
-        );
+    @DisplayName("6.8을 본 뒤 8.0이면 7.5일 때보다 많이 매수한다")
+    void ratingEightCreatesMoreBuyThanSevenPointFive() {
+        long atSevenPointFive = strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 7_500, 100L, 6_800, 6_800)).getFirst().quantity();
+        long atEight = strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 8_000, 100L, 6_800, 6_800)).getFirst().quantity();
+
+        assertTrue(atEight > atSevenPointFive);
     }
 
     @Test
-    @DisplayName("평점 5.5는 매도 5계단을 현재가보다 2% 낮게 주문한다")
-    void ratingFivePointFiveCreatesFiveSellSteps() {
-        assertEquals(
-                List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_800L, 10L)),
-                strategy.evaluate(ratingContext(BOT_MEMBER_ID, 5_500, 100L))
-        );
+    @DisplayName("6.8을 본 뒤 6.2가 되면 기준가보다 2% 낮게 매도한다")
+    void ratingSixPointTwoAfterSixPointEightCreatesSell() {
+        List<OrderIntent> intentList = strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 6_200, 100L, 6_800, 6_800));
+
+        assertEquals(OrderSide.SELL, intentList.getFirst().side());
+        assertEquals(9_800L, intentList.getFirst().price());
+    }
+
+    @Test
+    @DisplayName("6.8을 본 뒤 5.5면 6.2일 때보다 많이 매도한다")
+    void ratingFivePointFiveCreatesMoreSellThanSixPointTwo() {
+        long atSixPointTwo = strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 6_200, 100L, 6_800, 6_800)).getFirst().quantity();
+        long atFivePointFive = strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 5_500, 100L, 6_800, 6_800)).getFirst().quantity();
+
+        assertTrue(atFivePointFive > atSixPointTwo);
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {6_000, 7_000, 7_500})
-    @DisplayName("평점 6.0부터 7.5까지는 데드존이라 주문하지 않는다")
-    void ratingInDeadZoneCreatesNoIntent(int ratingMilli) {
-        assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, ratingMilli, 100L)).isEmpty());
+    @ValueSource(ints = {6_500, 6_800, 6_999})
+    @DisplayName("6.8을 본 뒤 1인분 구간 안에서는 주문하지 않는다")
+    void ratingInNeutralRangeCreatesNoIntent(int ratingMilli) {
+        assertTrue(strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, ratingMilli, 100L, 6_800, 6_800)).isEmpty());
+    }
+
+    @Test
+    @DisplayName("공포봇 설정에 dumpRate가 없으면 대체값으로 매도하지 않고 멈춘다")
+    void missingDumpRateFailsInsteadOfUsingFallback() {
+        JsonNode missingDumpRate = new ObjectMapper().readTree(
+                "{\"dumpPortion\":0.30,\"buyPortion\":0.05}");
+
+        assertThrows(JsonNodeException.class, () -> strategy.evaluate(
+                contextWithParams(List.of(eventOf(EventType.INJURY)), missingDumpRate)));
+    }
+
+    @ParameterizedTest(name = "평점 {0} → {1}")
+    @CsvSource({
+            "6499, SELL",
+            "6500, NONE",
+            "6999, NONE",
+            "7000, BUY"
+    })
+    @DisplayName("평점 경계는 6.5 미만 bad, 6.5 이상 7.0 미만 중립, 7.0 이상 good이다")
+    void ratingBoundariesProduceRequiredDirection(int ratingMilli, String expectedDirection) {
+        List<OrderIntent> intents = strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, ratingMilli, 100L, 6_500, 6_500));
+
+        if ("NONE".equals(expectedDirection)) {
+            assertTrue(intents.isEmpty());
+            return;
+        }
+        assertEquals(OrderSide.valueOf(expectedDirection), intents.getFirst().side());
+    }
+
+    @Test
+    @DisplayName("평점 6.8→7.8→6.8→6.0은 관망→매수→관망→매도 판단을 만든다")
+    void reactsToRatingRiseReturnAndFall() {
+        assertTrue(strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 6_800, 100L, 6_800, 6_800)).isEmpty());
+
+        List<OrderIntent> buyIntents = strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 7_800, 100L, 6_800, 6_800));
+        assertEquals(OrderSide.BUY, buyIntents.getFirst().side());
+
+        assertTrue(strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 6_800, 100L, 7_800, 6_800)).isEmpty());
+
+        List<OrderIntent> sellIntents = strategy.evaluate(ratingContext(
+                BOT_MEMBER_ID, 6_000, 100L, 7_800, 6_800));
+        assertEquals(OrderSide.SELL, sellIntents.getFirst().side());
     }
 
     @Test
@@ -347,6 +416,27 @@ class PanicStrategyTest {
 
     private static BotContext contextWith(List<BotVisibleEvent> events) {
         return context(BOT_MEMBER_ID, AVAILABLE_BALANCE_UNIT, AVAILABLE_QUANTITY, null, events);
+    }
+
+    private static BotContext contextWithParams(List<BotVisibleEvent> events, JsonNode params) {
+        return new BotContext(
+                BOT_MEMBER_ID,
+                PLAYER_ID,
+                REFERENCE_PRICE_PT,
+                List.of(REFERENCE_PRICE_PT),
+                REFERENCE_PRICE_PT,
+                null,
+                AVAILABLE_BALANCE_UNIT,
+                AVAILABLE_QUANTITY,
+                0,
+                params,
+                ASSIGNED_EXTERNAL_PLAYER_ID,
+                PLAYER_TEAM_ID,
+                null,
+                INITIAL_BUY_WATERMARK_MILLI,
+                INITIAL_SELL_WATERMARK_MILLI,
+                events
+        );
     }
 
     private static BotContext ratingContext(long botMemberId, Integer ratingMilli, long quantity) {
