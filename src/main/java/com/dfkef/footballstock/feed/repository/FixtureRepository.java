@@ -123,7 +123,7 @@ public interface FixtureRepository extends JpaRepository<Fixture, Long> {
 
     /** 선수 명단에 연결된 가장 가까운 예정 경기 한 건을 조회한다. */
     @Query("""
-            SELECT fixture AS fixture,
+            SELECT fixture,
                    fixturePlayer.teamSide AS side
             FROM Fixture fixture, FixtureListedPlayer fixturePlayer
             WHERE fixturePlayer.fixtureId = fixture.id
