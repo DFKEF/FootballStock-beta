@@ -10,6 +10,11 @@ import com.dfkef.footballstock.player.domain.MatchSide;
  * <p>
  * {@code externalPlayerId}는 provider 쪽 선수 번호다. 상장 종목 조회는 provider가 아니라
  * {@code StatIngestService}가 공통으로 수행한다 — 이벤트 경로와 같은 원칙이다 (D48).
+ * <p>
+ * <b>만드는 곳</b> — {@code ApiFootballMatchStatProvider.normalize}, {@code ReplayMatchStatProvider}(JSON {@code stats}·{@code ratingSnapshots}),
+ * 관리자 스탯 요청 본문({@code ManualStatSnapshot}).
+ * <b>쓰는 곳</b> — {@code StatIngestService.ingest}(배당 입력 저장)와 {@code BotContextFactory.updateRating}(봇 평점 메모리).
+ * 같은 목록이 두 곳에 함께 흐른다.
  *
  * @param externalPlayerId provider 쪽 선수 번호 (API-Football {@code player.id})
  * @param externalTeamId   provider 쪽 팀 번호 (API-Football {@code team.id})

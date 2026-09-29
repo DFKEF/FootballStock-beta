@@ -18,9 +18,11 @@ import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
 import com.dfkef.footballstock.player.provider.dto.ListingData.TeamSeasonFixture;
 import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
 import java.time.LocalDate;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockMultipartFile;
 
 class ManualListingServiceTest {
 
@@ -37,10 +39,11 @@ class ManualListingServiceTest {
     @DisplayName("수기 입력을 두 Provider 계약으로 묶어 기존 상장 핵심 흐름에 전달한다")
     void mapsManualInputIntoTheSharedListingFlow() {
         ManualListingRequest request = manualRequest(2023, 2024);
+        MockMultipartFile fixturesCsv = fixturesCsv(2023, 2024);
         when(listingService.listPlayer(
                 request.listingRequest(), manualProvider, manualProvider)).thenReturn(11L);
 
-        long playerId = service.listPlayer(request);
+        long playerId = service.listPlayer(request, fixturesCsv);
 
         assertEquals(11L, playerId);
         verify(listingService).listPlayer(
@@ -49,7 +52,8 @@ class ManualListingServiceTest {
         assertEquals(request.seasonStats().getFirst().stats(),
                 manualProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2023));
         assertEquals(request.teams().getFirst(), manualProvider.fetchTeam(TEAM_ID));
-        assertEquals(request.teamSeasonFixtures().getFirst().fixtures(),
+        assertEquals(List.of(new TeamSeasonFixture(
+                        2023L, LocalDate.of(2023, 8, 1), LEAGUE_ID, "FT")),
                 manualProvider.fetchTeamSeasonFixtures(TEAM_ID, 2023));
         assertEquals(request.seasonCalendars().getFirst().competitions(),
                 manualProvider.fetchSeasonCalendar(2023));
@@ -60,8 +64,9 @@ class ManualListingServiceTest {
     @DisplayName("같은 시즌 입력이 중복되면 상장 핵심 흐름을 호출하기 전에 거부한다")
     void rejectsDuplicateSeasonInputsBeforeListing() {
         ManualListingRequest request = manualRequest(2023, 2023);
+        MockMultipartFile fixturesCsv = fixturesCsv(2023);
 
-        assertThrows(IllegalStateException.class, () -> service.listPlayer(request));
+        assertThrows(IllegalStateException.class, () -> service.listPlayer(request, fixturesCsv));
 
         verify(listingService, never()).listPlayer(
                 any(ListingRequest.class),
@@ -88,22 +93,25 @@ class ManualListingServiceTest {
                 List.of(new TeamInfo(TEAM_ID, "Manchester City", false)),
                 List.of(),
                 List.of(
-                        teamFixtures(firstSeason),
-                        teamFixtures(secondSeason)),
-                List.of(
                         seasonCalendar(firstSeason),
                         seasonCalendar(secondSeason)));
     }
 
-    private ManualListingRequest.TeamSeasonFixturesInput teamFixtures(int season) {
-        return new ManualListingRequest.TeamSeasonFixturesInput(
-                TEAM_ID,
-                season,
-                List.of(new TeamSeasonFixture(
-                        season,
-                        LocalDate.of(season, 8, 1),
-                        LEAGUE_ID,
-                        "FT")));
+    private MockMultipartFile fixturesCsv(int... seasons) {
+        StringBuilder csv = new StringBuilder(
+                "teamId,seasonYear,externalFixtureId,kickoffDate,leagueId,statusShort\n");
+        for (int season : seasons) {
+            csv.append(TEAM_ID).append(',')
+                    .append(season).append(',')
+                    .append(season).append(',')
+                    .append(season).append("-08-01,")
+                    .append(LEAGUE_ID).append(",FT\n");
+        }
+        return new MockMultipartFile(
+                "teamSeasonFixturesCsv",
+                "team-season-fixtures.csv",
+                "text/csv",
+                csv.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private ManualListingRequest.SeasonCalendarInput seasonCalendar(int season) {

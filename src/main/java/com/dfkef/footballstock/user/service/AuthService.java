@@ -31,7 +31,18 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 회원가입·로그인을 담당한다. */
+/**
+ * 회원가입·로그인·Access Token 재발급·내 정보·비밀번호 변경을 조립하는 서비스.
+ * <p>
+ * <b>호출하는 곳</b> — {@code AuthController}.
+ * <p>
+ * <b>핵심 규칙</b>
+ * <ul>
+ *   <li>가입 한 번에 회원·지갑·기본 관심 폴더·시드머니 거래 기록이 한 트랜잭션으로 생긴다.
+ *   <li>로그인 실패는 "이메일 없음"과 "비밀번호 틀림"을 같은 오류로 돌려 가입 여부를 숨긴다.
+ *   <li>Refresh Token은 {@code USER}에게만 발급하고, 재발급 때도 지금 {@code USER}인지 DB로 다시 확인한다.
+ * </ul>
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -49,15 +60,17 @@ public class AuthService {
     private final Clock clock;
 
     /**
-     * 회원가입.
+     * 일반 회원 가입 — 회원·지갑·기본 관심 폴더를 만들고 시드머니 100,000pt를 지급한다.
+     * <p>
+     * <b>흐름</b>
      * <ol>
-     *   <li>이메일 중복 검사 → {@code DUPLICATE_EMAIL}
-     *   <li>{@code Member} 저장 ({@code role=USER}, {@code passwordHash},
-     *       {@code createdAt}은 주입된 {@link Clock}으로)
-     *   <li>{@code Wallet} 생성 ({@code balance} 0)
-     *   <li>기본 관심 종목 폴더 생성 ({@code name=기본}, {@code sortOrder=0})
-     *   <li>시드머니 100,000pt 지급 — {@code balance}를 직접 세팅하는 것은 금지.
-     *       반드시 {@code AccountTransactionService.record(reason=SEED, BONUS_POOL → USER)}를 거친다 (§4.3)
+     *   <li>이메일·닉네임 중복 검사 → {@code DUPLICATE_EMAIL}/{@code DUPLICATE_NICKNAME}
+     *   <li>비밀번호를 BCrypt로 해시하고 {@code Member}({@code role=USER}, {@code createdAt}은 주입된 {@link Clock})를 저장한다.
+     *       {@code saveAndFlush}로 바로 INSERT해, 동시에 들어온 같은 이메일·닉네임의 UNIQUE 위반을 {@code DUPLICATE_MEMBER}로 바꾼다
+     *   <li>빈 {@code Wallet}을 만들고 시드머니를 입금한다
+     *   <li>기본 관심 종목 폴더를 만든다({@code name=기본}, {@code sortOrder=0})
+     *   <li>시드머니 이동을 거래 기록으로 남긴다 — {@code BONUS_POOL} −시드, {@code USER} +시드, {@code reason=SEED} (§4.3).
+     *       지갑 입금과 거래 기록이 같은 트랜잭션이라 한쪽만 남는 일이 없다
      * </ol>
      *
      * @param request 이메일·비밀번호·닉네임
@@ -98,7 +111,7 @@ public class AuthService {
                 .sortOrder(0)
                 .build());
 
-        // 시드머니를 BONUS_POOL 출금과 USER 입금의 합계 0 원장으로 기록한다.
+        // 시드머니 이동을 BONUS_POOL −시드, USER +시드 두 줄(합계 0)의 거래 기록으로 남긴다. 원인 참조(refId)는 없다.
         accountTransactionService.record(null, List.of(
                 new EntryLine(
                         TransactionReason.SEED,
@@ -119,8 +132,10 @@ public class AuthService {
     }
 
     /**
-     * 로그인.
-     * 이메일 존재 여부와 비밀번호 불일치를 같은 오류로 처리한다.
+     * 이메일·비밀번호를 확인하고 JWT를 발급한다.
+     * <p>
+     * 모든 역할에 Access Token을 주고, Refresh Token은 {@code USER}에게만 준다({@code ADMIN}·{@code BOT}은 {@code null}이라 응답에서 빠진다).
+     * 이메일이 없을 때와 비밀번호가 틀릴 때 같은 {@code LOGIN_FAILED}를 돌려 가입된 이메일인지 알 수 없게 한다.
      *
      * @param request 이메일·비밀번호
      * @return Access Token과 일반 회원에게만 발급되는 Refresh Token
@@ -147,8 +162,13 @@ public class AuthService {
     /**
      * 일반 회원의 유효한 Refresh Token으로 새 Access Token을 발급한다.
      * <p>
-     * 현재는 DB 세션을 사용하지 않으므로 Refresh Token 자체는 교체하거나 폐기하지 않는다.
-     * 관리자와 봇의 토큰은 재발급 경로에서 거절한다.
+     * <b>흐름</b>
+     * <ol>
+     *   <li>서명·만료와 토큰 종류가 Refresh인지 검사한다
+     *   <li>토큰의 회원이 DB에 아직 있고, 지금도 {@code USER}이며, 토큰에 적힌 역할과 같은지 확인한다
+     *   <li>Access Token만 새로 발급하고, 받은 Refresh Token은 만료 시각 그대로 돌려준다
+     * </ol>
+     * DB 세션이 없어 Refresh Token을 교체하거나 폐기하지 않는다. 어느 단계든 실패하면 {@code INVALID_REFRESH_TOKEN}.
      *
      * @param request 로그인 때 발급받은 Refresh Token
      * @return 새 Access Token과 계속 사용할 기존 Refresh Token
@@ -196,8 +216,18 @@ public class AuthService {
                 member.getCreatedAt());
     }
 
+    /** 회원가입·프로필 입력 전에 닉네임을 사용할 수 있는지 조회한다. */
+    @Transactional(readOnly = true)
+    public AuthResponse.NicknameAvailability isNicknameAvailable(String nickname) {
+        return new AuthResponse.NicknameAvailability(
+                !memberRepository.existsByNickname(nickname));
+    }
+
     /**
      * 현재 비밀번호를 확인한 뒤 새 BCrypt 해시로 교체한다.
+     * <p>
+     * 현재 비밀번호가 틀리면 로그인 실패와 같은 {@code LOGIN_FAILED}를 던진다.
+     * 엔티티 값만 바꾸면 트랜잭션 커밋 때 JPA가 UPDATE한다.
      *
      * @param memberId 인증된 회원 ID
      * @param request 현재 비밀번호와 새 비밀번호
@@ -215,6 +245,12 @@ public class AuthService {
         log.info("Member password changed. memberId={}", memberId);
     }
 
+    /**
+     * 테스트 보조용 가입 — 회원과 기본 관심 폴더만 저장한다.
+     * <p>
+     * {@link #signup}과 달리 비밀번호를 해시하지 않고, 지갑·시드머니·거래 기록도 만들지 않는다.
+     * <b>호출하는 곳</b> — 테스트({@code AuthServiceWatchlistFolderTest}). 운영 코드에서는 부르지 않는다.
+     */
     @Transactional
     public void testSignUp(SignupRequest request) {
         Member member = new Member(request.email(), request.password(), request.nickname(),
@@ -227,6 +263,7 @@ public class AuthService {
                 .build());
     }
 
+    /** 이메일로 회원을 찾는 보조 메서드. 없으면 {@code NoSuchElementException}이 난다. 운영 코드에서는 부르지 않는다. */
     public Member findByEmail(@Email String email) {
         return memberRepository.findByEmail(email).get();
     }

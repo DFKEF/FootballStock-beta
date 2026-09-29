@@ -43,14 +43,18 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p><strong>트랜잭션 범위</strong><br>
  * 경기마다 독립된 트랜잭션을 사용한다.<br>
  * 한 경기의 실패는 같은 회차의 다른 경기를 막지 않는다.</p>
+ *
+ * <p><strong>커밋 뒤 후처리</strong><br>
+ * 트랜잭션이 끝난 경기만 {@code BotContextFactory}에 평점을 공급한다.<br>
+ * {@code VOID}면 봇 평점 메모리를 바로 지우고, {@code FINISHED}면 5분 뒤 정리하도록 표시한다.</p>
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class LiveEventPollingScheduler {
 
-    private static final String POLLING_INTERVAL_MILLIS = "live_polling_interval_millis";
-    private static final Duration MIN_POLLING_LEAD_TIME = Duration.ofMinutes(1);
+    private static final String POLLING_INTERVAL_MILLIS = "live_polling_interval_millis";  // market_config 키: 폴링 주기(ms)
+    private static final Duration MIN_POLLING_LEAD_TIME = Duration.ofMinutes(1);  // 예정 경기 조회 여유의 최솟값
 
     private final FixtureRepository fixtureRepository;
     private final ApiFootballFixtureProvider fixtureProvider;
@@ -66,6 +70,7 @@ public class LiveEventPollingScheduler {
     private final Clock clock;
     private final MarketConfigService marketConfigService;
 
+    /** {@link #initialize}가 기동 때 정하는 예정 경기 조회 여유 — 폴링 주기와 같고 최소 1분. */
     private Duration pollingLeadTime;
 
     /**
@@ -148,11 +153,15 @@ public class LiveEventPollingScheduler {
                 PollResult result = transactionTemplate.execute(status ->
                         pollFixture(fixture.getId(), snapshot, now));
 
-                // 트랜잭션이 정상 완료된 평점만 봇 메모리에 공개한다.
+                /*
+                    트랜잭션이 정상 완료된 평점만 봇 메모리에 공개한다.
+                    스냅샷 키 = provider|외부 경기 번호|이번 회차 수신 시각(ms). 회차마다 새 키라 폴링 평점이 회차별로 따로 쌓인다.
+                 */
                 String ratingSnapshotId = "API_FOOTBALL|" + fixture.getExternalFixtureId()
                         + "|" + now.toEpochMilli();
                 result.statLineList().stream()
                         .forEach(statLine -> {
+                            // 출전 0분인데 평점이 0으로 온 행은 평점 없음(null)으로 넘긴다.
                             Integer ratingMilliForBot = statLine.minutes() == 0
                                     && Integer.valueOf(0).equals(statLine.ratingMilli())
                                     ? null
@@ -187,6 +196,8 @@ public class LiveEventPollingScheduler {
      *     <li>일정 정보 갱신 뒤 VOID·FINISHED·LIVE·시작 전 순서로 분기</li>
      *     <li>종료 경기의 마지막 스탯·이벤트·FT 보유량은 같은 트랜잭션으로 저장</li>
      * </ul>
+     * <p>
+     * <b>호출하는 곳</b> — {@link #pollLiveFixtures}(경기마다 {@code transactionTemplate} 트랜잭션 하나).
      *
      * @param fixtureId 처리할 내부 경기 ID
      * @param snapshot 상태·스탯·이벤트가 함께 든 API 스냅샷
@@ -208,6 +219,7 @@ public class LiveEventPollingScheduler {
             return new PollResult(PollOutcome.NONE, List.of());
         }
 
+        // API 반영 전 상태. 바뀌었으면 커밋 뒤 사전 확인 예약을 다시 계산하도록 이벤트를 발행한다.
         FixtureStatus previousStatus = fixture.getStatus();
 
         // API가 알려준 팀·대회·연기 시각을 먼저 반영한다.
@@ -244,6 +256,7 @@ public class LiveEventPollingScheduler {
                             "Full-time fixture has no odds; settlement will be held. fixtureId={}",
                             fixture.getId());
                 }
+                // 조회 자체가 실패했으면 FT 처리를 미루고 다음 회차에 다시 받아 본다.
                 if (oddsFetchResult == APIbasedSyncService.OddsFetchResult.ERROR) {
                     return new PollResult(PollOutcome.NONE, List.of());
                 }
@@ -297,6 +310,8 @@ public class LiveEventPollingScheduler {
      *     <li>LIVE: 이벤트 수집을 계속할 수 있도록 빈 목록 반환</li>
      *     <li>FT: 최종 평점 없는 정산을 막기 위해 예외를 다시 전달</li>
      * </ul>
+     * <p>
+     * <b>호출하는 곳</b> — {@link #pollFixture}(LIVE는 {@code required = false}, FT는 {@code true}).
      *
      * @param fixture 스탯이 속한 내부 경기
      * @param snapshot 상태·이벤트·선수 스탯이 함께 든 API 응답 한 건
@@ -331,6 +346,8 @@ public class LiveEventPollingScheduler {
      *
      * <p>이벤트는 커밋 뒤 처리된다.<br>
      * 롤백된 경기 변경으로 사전 확인 예약이 움직이지 않는다.</p>
+     * <p>
+     * <b>호출하는 곳</b> — {@link #pollFixture}의 상태 분기마다.
      *
      * @param fixture 변경 반영이 끝난 경기
      * @param kickoffChanged API 반영으로 킥오프가 바뀌었는지 여부
@@ -362,6 +379,12 @@ public class LiveEventPollingScheduler {
         FINISHED
     }
 
+    /**
+     * {@code pollFixture} 트랜잭션 결과. 커밋 뒤 {@code pollLiveFixtures}가 봇 메모리 후처리에 쓴다.
+     *
+     * @param outcome 봇 평점 메모리를 어떻게 정리할지
+     * @param statLineList 봇에게 공개할 이번 응답의 선수 스탯. 반영하지 않은 회차면 빈 목록
+     */
     private record PollResult(PollOutcome outcome, List<StatLine> statLineList) {
     }
 }

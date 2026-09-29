@@ -2,7 +2,12 @@ package com.dfkef.footballstock.bot.strategy;
 
 import org.springframework.stereotype.Component;
 
-/** 봇의 경기 관측과 기대치 EWMA 계산을 담당한다. */
+/**
+ * 봇의 경기 관측과 기대치 EWMA 계산을 담당한다.
+ * <p>
+ * 모든 값은 ×1,000 정수이고 나눗셈은 내림이다.
+ * <b>호출하는 곳</b> — {@code BotContextFactory.foldEsRelativeMilli}.
+ */
 @Component
 public class BotExpectationCalculator {
 

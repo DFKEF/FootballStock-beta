@@ -4,6 +4,9 @@ import java.time.Instant;
 
 /**
  * 회원에게 저장된 알림 한 건의 조회 응답 (D47).
+ * <p>
+ * <b>만드는 곳</b> — {@code NotificationService.toResponse}. <b>쓰는 곳</b> — {@code GET /api/notifications}.
+ * {@code type}은 {@code NotificationType} 이름 문자열이다.
  *
  * @param id 알림 ID
  * @param type 알림 유형

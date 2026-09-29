@@ -16,7 +16,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 유저와 방향성 봇의 일일 수익률 순위 조회 API (D18). */
+/**
+ * 유저와 방향성 봇의 일일 수익률 순위 조회 API (D18).
+ * <p>
+ * 모든 요청은 {@code LeaderboardService}로 위임한다. {@code includeBots=false}면 방향성 봇도 빼며,
+ * 시장조성 봇과 관리자는 값과 관계없이 항상 뺀다.
+ */
 @RestController
 @RequestMapping("/api/leaderboard")
 @RequiredArgsConstructor

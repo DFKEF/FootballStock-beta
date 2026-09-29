@@ -27,6 +27,11 @@ import org.springframework.transaction.annotation.Transactional;
  * <p><strong>제외한 책임</strong><br>
  * 새 경기를 저장하는 일만 담당한다.<br>
  * 기존 경기를 찾아 갱신하는 분기는 각 등록 경로가 처리한다.</p>
+ *
+ * <p><strong>호출하는 곳</strong><br>
+ * {@code register}: {@code ManualSyncService}, {@code ReplayBasedSyncService}, {@code APIbasedSyncService}(자동 동기화·관리자 등록).<br>
+ * {@code snapshotOdds(long, OddsQuote, String)}: {@code APIbasedSyncService.fetchAndSnapshotOdds}(30분 전·FT 복구).<br>
+ * {@code snapshotOddsAndRestoreVoid}: {@code AdminManualFeedController.snapshotOdds}.</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -74,6 +79,9 @@ public class FixtureSaveService {
     /**
      * 이미 저장된 경기에 1X2 odds와 홈·원정 난이도 가중치를 고정한다.
      * API-Football 소스만 FT 복구를 위해 킥오프 뒤 저장할 수 있다.
+     * <p>
+     * 킥오프 뒤 저장 허용 여부는 {@code Fixture.snapshotOdds}가 출처 키로 판단한다({@code API_FOOTBALL}·{@code MANUAL} 허용).
+     * 현재 이 메서드를 부르는 곳은 API-Football 조회 경로뿐이다.
      *
      * @param fixtureId 배당률을 저장할 내부 경기 ID
      * @param odds 홈 승·무승부·원정 승 배당률
@@ -118,6 +126,13 @@ public class FixtureSaveService {
                 fixtureId, oddsSource, fixture.getStatus());
     }
 
+    /**
+     * odds로 홈·원정 난이도 {@code w}를 계산해 경기 행에 odds와 함께 동결한다(D36).
+     * <p>
+     * <b>호출하는 곳</b> — 이 클래스의 {@code register}·{@code snapshotOdds}·{@code snapshotOddsAndRestoreVoid}.
+     * 호출부가 경기 행을 잠갔거나 같은 트랜잭션에서 막 저장한 상태다.
+     * 계산은 {@code FixtureWeightCalculator.calculate}, 저장 규칙 검사는 {@code Fixture.snapshotOdds}가 한다.
+     */
     private void snapshotOdds(Fixture fixture, OddsQuote odds, String oddsSource) {
         WeightPair weightPair = fixtureWeightCalculator.calculate(
                 odds.homeWinOddsMilli(),

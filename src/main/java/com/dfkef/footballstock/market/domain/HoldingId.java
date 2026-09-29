@@ -5,7 +5,11 @@ import lombok.AllArgsConstructor;
 import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 
-/** 복합키 (member_id, player_id) — JPA 규칙상 Serializable + equals/hashCode 필요. */
+/**
+ * {@link Holding}의 복합키 (member_id, player_id) — JPA 규칙상 Serializable + equals/hashCode 필요.
+ * <p>
+ * <b>쓰는 곳</b> — {@code HoldingRepository}의 ID 타입.
+ */
 @NoArgsConstructor
 @AllArgsConstructor
 @EqualsAndHashCode

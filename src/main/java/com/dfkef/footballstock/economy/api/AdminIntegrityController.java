@@ -10,17 +10,21 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** §9.1 — 거래 기록 재생 검증 + 통화량 지표 (D14). "거래 기록 설계의 실용성을 증명하는 데모". */
+/**
+ * 관리자 정합성 검사 API — 거래 기록을 처음부터 다시 합산해 지갑·보유와 맞는지 보고, 통화량 지표를 함께 돌려준다(§9.1, D14).
+ * <p>
+ * {@code /api/admin/**}라 ADMIN만 호출할 수 있다. 계산은 {@link TransactionReplayVerifier}가 전부 한다.
+ */
 @RestController
 @RequiredArgsConstructor
-@Tag(name = "관리자 - 무결성", description = "거래 원장 재생과 통화량 무결성 검증")
+@Tag(name = "관리자 - 무결성", description = "거래 거래 기록 재생과 통화량 무결성 검증")
 @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)
 public class AdminIntegrityController {
 
     private final TransactionReplayVerifier transactionReplayVerifier;
 
     /**
-     * 거래 원장을 재생해 현재 잔액·보유량·통화량과 일치하는지 검사한다.
+     * 거래 기록을 재생해 현재 잔액·보유량·통화량과 일치하는지 검사한다.
      *
      * @return {@link TransactionReplayVerifier}의 검증 결과
      */

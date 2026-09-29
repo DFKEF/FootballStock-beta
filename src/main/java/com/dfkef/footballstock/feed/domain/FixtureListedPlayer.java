@@ -32,6 +32,12 @@ import lombok.NoArgsConstructor;
  * <p>
  * 연관관계 매핑 대신 스칼라 ID를 쓴다 — {@code PlayerMatchStat}과 같은 이유로,
  * 이 행에서 {@code Fixture}·{@code Player} 객체로 타고 갈 일이 없다.
+ * <p>
+ * <b>만드는 곳</b> — {@code FixtureRosterService}(자동 동기화·리플레이 준비·관리자 명단 입력),
+ * {@code FixtureSettlementService.supplementPlayer}(종료 뒤 누락 선수 한 명 보완).
+ * <b>읽는 곳</b> — {@code StatIngestService}(결장 행·홈원정), {@code EventIngestService.onFullTime}(보유량 스냅샷 대상),
+ * {@code FixtureSettlementService.settleFixture}(지급 대상), {@code APIbasedSyncService}(사전 확인·예정 경기 명단 재정리),
+ * {@code FixtureRepository.findTodayHoldingFixtureRows}(오늘 보유 선수 경기 화면).
  */
 @Entity
 @Table(name = "fixture_listed_player")

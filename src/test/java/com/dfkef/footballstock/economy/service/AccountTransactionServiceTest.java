@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.invocation.Invocation;
@@ -57,6 +58,18 @@ import org.mockito.invocation.Invocation;
  * </ul>
  */
 class AccountTransactionServiceTest {
+
+    @Test
+    void readsTreasuryShareBalanceFromLedger() {
+        AccountTransactionRepository.TreasuryShares row =
+                mock(AccountTransactionRepository.TreasuryShares.class);
+        when(row.getPlayerId()).thenReturn(42L);
+        when(row.getShares()).thenReturn(7_000L);
+        when(repository.findShareBalanceByAccountTypeAndPlayerIdIn(
+                AccountType.TREASURY, List.of(42L))).thenReturn(List.of(row));
+
+        assertEquals(Map.of(42L, 7_000L), service.getTreasuryShares(List.of(42L)));
+    }
 
     private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");
 

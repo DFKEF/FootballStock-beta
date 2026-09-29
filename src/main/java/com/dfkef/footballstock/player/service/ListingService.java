@@ -16,6 +16,7 @@ import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerStatus;
 import com.dfkef.footballstock.player.domain.Team;
 import com.dfkef.footballstock.player.dto.ListingRequest;
+import com.dfkef.footballstock.player.dto.AdminPlayerResponse;
 import com.dfkef.footballstock.player.dto.SeasonAdjustedScoreSummary;
 import com.dfkef.footballstock.player.provider.ListingDataProvider;
 import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider;
@@ -41,7 +42,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 선수 상장(IPO)과 봇 강도 조절을 담당한다. */
+/**
+ * 선수 상장(IPO)과 종목 봇 강도 조절을 담당한다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code AdminPlayerController}(상장 확인·상장·봇 강도), {@code ManualListingService}(수동 상장).
+ * <p>
+ * 상장은 한 트랜잭션 안에서 과거 두 시즌 성적으로 E[S]₀를 계산하고, 상장가·배당 단가 D를 동결하고,
+ * 주식을 발행하고, 봇 41마리를 만든다. 중간에 하나라도 실패하면 선수 행까지 전부 되돌린다.
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -72,8 +80,19 @@ public class ListingService {
      * {@code D}를 함께 확정한다. {@code E[S]₀}와 {@code D}는 이 시점에 한 번 계산해
      * <b>영구 동결</b>한다 (D3/D11).
      * <p>
-     * 실행 단계별 흐름은 {@code System Structure.md}의 상장 흐름에 한 곳으로 정리돼 있다.
-     * 여기에는 실패 조건과 순서 계약만 남긴다.
+     * <b>흐름</b>
+     * <ol>
+     *   <li>같은 외부 선수 번호가 이미 상장돼 있으면 거절({@code DUPLICATE_LISTING})
+     *   <li>기준 시즌(7월 컷오프)을 정하고, 선수가 뛴 시즌 중 그 이하의 최신 두 시즌을 고른다
+     *   <li>두 시즌의 대회별 스탯을 provider에서 받는다
+     *   <li>리그 강도 묶음 날짜를 한 번 고정한다
+     *   <li>시즌마다 분자 ΣS*(대회별 c 적용)와 분모 G(소속 구간 팀 경기 수)를 계산한다
+     *   <li>{@code Es0Calculator}로 E[S]₀, 상장가 = 몸값 × 100, D = 상장가 × 0.2% ÷ E[S]₀
+     *   <li>{@code Player} 저장({@code HIGH}·{@code LISTED})
+     *   <li>주식 발행 거래 기록: {@code SHARE_ISSUER} −발행량 / {@code TREASURY} +발행량
+     *   <li>{@code BotProvisioningService.provision} — 봇 41마리 계정·지갑·설정, 시장조성 봇 30% 주식·운영 현금, 방향성 봇 현금
+     *   <li>시즌별 계산 입력을 {@code es0_season_input}에 영수증으로 저장(D46)
+     * </ol>
      * <p>
      * <b>반드시 이 순서로 걸러야 한다:</b>
      * <ol>
@@ -108,9 +127,6 @@ public class ListingService {
      * {@code leagueId}로 조회한 값을 쓴다. 대회 factor는
      * {@code marketConfigService.getLong(competitionType.name())}으로 읽는다.
      * <p>
-     * 마지막으로 시즌별 계산 입력을 {@code es0_season_input}에 한 행씩 남긴다 (D46) —
-     * 동결된 값의 근거를 나중에 재검산하기 위한 영수증이다.
-     * <p>
      * 주식·현금 발행 기록은 <b>출처가 다르다</b>: 주식은 {@code SHARE_ISSUER → TREASURY}
      * 전량 후 {@code TREASURY → 시장조성 봇} 30%({@code reason=IPO_ALLOC}), 현금은
      * {@code LIQUIDITY_POOL → 시장조성 봇}({@code reason=MM_FUNDING})이다. 국고에서
@@ -128,128 +144,348 @@ public class ListingService {
             ListingDataProvider listingDataProvider
     ) {
         long playerId = request.externalPlayerId();
+        // 지금 진행 중인 단계 이름. 실패하면 catch의 로그에 어느 단계에서 멈췄는지 남긴다.
+        String progress = "DUPLICATE_CHECK";
 
-        // 중복 상장은 외부 데이터 조회와 자산 변동 전에 막는다.
-        if (playerRepository.existsByExternalPlayerId(playerId)) {
-            throw new BusinessException(ErrorCode.DUPLICATE_LISTING);
+        try {
+            // 중복 상장은 외부 데이터 조회와 자산 변동 전에 막는다.
+            if (playerRepository.existsByExternalPlayerId(playerId)) {
+                throw new BusinessException(ErrorCode.DUPLICATE_LISTING);
+            }
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED",
+                    playerId, progress);
+
+            /*
+                 기준 시즌은 7월 1일 컷오프로 정하고, 실제 시즌은 그 선수가 뛴 시즌 목록에서 고른다.
+                 추춘제(5월 종료)든 춘추제(12월 종료)든 이 시점엔 이미 끝나 있어서
+                 진행 중인 시즌의 미완성 분모가 동결되는 일이 없다. 챔스 결승이 6월 초로 밀리는 해도 안전하다.
+
+                 대가: 1~6월에 춘추제 리그(브라질·MLS 등) 선수를 상장하면 작년 12월에 끝난 시즌 대신
+                 그 전 시즌을 쓴다. 틀린 값이 아니라 묵은 값이라 감수한다.
+                 좁히려면 competition.season_cycle을 보고 컷오프를 리그별로 가르면 된다.
+             */
+
+            progress = "SEASON_SELECTION";
+            LocalDate today = LocalDate.now(clock);
+            int baseSeason = today.getMonthValue() >= 7 ? today.getYear() - 1 : today.getYear() - 2;
+
+            // 시즌에 구멍이 있으면(부상·무적 등) 그 아래 시즌을 당겨쓴다.
+            // E[S]₀의 70:30은 "연도"가 아니라 "뛴 시즌 중 최신 둘"에 걸린다
+            List<Integer> prevSeasons = playerSeasonStatsProvider.fetchSeasons(playerId).stream()
+                    .filter(season -> season <= baseSeason)
+                    .sorted(Comparator.reverseOrder())
+                    .limit(2)
+                    .sorted()
+                    .toList();
+
+            if (prevSeasons.size() < 2) {
+                throw new IllegalStateException(
+                        "player does not have two seasons before " + baseSeason + ". playerId=" + playerId);
+            }
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED, "
+                            + "baseSeason={}, selectedSeasons={}",
+                    playerId, progress, baseSeason, prevSeasons);
+
+            // 시즌 및 대회별 스텟 Fetch,
+            progress = "SEASON_STATS_FETCH";
+            Map<Integer, List<SeasonCompetitionStats>> seasonStatsListMap =
+                    prevSeasons.parallelStream()
+                            .collect(Collectors.toMap(
+                                    seasonYear -> seasonYear,
+                                    seasonYear -> playerSeasonStatsProvider.fetchSeasonStats(playerId, seasonYear)
+                            ));
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED, seasons={}",
+                    playerId, progress, seasonStatsListMap.keySet());
+
+
+            // 리그 강도 묶음은 상장 1회당 한 번만 고정한다 — 리그마다 다시 찾으면 묶음이 섞인다
+            progress = "STRENGTH_SNAPSHOT";
+            LocalDate strengthAsOfDate = leagueStrengthSnapshotRepository
+                    .findLatestSourceAsOfDate(strengthSource)
+                    .orElseThrow(() -> new IllegalStateException(
+                            "league strength snapshot not found. source=" + strengthSource));
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED, "
+                            + "source={}, asOfDate={}",
+                    playerId, progress, strengthSource, strengthAsOfDate);
+
+            // 시즌별 보정 점수 합계와 소속 팀 경기 수를 최신 시즌 순으로 준비한다.
+            progress = "SEASON_SCORE_CALCULATION";
+            List<SeasonAdjustedScoreSummary> adjustedStatScores =
+                    calculateSeasonAdjustedScores(
+                            playerId, prevSeasons, seasonStatsListMap, strengthAsOfDate,
+                            listingDataProvider, true);
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED, summaries={}",
+                    playerId, progress, adjustedStatScores);
+
+            // E[S]₀ 최종 계산
+            progress = "LISTING_VALUE_CALCULATION";
+            SeasonAdjustedScoreSummary prevSeason = adjustedStatScores.getFirst();
+            SeasonAdjustedScoreSummary prevPrevSeason = adjustedStatScores.getLast();
+            long es0_value = es0Calculator.calculateMilli(
+                    prevSeason.adjustedScoreSumMilli(), prevSeason.teamGames(),
+                    prevPrevSeason.adjustedScoreSumMilli(), prevPrevSeason.teamGames());
+
+            // 상장가, 발행량, 배당 단가 설정
+            long playerMarketValue = request.marketValueEurM();
+            long listingPrice = playerMarketValue * 100;
+            long totalShares = marketConfigService.getLong("total_shares_value");
+            long D = Math.floorDiv(
+                    Math.multiplyExact(listingPrice, 2_000L),
+                    es0_value
+            );
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED, "
+                            + "es0BaselineMilli={}, listingPrice={}, totalShares={}, dividendUnit={}",
+                    playerId, progress, es0_value, listingPrice, totalShares, D);
+
+            // E[S]₀와 D는 여기서 한 번 고정하고 이후 갱신하지 않는다 (D3/D11)
+            progress = "PLAYER_SAVE";
+            Player player = playerRepository.save(Player.builder()
+                    .externalPlayerId(playerId)
+                    .name(request.name())
+                    .photoUrl(request.photoUrl())
+                    .team(request.team())
+                    .position(request.position())
+                    .marketValueEurM(request.marketValueEurM())
+                    .listingPrice(listingPrice)
+                    .totalShares(totalShares)
+                    .es0BaselineMilli(es0_value)
+                    .dividendUnit(D)
+                    .botIntensity(BotIntensity.HIGH)
+                    .status(PlayerStatus.LISTED)
+                    .listedAt(clock.instant())
+                    .build());
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED, playerId={}",
+                    playerId, progress, player.getId());
+
+            // 주식 발행: SHARE_ISSUER -> TREASURY 전량
+            progress = "SHARE_ISSUE";
+            accountTransactionService.record(null, List.of(
+                    new EntryLine(
+                            TransactionReason.SHARE_ISSUE, AccountType.SHARE_ISSUER,
+                            null, player, 0L, -totalShares),
+                    new EntryLine(
+                            TransactionReason.SHARE_ISSUE, AccountType.TREASURY,
+                            null, player, 0L, totalShares)));
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED, totalShares={}",
+                    playerId, progress, totalShares);
+
+            // 상장 직후 시장조성 봇의 주식과 운영 현금을 같은 트랜잭션으로 배정한다.
+            // 시즌별 출전 수·팀 경기 수는 Value 실험의 초기 전망(p₀) 입력으로 함께 넘긴다.
+            progress = "BOT_PROVISIONING";
+            botProvisioningService.provision(player, adjustedStatScores);
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED, playerId={}",
+                    playerId, progress, player.getId());
+
+            // 동결된 값의 근거를 남긴다 (D46)
+            progress = "SEASON_INPUT_SAVE";
+            es0SeasonInputSnapshotRepository.saveAll(adjustedStatScores.stream()
+                    .map(summary -> Es0SeasonInputSnapshot.builder()
+                            .playerId(player.getId())
+                            .seasonYear(summary.seasonYear())
+                            .adjustedScoreSumMilli(summary.adjustedScoreSumMilli())
+                            .teamGames(summary.teamGames())
+                            .appearances(summary.appearances())
+                            .statsProvider(playerSeasonStatsProvider.providerKey())
+                            .strengthSource(strengthSource)
+                            .strengthSourceAsOfDate(strengthAsOfDate)
+                            .build())
+                    .toList());
+            adjustedStatScores.forEach(summary -> summary.competitionIds().forEach(leagueId ->
+                    es0SeasonInputSnapshotRepository.saveCompetition(
+                            player.getId(), summary.seasonYear(), leagueId)));
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED, snapshotCount={}",
+                    playerId, progress, adjustedStatScores.size());
+
+            progress = "LISTING_COMPLETED";
+            log.info("Player listing progress. externalPlayerId={}, progress={}, status=COMPLETED, "
+                            + "playerId={}, listingPrice={}",
+                    playerId, progress, player.getId(), listingPrice);
+            return player.getId();
+        } catch (RuntimeException exception) {
+            log.error("Player listing failed. externalPlayerId={}, progress={}, reason={}",
+                    playerId, progress, exception.getMessage(), exception);
+            throw exception;
         }
+    }
 
-        /*
-             기준 시즌은 7월 1일 컷오프로 정하고, 실제 시즌은 그 선수가 뛴 시즌 목록에서 고른다.
-             추춘제(5월 종료)든 춘추제(12월 종료)든 이 시점엔 이미 끝나 있어서
-             진행 중인 시즌의 미완성 분모가 동결되는 일이 없다. 챔스 결승이 6월 초로 밀리는 해도 안전하다.
+    /** 상장과 같은 계산기를 사용하되 저장 없이 검사 결과와 동결 예정값을 보여준다. */
+    @Transactional(readOnly = true)
+    public AdminPlayerResponse.ListingPreview previewListing(
+            ListingRequest request,
+            PlayerSeasonStatsProvider playerSeasonStatsProvider,
+            ListingDataProvider listingDataProvider
+    ) {
+        long playerId = request.externalPlayerId();
+        List<AdminPlayerResponse.Check> checks = new ArrayList<>();
+        boolean duplicate = playerRepository.existsByExternalPlayerId(playerId);
+        checks.add(new AdminPlayerResponse.Check("DUPLICATE_LISTING",
+                duplicate ? "FAILED" : "PASSED", duplicate ? "Player is already listed" : ""));
 
-             대가: 1~6월에 춘추제 리그(브라질·MLS 등) 선수를 상장하면 작년 12월에 끝난 시즌 대신
-             그 전 시즌을 쓴다. 틀린 값이 아니라 묵은 값이라 감수한다.
-             좁히려면 competition.season_cycle을 보고 컷오프를 리그별로 가르면 된다.
-         */
-
+        // 상장 대상 시즌과 리그 강도 묶음을 서로 독립적으로 검사한다.
         LocalDate today = LocalDate.now(clock);
         int baseSeason = today.getMonthValue() >= 7 ? today.getYear() - 1 : today.getYear() - 2;
-
-        // 시즌에 구멍이 있으면(부상·무적 등) 그 아래 시즌을 당겨쓴다.
-        // E[S]₀의 70:30은 "연도"가 아니라 "뛴 시즌 중 최신 둘"에 걸린다
-        List<Integer> prevSeasons = playerSeasonStatsProvider.fetchSeasons(playerId).stream()
-                .filter(season -> season <= baseSeason)
-                .sorted(Comparator.reverseOrder())
-                .limit(2)
-                .sorted()
-                .toList();
-
-        if (prevSeasons.size() < 2) {
-            throw new IllegalStateException(
-                    "player does not have two seasons before " + baseSeason + ". playerId=" + playerId);
+        List<Integer> seasons;
+        try {
+            seasons = playerSeasonStatsProvider.fetchSeasons(playerId).stream()
+                    .filter(season -> season <= baseSeason)
+                    .sorted(Comparator.reverseOrder())
+                    .limit(2)
+                    .sorted()
+                    .toList();
+            checks.add(new AdminPlayerResponse.Check("ELIGIBLE_SEASONS",
+                    seasons.size() == 2 ? "PASSED" : "FAILED",
+                    seasons.size() == 2 ? "" : "Two completed seasons are required"));
+        } catch (RuntimeException exception) {
+            seasons = List.of();
+            checks.add(new AdminPlayerResponse.Check("ELIGIBLE_SEASONS", "FAILED", exception.getMessage()));
         }
 
-        // 시즌 및 대회별 스텟 Fetch,
-        Map<Integer, List<SeasonCompetitionStats>> seasonStatsListMap =
-                prevSeasons.parallelStream()
-                        .collect(Collectors.toMap(
-                                seasonYear -> seasonYear,
-                                seasonYear -> playerSeasonStatsProvider.fetchSeasonStats(playerId, seasonYear)
-                        ));
-
-
-        // 리그 강도 묶음은 상장 1회당 한 번만 고정한다 — 리그마다 다시 찾으면 묶음이 섞인다
         LocalDate strengthAsOfDate = leagueStrengthSnapshotRepository
-                .findLatestSourceAsOfDate(strengthSource)
-                .orElseThrow(() -> new IllegalStateException(
-                        "league strength snapshot not found. source=" + strengthSource));
+                .findLatestSourceAsOfDate(strengthSource).orElse(null);
+        checks.add(new AdminPlayerResponse.Check("STRENGTH_SNAPSHOT",
+                strengthAsOfDate == null ? "FAILED" : "PASSED",
+                strengthAsOfDate == null ? "Latest Opta snapshot is missing" : ""));
 
-        // 시즌별 보정 점수 합계와 소속 팀 경기 수를 최신 시즌 순으로 준비한다.
-        List<SeasonAdjustedScoreSummary> adjustedStatScores =
-                calculateSeasonAdjustedScores(
-                        playerId, prevSeasons, seasonStatsListMap, strengthAsOfDate,
-                        listingDataProvider);
+        List<SeasonAdjustedScoreSummary> summaries = new ArrayList<>();
+        for (int seasonYear : seasons) {
+            List<SeasonCompetitionStats> stats;
+            try {
+                stats = playerSeasonStatsProvider.fetchSeasonStats(playerId, seasonYear);
+                checks.add(new AdminPlayerResponse.Check("SEASON_STATS_" + seasonYear, "PASSED", ""));
+            } catch (RuntimeException exception) {
+                checks.add(new AdminPlayerResponse.Check("SEASON_STATS_" + seasonYear,
+                        "FAILED", exception.getMessage()));
+                checks.add(new AdminPlayerResponse.Check("SCORE_" + seasonYear, "SKIPPED", "Season stats unavailable"));
+                checks.add(new AdminPlayerResponse.Check("TEAM_GAMES_" + seasonYear, "SKIPPED", "Season stats unavailable"));
+                continue;
+            }
 
-        // E[S]₀ 최종 계산
-        SeasonAdjustedScoreSummary prevSeason = adjustedStatScores.getFirst();
-        SeasonAdjustedScoreSummary prevPrevSeason = adjustedStatScores.getLast();
-        long es0_value = es0Calculator.calculateMilli(prevSeason.adjustedScoreSumMilli(), prevSeason.teamGames(),
-                                                      prevPrevSeason.adjustedScoreSumMilli(), prevPrevSeason.teamGames());
+            // 시즌 입력의 팀·대회 분류·필수 평점을 모두 확인한다.
+            boolean seasonInputsValid = true;
+            boolean ratingsValid = true;
+            for (SeasonCompetitionStats stat : stats) {
+                String item = seasonYear + "_" + stat.teamId() + "_" + stat.leagueId();
+                Team team = null;
+                try {
+                    team = loadTeam(stat.teamId(), listingDataProvider, false);
+                    checks.add(new AdminPlayerResponse.Check("TEAM_" + item, "PASSED", ""));
+                } catch (RuntimeException exception) {
+                    checks.add(new AdminPlayerResponse.Check("TEAM_" + item, "FAILED", exception.getMessage()));
+                    seasonInputsValid = false;
+                }
 
-        // 상장가, 발행량, 배당 단가 설정
-        long playerMarketValue = request.marketValueEurM();
-        long listingPrice = playerMarketValue * 100;
+                CompetitionType type = null;
+                if (team != null && team.isNational()) {
+                    checks.add(new AdminPlayerResponse.Check("CLASSIFICATION_" + item,
+                            "SKIPPED", "National team stats are excluded"));
+                } else {
+                    try {
+                        type = competitionTypeOf(stat.leagueId());
+                        checks.add(new AdminPlayerResponse.Check("CLASSIFICATION_" + item, "PASSED", ""));
+                    } catch (RuntimeException exception) {
+                        checks.add(new AdminPlayerResponse.Check("CLASSIFICATION_" + item,
+                                "FAILED", exception.getMessage()));
+                        seasonInputsValid = false;
+                    }
+                }
+
+                if (type == null || type == CompetitionType.EXCLUDED_FROM_ES0) {
+                    checks.add(new AdminPlayerResponse.Check("RATING_" + item,
+                            "SKIPPED", "Competition is excluded or unclassified"));
+                } else if (stat.appearances() > 0 && stat.avgRatingMilli() == null) {
+                    checks.add(new AdminPlayerResponse.Check("RATING_" + item,
+                            "FAILED", "Average rating is missing"));
+                    ratingsValid = false;
+                } else {
+                    checks.add(new AdminPlayerResponse.Check("RATING_" + item, "PASSED", ""));
+                }
+            }
+
+            if (!seasonInputsValid) {
+                checks.add(new AdminPlayerResponse.Check("SCORE_" + seasonYear, "SKIPPED", "Season input failed"));
+                checks.add(new AdminPlayerResponse.Check("TEAM_GAMES_" + seasonYear, "SKIPPED", "Season input failed"));
+                continue;
+            }
+
+            List<SeasonCompetitionStats> included = stats.stream()
+                    .filter(stat -> !loadTeam(stat.teamId(), listingDataProvider, false).isNational())
+                    .filter(stat -> competitionTypeOf(stat.leagueId()) != CompetitionType.EXCLUDED_FROM_ES0)
+                    .toList();
+            Long score = null;
+            if (!ratingsValid) {
+                checks.add(new AdminPlayerResponse.Check("SCORE_" + seasonYear,
+                        "SKIPPED", "Average rating is missing"));
+            } else if (strengthAsOfDate == null) {
+                checks.add(new AdminPlayerResponse.Check("SCORE_" + seasonYear,
+                        "SKIPPED", "Strength snapshot unavailable"));
+            } else {
+                try {
+                    score = adjustedScoreSumMilli(included, strengthAsOfDate);
+                    checks.add(new AdminPlayerResponse.Check("SCORE_" + seasonYear, "PASSED", ""));
+                } catch (RuntimeException exception) {
+                    checks.add(new AdminPlayerResponse.Check("SCORE_" + seasonYear,
+                            "FAILED", exception.getMessage()));
+                }
+            }
+
+            Integer games = null;
+            try {
+                games = teamGames(playerId, seasonYear, included, listingDataProvider);
+                if (games <= 0) {
+                    throw new IllegalArgumentException("Team games must be positive");
+                }
+                checks.add(new AdminPlayerResponse.Check("TEAM_GAMES_" + seasonYear, "PASSED", ""));
+            } catch (RuntimeException exception) {
+                checks.add(new AdminPlayerResponse.Check("TEAM_GAMES_" + seasonYear,
+                        "FAILED", exception.getMessage()));
+            }
+
+            if (score != null && games != null) {
+                summaries.add(new SeasonAdjustedScoreSummary(seasonYear, score, games, appearances(included)));
+            }
+        }
+
+        // 두 시즌이 모두 계산된 경우에만 E[S]₀와 D를 제시한다.
+        summaries.sort(Comparator.comparingInt(SeasonAdjustedScoreSummary::seasonYear).reversed());
+        long listingPrice = Math.multiplyExact(request.marketValueEurM(), 100L);
         long totalShares = marketConfigService.getLong("total_shares_value");
-        long D = Math.floorDiv(
-                Math.multiplyExact(listingPrice, 2_000L),
-                es0_value
-        );
+        Long es0 = null;
+        Long dividendUnit = null;
+        if (seasons.size() == 2 && summaries.size() == 2) {
+            try {
+                SeasonAdjustedScoreSummary recent = summaries.getFirst();
+                SeasonAdjustedScoreSummary older = summaries.getLast();
+                es0 = es0Calculator.calculateMilli(recent.adjustedScoreSumMilli(), recent.teamGames(),
+                        older.adjustedScoreSumMilli(), older.teamGames());
+                dividendUnit = Math.floorDiv(Math.multiplyExact(listingPrice, 2_000L), es0);
+                checks.add(new AdminPlayerResponse.Check("LISTING_VALUES", "PASSED", ""));
+            } catch (RuntimeException exception) {
+                checks.add(new AdminPlayerResponse.Check("LISTING_VALUES", "FAILED", exception.getMessage()));
+            }
+        } else {
+            checks.add(new AdminPlayerResponse.Check("LISTING_VALUES", "SKIPPED", "Two complete seasons are required"));
+        }
 
-        // E[S]₀와 D는 여기서 한 번 고정하고 이후 갱신하지 않는다 (D3/D11)
-        Player player = playerRepository.save(Player.builder()
-                .externalPlayerId(playerId)
-                .name(request.name())
-                .photoUrl(request.photoUrl())
-                .team(request.team())
-                .position(request.position())
-                .marketValueEurM(request.marketValueEurM())
-                .listingPrice(listingPrice)
-                .totalShares(totalShares)
-                .es0BaselineMilli(es0_value)
-                .dividendUnit(D)
-                .botIntensity(BotIntensity.HIGH)
-                .status(PlayerStatus.LISTED)
-                .listedAt(clock.instant())
-                .build());
-
-        // 주식 발행: SHARE_ISSUER -> TREASURY 전량
-        accountTransactionService.record(null, List.of(
-                new EntryLine(
-                        TransactionReason.SHARE_ISSUE, AccountType.SHARE_ISSUER,
-                        null, player, 0L, -totalShares),
-                new EntryLine(
-                        TransactionReason.SHARE_ISSUE, AccountType.TREASURY,
-                        null, player, 0L, totalShares)));
-
-        // 상장 직후 시장조성 봇의 주식과 운영 현금을 같은 트랜잭션으로 배정한다.
-        botProvisioningService.provision(player);
-
-        // 동결된 값의 근거를 남긴다 (D46)
-        es0SeasonInputSnapshotRepository.saveAll(adjustedStatScores.stream()
-                .map(summary -> Es0SeasonInputSnapshot.builder()
-                        .playerId(player.getId())
-                        .seasonYear(summary.seasonYear())
-                        .adjustedScoreSumMilli(summary.adjustedScoreSumMilli())
-                        .teamGames(summary.teamGames())
-                        .statsProvider(playerSeasonStatsProvider.providerKey())
-                        .strengthSource(strengthSource)
-                        .strengthSourceAsOfDate(strengthAsOfDate)
-                        .build())
-                .toList());
-
-        log.info("Player listing completed. playerId={}, externalPlayerId={}, listingPrice={}",
-                player.getId(), request.externalPlayerId(), listingPrice);
-        return player.getId();
+        boolean valid = es0 != null && dividendUnit != null
+                && checks.stream().noneMatch(check -> "FAILED".equals(check.status()));
+        return new AdminPlayerResponse.ListingPreview(es0, dividendUnit, listingPrice,
+                totalShares, valid, List.copyOf(checks), List.copyOf(summaries));
     }
 
     /**
      * 선수의 봇 강도를 변경한다 (D10).
      * <p>
-     * TODO 3단계: 구현.
+     * <b>흐름</b>
+     * <ol>
+     *   <li>문자열을 {@code HIGH}/{@code LOW}/{@code OFF}로 바꾼다 — 그 밖의 값이면 {@code INVALID_BOT_INTENSITY}
+     *   <li>선수 행을 잠근다 — 봇 주문 접수와 같은 락이라 전환 순간에 새 봇 주문이 끼어들지 못한다
+     *   <li>강도를 바꾼다
+     *   <li>{@code OFF}로 바꿀 때와 {@code HIGH → LOW}로 내릴 때 이 종목의 봇 활성 주문을 한 번에 취소한다
+     *       (OFF는 격리, HIGH→LOW는 예전 HIGH 수량 호가를 남기지 않기 위해서다)
+     * </ol>
+     * <b>호출하는 곳</b> — {@code AdminPlayerController}({@code PATCH /api/admin/players/{id}/bot-intensity}).
      *
-     * @param playerId  대상 선수 ID
+     * @param playerId  대상 선수 ID(내부 ID)
      * @param intensity {@code HIGH}/{@code LOW}/{@code OFF} 중 하나
      */
     @Transactional
@@ -275,12 +511,30 @@ public class ListingService {
                 playerId, previousIntensity, targetIntensity);
     }
 
+    /** 선수 행을 잠근 뒤 신규 주문 가능 상태를 변경한다. */
+    @Transactional
+    public void changeTradingStatus(long playerId, String status) {
+        PlayerStatus targetStatus;
+        try {
+            targetStatus = PlayerStatus.valueOf(status);
+        } catch (IllegalArgumentException | NullPointerException exception) {
+            throw new BusinessException(ErrorCode.INVALID_TRADING_STATUS);
+        }
+
+        // 주문 접수와 같은 선수 행 잠금으로 상태 전환을 직렬화한다.
+        Player player = playerRepository.findWithLockById(playerId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
+        player.changeTradingStatus(targetStatus);
+    }
+
     /**
      * API-Football 선수 정보를 상장 확인용 요청으로 만든다.
      * <p>
      * 이름·사진·최근 시즌의 팀·포지션은 API 응답에서 채우고, 몸값은 관리자가 입력한 값을
      * 사용한다. 관리자가 선수 정보를 확인한 뒤 같은 {@link ListingRequest}를
      * {@link #listPlayer(ListingRequest, PlayerSeasonStatsProvider, ListingDataProvider)}에 전달한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminPlayerController}({@code POST /api/admin/players/list-player/get-profile}). 저장은 하지 않는다.
      *
      * @param externalPlayerId API-Football {@code player.id}
      * @param marketValueEurM 관리자 입력 몸값(백만 유로 단위)
@@ -332,7 +586,8 @@ public class ListingService {
             List<Integer> prevSeasons,
             Map<Integer, List<SeasonCompetitionStats>> seasonStatsListMap,
             LocalDate strengthAsOfDate,
-            ListingDataProvider listingDataProvider
+            ListingDataProvider listingDataProvider,
+            boolean persistMissingTeams
     ) {
         // 조각 필터는 한 번만 돌리고 분자와 분모가 같은 목록을 쓴다
         Map<Integer, List<SeasonCompetitionStats>> includedStatsMap =
@@ -340,7 +595,7 @@ public class ListingService {
                         .collect(Collectors.toMap(
                                 seasonYear -> seasonYear,
                                 seasonYear -> includedStats(
-                                        seasonStatsListMap.get(seasonYear), listingDataProvider)
+                                        seasonStatsListMap.get(seasonYear), listingDataProvider, persistMissingTeams)
                         ));
 
         // 분자 구하기
@@ -360,20 +615,30 @@ public class ListingService {
                                 listingDataProvider)
                 ));
 
-        // 시즌별 ΣS* 계산 -> List에 저장
-        // 더 최신 시즌을 앞으로 오게 설정
+        // 시즌별 (ΣS*, G)를 묶어 최신 시즌이 앞에 오도록 정렬한다.
         List<SeasonAdjustedScoreSummary> adjustedStatScores = new ArrayList<>(
                 prevSeasons.stream().map(seasonYear -> {
                             Long adjustedSumScoreMilli = adjustedScoreSumMilliMap.get(seasonYear);
                             Integer teamGames = teamGamesMap.get(seasonYear);
 
-                            // 해당 시즌 ΣS* 반환
-                            return new SeasonAdjustedScoreSummary(seasonYear, adjustedSumScoreMilli, teamGames);
+                            // 해당 시즌 ΣS* 반환. 출전 수도 분자·분모와 같은 포함 대회 목록에서 센다.
+                            List<SeasonCompetitionStats> included = includedStatsMap.get(seasonYear);
+                            return new SeasonAdjustedScoreSummary(seasonYear, adjustedSumScoreMilli, teamGames,
+                                    appearances(included), included.stream()
+                                            .map(SeasonCompetitionStats::leagueId)
+                                            .collect(Collectors.toSet()));
                         }).sorted((a, b) ->
                                 Integer.compare(b.seasonYear(), a.seasonYear()))
                         .toList());
 
         return adjustedStatScores;
+    }
+
+    /** 포함 대회 조각의 출전 수 합 — E[S]₀ 분자·분모와 같은 선수·소속 구간·대회 범위다. */
+    private int appearances(List<SeasonCompetitionStats> includedStats) {
+        return includedStats.stream()
+                .mapToInt(SeasonCompetitionStats::appearances)
+                .sum();
     }
 
     /**
@@ -384,10 +649,11 @@ public class ListingService {
      */
     private List<SeasonCompetitionStats> includedStats(
             List<SeasonCompetitionStats> stats,
-            ListingDataProvider listingDataProvider) {
+            ListingDataProvider listingDataProvider,
+            boolean persistMissingTeams) {
 
         List<SeasonCompetitionStats> included = stats.stream()
-                .filter(stat -> !loadTeam(stat.teamId(), listingDataProvider).isNational())
+                .filter(stat -> !loadTeam(stat.teamId(), listingDataProvider, persistMissingTeams).isNational())
                 .filter(stat -> competitionTypeOf(stat.leagueId()) != CompetitionType.EXCLUDED_FROM_ES0)
                 .toList();
 
@@ -403,16 +669,18 @@ public class ListingService {
     }
 
     /** 팀 카탈로그에 없으면 받아와서 저장한다 — {@code national} 판정에 쓴다. */
-    private Team loadTeam(long teamId, ListingDataProvider listingDataProvider) {
+    private Team loadTeam(long teamId, ListingDataProvider listingDataProvider, boolean persistMissingTeams) {
         return teamRepository.findById(teamId)
                 .orElseGet(() -> {
                     TeamInfo teamInfo = listingDataProvider.fetchTeam(teamId);
 
-                    return teamRepository.save(Team.builder()
+                    Team team = Team.builder()
                             .apiFootballTeamId(teamInfo.apiFootballTeamId())
                             .name(teamInfo.name())
+                            .logoImgUrl(teamInfo.logoImgUrl())
                             .national(teamInfo.national())
-                            .build());
+                            .build();
+                    return persistMissingTeams ? teamRepository.save(team) : team;
                 });
     }
 
@@ -434,7 +702,7 @@ public class ListingService {
             List<SeasonCompetitionStats> includedStats,
             LocalDate strengthAsOfDate) {
 
-        // <teamId, leagueId>
+        // 팀 ID → 그 팀의 국내 리그 league.id. 국내 컵 조각이 같은 팀의 리그 강도를 찾을 때 쓴다.
         Map<Long, Long> domesticLeagueIdByTeam = includedStats.stream()
                 .filter(stat -> competitionTypeOf(stat.leagueId()) == CompetitionType.DOMESTIC_LEAGUE)
                 .collect(Collectors.toMap(
@@ -529,6 +797,7 @@ public class ListingService {
                         .filter(t -> !t.date().isBefore(seasonStart) && !t.date().isAfter(seasonEnd))
                         .sorted(Comparator.comparing(TransferRecord::date))
                         .toList();
+        // 이적 기록이 없는데 뛴 팀이 둘 이상이면 어느 기간에 어느 팀이었는지 알 수 없어 실패시킨다.
         if (transfers.isEmpty() && playedTeamIds.size() != 1) {
             throw new IllegalStateException("cannot resolve affiliation. teamIds=" + playedTeamIds);
         }
@@ -540,13 +809,18 @@ public class ListingService {
                         Stream.of(transfers.getFirst().teamOutId()),
                         transfers.stream().map(TransferRecord::teamInId))
                 .collect(Collectors.toSet());
+        // 스탯에 나온 팀이 소속 구간 팀 안에 모두 있어야 한다(⊆). 아니면 분모가 틀릴 수 있어 실패시킨다.
         if (!periodTeamIds.containsAll(playedTeamIds)) {
             throw new IllegalStateException("stat teams not covered by affiliation periods. statTeams="
                     + playedTeamIds + " periodTeams=" + periodTeamIds);
         }
 
-        // 구간 i의 경기 수를 세서 전부 더한다.
-        // 이적 당일은 새 팀 소속이라 이전 구간을 전날에서 끊는다
+        /*
+            구간 i의 경기 수를 세서 전부 더한다. 이적이 n건이면 구간은 n+1개다.
+            i = 0     : 시즌 시작 ~ 첫 이적 전날, 팀 = 첫 이적의 teams.out (이적이 없으면 뛴 팀 하나)
+            i = 1..n  : i번째 이적일 ~ 다음 이적 전날(마지막 구간은 시즌 끝), 팀 = i번째 이적의 teams.in
+            이적 당일은 새 팀 소속이라 이전 구간을 전날에서 끊는다.
+         */
         return IntStream.rangeClosed(0, transfers.size())
                 .map(i -> {
                     long periodTeamId = i > 0

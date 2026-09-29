@@ -32,7 +32,20 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 경기 종료 시점의 보유량을 저장하고, 정정 유예가 끝나면 그 저장값을 기준으로 배당을 지급한다.
+ * 경기 배당의 두 단계를 맡는다 — FT 때 배당 받을 보유 수량을 얼리고({@link #onFullTime}),
+ * 정정 유예가 끝나면 그 수량으로 지급한다({@link #settle}).
+ * <p>
+ * <b>왜 두 단계인가</b> — 결과를 본 뒤 사서 배당만 챙기지 못하게 대상 수량은 FT 순간에 고정한다(배당락, D23).
+ * 반대로 금액은 득점자 정정 등이 반영된 최종 스탯으로 계산해야 해서 유예 뒤에 정한다.
+ * <p>
+ * <b>호출하는 곳</b>
+ * <ul>
+ *   <li>{@code onFullTime}: {@code EventIngestService.onFullTime}(라이브 폴링·리플레이·관리자 FT 입력이 보내는 경기 종료 신호),
+ *       {@code FixtureSettlementService}(종료 뒤 누락 선수 보완)</li>
+ *   <li>{@code settle}·{@code isPlayerSettled}: {@code FixtureSettlementService}(유예가 지난 경기 정산·누락 선수 보완)</li>
+ * </ul>
+ * 두 메서드 모두 선수 행을 잠가 같은 종목의 체결·취소와 동시에 돌지 않는다.
+ * 실제 경기 배당에는 리그 강도 {@code c}를 쓰지 않는다(D41).
  */
 @Slf4j
 @Service
@@ -88,9 +101,11 @@ public class DividendService {
             return;
         }
 
+        // 체결·취소와 같은 선수 행 락 — 스냅샷을 뜨는 동안 이 종목 보유량이 바뀌지 않게 한다.
         Player player = playerRepository.findWithLockById(playerId).orElseThrow();
         Fixture fixture = fixtureRepository.findById(fixtureId).orElseThrow();
 
+        // 회원 ID → FT 시점 보유 주식 수(quantity + lockedQuantity). 값은 배당금이 아니라 주식 수다.
         Map<Long, Long> memberDividendMap =
                 holdingRepository.findHoldersForDividendSnapshot(playerId)
                         .parallelStream()
@@ -104,6 +119,7 @@ public class DividendService {
                     long memberId = entry.getKey();
                     long quantity = entry.getValue();
 
+                    // FK만 채우면 되므로 SELECT 없이 참조 프록시만 얻는다.
                     Member member = memberRepository.getReferenceById(memberId);
 
                     return DividendEntitlement.builder()
@@ -121,6 +137,8 @@ public class DividendService {
 
     /**
      * 선수별 배당 지급 기록이 이미 존재하는지 확인한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code FixtureSettlementService}의 누락 선수 보완(이미 지급했으면 기존 결과를 유지하고 끝낸다).
      *
      * @param fixtureId 경기 ID
      * @param playerId 선수 ID
@@ -176,6 +194,7 @@ public class DividendService {
          */
 
         Stat stat = new Stat(minutes, goals, assists, ratingMilli, redCards);
+        // S × 1,000. 성분을 합한 뒤 음수면 0으로 자른 최종 점수다.
         long S = statScoreCalculator.calculateMilli(stat).totalMilli();
 
         /*
@@ -186,13 +205,16 @@ public class DividendService {
         Player player = playerRepository.findWithLockById(playerId).orElseThrow();
         long D = player.getDividendUnit();
 
+        // 홈·원정 w는 odds를 받을 때 경기 행에 동결해 둔 값이다. 선수가 뛴 쪽(teamSide)의 값을 고른다.
         Fixture fixture = fixtureRepository.findWithLockById(fixtureId).orElseThrow();
         long w = switch (playerMatchStat.getTeamSide()) {
             case HOME -> fixture.getHomeDifficultyWeightMilli();
             case AWAY -> fixture.getAwayDifficultyWeightMilli();
         };
 
+        // S와 w가 둘 다 ×1,000이라 곱한 뒤 1,000으로 나눠 다시 ×1,000 스케일로 맞춘다(내림).
         long adjustedStatScoreMilli = Math.floorDiv(S * w, 1_000L);
+        // 주당 배당(unit) = (S × w) × D, 내림.
         long dividend = Money.dividendPerShareFloorUnit(adjustedStatScoreMilli, D);
 
         DividendPayout payout = payoutRepository.save(DividendPayout.builder()
@@ -205,7 +227,7 @@ public class DividendService {
 
         /*
             결장 등으로 주당 배당이 0이면 옮길 금액이 없다.
-            지급 기록만 남기고 지갑 입금과 원장 기록은 건너뛴다.
+            지급 기록만 남기고 지갑 입금과 거래 기록 기록은 건너뛴다.
          */
         if (dividend == 0) {
             log.info("Dividend settled with zero per-share amount. fixtureId={}, playerId={}, payoutId={}",
@@ -219,11 +241,13 @@ public class DividendService {
          */
         List<DividendEntitlement> memberList = entitlementRepository.findByFixtureIdAndPlayerId(fixtureId, playerId);
 
+        // 회원 → 지급액(unit) = FT 보유 수량 × 주당 배당. 지금의 Holding은 다시 보지 않는다.
         Map<Member, Long> memberDividendsList = memberList.parallelStream().collect(Collectors.toMap(
                 DividendEntitlement::getMember,
                 ent -> ent.getQuantityAtFt() * dividend
         ));
 
+        // 지갑 행 락을 회원 ID 오름차순으로 잡아 다른 트랜잭션과 서로 기다리는 교착을 피한다.
         memberDividendsList.entrySet().stream()
                 .sorted(Comparator.comparingLong(entry -> entry.getKey().getId()))
                 .forEach(entry -> {
@@ -251,6 +275,7 @@ public class DividendService {
                         })
                         .collect(Collectors.toCollection(ArrayList::new));
 
+        // 반대편 한 줄: DIVIDEND_POOL에서 지급 총액만큼 빠진다(새로 발행된 돈). 이 줄로 묶음 합계가 0이 된다.
         transactionList.add(new EntryLine(
                 TransactionReason.DIVIDEND,
                 AccountType.DIVIDEND_POOL,
@@ -262,6 +287,7 @@ public class DividendService {
                 0
         ));
 
+        // refId = 지급 기록 ID — 거래 기록에서 어느 정산 건인지 되짚을 수 있다.
         accountTransactionService.record(payout.getId(), transactionList);
         log.info("Dividend settlement completed. fixtureId={}, playerId={}, payoutId={}, recipientCount={}",
                 fixtureId, playerId, payout.getId(), memberDividendsList.size());

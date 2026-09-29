@@ -3,7 +3,12 @@ package com.dfkef.footballstock.market.dto;
 import java.time.Instant;
 import java.util.List;
 
-/** 보유 종목 조회 API에서 사용하는 응답 계약을 한곳에 모은다. */
+/**
+ * 보유 종목 조회 API에서 사용하는 응답 계약을 한곳에 모은다. 인스턴스를 만들지 않는 이름공간 클래스다.
+ * <p>
+ * <b>만드는 곳</b> — {@code HoldingQueryService}. <b>쓰는 곳</b> — {@code HoldingController}
+ * ({@code GET /api/holdings}, {@code /api/holdings/{playerId}}, {@code /api/holdings/today-fixture}).
+ */
 public final class HoldingQueryResponse {
 
     private HoldingQueryResponse() {
@@ -12,6 +17,10 @@ public final class HoldingQueryResponse {
     /**
      * 보유 종목 조회 응답. 원가·평단·평가금액·손익·누적 배당은 모두 내부 최소 단위인 unit이다.
      * 평단과 평가값은 저장하지 않고 {@code Holding.totalCost}와 최근 체결가로 조회 시 계산한다.
+     * <p>
+     * <b>계산</b>({@code HoldingQueryService.toHoldingResponse}) — 전체 보유 = quantity + lockedQuantity,
+     * 평단 = totalCost ÷ 전체 보유(내림), 평가금액 = 현재가(pt → unit) × 전체 보유,
+     * 평가손익 = 평가금액 − totalCost, 총수익 = 평가손익 + 누적 배당.
      *
      * @param playerId 선수 ID
      * @param playerName 선수 이름
@@ -48,6 +57,8 @@ public final class HoldingQueryResponse {
 
     /**
      * 내 보유 종목 목록과 전체 평가 합계.
+     * <p>
+     * <b>만드는 곳</b> — {@code HoldingQueryService.getMyPortfolio}(종목별 값을 {@code Math.addExact}로 합산).
      *
      * @param holdings 수량이 남아 있는 종목별 보유 정보
      * @param totalMarketValueUnit 전체 보유 평가금액(unit)
@@ -62,6 +73,8 @@ public final class HoldingQueryResponse {
 
     /**
      * 오늘 경기가 있는 보유 종목을 경기 단위로 묶은 응답.
+     * <p>
+     * <b>만드는 곳</b> — {@code HoldingQueryService.getTodayHoldingFixtures}(UTC 오늘 킥오프하는 경기 중 명단에 내 보유 선수가 있는 경기).
      *
      * @param fixtureId 경기 ID
      * @param competition 대회 이름

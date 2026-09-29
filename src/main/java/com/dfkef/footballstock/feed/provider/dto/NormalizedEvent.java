@@ -23,6 +23,10 @@ import com.dfkef.footballstock.feed.domain.EventType;
  * <b>쓰면 안 되는 재료:</b> 응답 배열의 index(항목이 하나 끼어들면 뒤가 전부 밀려 같은 사건이
  * 새 키를 받는다), 선수 이름(통합 응답의 {@code events}는 축약형, {@code players}는
  * 풀네임이라 소스마다 다르다).
+ * <p>
+ * <b>만드는 곳</b> — {@code ApiFootballEventProvider}(API 응답 변환), {@code ReplayProvider.start}(JSON {@code events} 블록),
+ * {@code ManualProvider}(관리자 입력 본문 — provider와 경기 번호는 덮어쓴다).
+ * <b>쓰는 곳</b> — {@code EventIngestService.ingest}가 {@code PlayerMatchEvent} 행으로 저장한다.
  *
  * @param provider 이벤트 공급자 키
  * @param externalEventId provider 안에서 재수신해도 변하지 않는 이벤트 키

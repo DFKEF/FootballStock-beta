@@ -11,6 +11,9 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
  * <p>WebSocket 메시지 브로커가 내부 스케줄러를 먼저 등록하면 Spring Boot는
  * 일반 {@code taskScheduler}가 이미 있다고 판단해 자동 생성을 건너뛴다.<br>
  * 경기 사전 확인과 {@code @Scheduled} 작업이 사용할 Bean을 별도로 명시한다.</p>
+ *
+ * <p><b>이 스케줄러를 쓰는 곳</b> — 모든 {@code @Scheduled} 메서드(목록은 {@code FootballstockApplication} 설명)와
+ * {@code FixturePreflightScheduler}의 킥오프 30분 전 단발 예약.</p>
  */
 @Configuration
 public class TaskSchedulerConfig {

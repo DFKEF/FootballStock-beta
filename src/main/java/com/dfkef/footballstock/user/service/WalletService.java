@@ -14,7 +14,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 지갑 잔액·일별 총자산 추이 조회와 저자산 충전 보너스를 담당한다. */
+/**
+ * 지갑 잔액 조회, 하루 마감 총자산 추이 조회, 저자산 충전 보너스를 담당한다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code WalletController}.
+ * 추이는 {@code DailyAssetSnapshotService}가 매일 UTC 00:00에 쌓은 {@code MemberDailyAssetSnapshot}을 읽기만 한다.
+ */
 @Service
 public class WalletService {
 
@@ -33,6 +38,7 @@ public class WalletService {
         this.clock = clock;
     }
 
+    /** 자산 추이 저장소 없이 만드는 생성자(같은 패키지의 테스트용). Spring은 위의 {@code @Autowired} 생성자를 쓴다. */
     WalletService(WalletRepository walletRepository, Clock clock) {
         this(walletRepository, null, clock);
     }
@@ -71,9 +77,12 @@ public class WalletService {
             long memberId,
             WalletResponse.AssetHistoryRange range
     ) {
+        // 스냅샷 날짜가 UTC 기준이므로 오늘도 UTC 날짜로 구한다.
         LocalDate today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        // 오늘 날짜 행은 다음 UTC 00:00 마감 때 생기므로 조회 끝은 어제다.
         LocalDate lastSnapshotDate = today.minusDays(1);
 
+        // WEEK_1·MONTH_1은 [시작일, 어제] 구간, ALL은 오늘 이전 전부.
         List<MemberDailyAssetSnapshot> snapshotList = switch (range) {
             case WEEK_1 ->
                     memberDailyAssetSnapshotRepository
@@ -120,6 +129,8 @@ public class WalletService {
      * TODO 6단계: ①role 검사(BOT이면 거부) → ②자격 검사 후 미충족 시
      * {@code BONUS_NOT_ELIGIBLE} 예외 → ③충족 시
      * {@code AccountTransactionService.record(reason=DAILY_BONUS)} 호출.
+     * <p>
+     * <b>호출하는 곳</b> — {@code WalletController.claimDailyBonus}({@code POST /api/wallet/bonus}).
      *
      * @param memberId 보너스를 요청한 회원 ID
      */

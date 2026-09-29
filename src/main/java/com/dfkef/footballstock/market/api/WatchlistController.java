@@ -23,7 +23,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 
-/** 내 관심 종목 폴더와 폴더 안 종목 관리 API. */
+/** 내 관심 종목 폴더와 폴더 안 종목 관리 API. 모든 요청은 {@code WatchlistService}로 위임한다. */
 @RestController
 @RequestMapping("/api/watchlist-folders")
 @RequiredArgsConstructor

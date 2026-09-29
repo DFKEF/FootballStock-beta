@@ -15,7 +15,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
-/** 프로필 이미지 검증과 회원 이미지 주소 변경을 담당한다. */
+/**
+ * 프로필 이미지 파일을 검증하고 회원의 이미지 주소를 바꾼다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code AuthController.uploadProfileImage}.
+ * 이미지 저장소가 아직 정해지지 않아 파일 내용은 검증에만 쓰고 저장하지 않는다. 주소에는 설정값 {@code file.profile-img}를 넣는다.
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -25,6 +30,7 @@ public class ProfileImageService {
 
     private final MemberRepository memberRepository;
 
+    /** 회원에게 기록할 이미지 주소. 저장소가 정해지기 전까지는 설정 파일의 고정값이다. */
     @Value("${file.profile-img}")
     private String profileImageURL;
 
@@ -52,6 +58,7 @@ public class ProfileImageService {
         return new ProfileImageResponse(profileImageURL);
     }
 
+    /** 파일이 없거나 비었거나 5MB를 넘으면 {@code INVALID_PROFILE_IMAGE}. 파일 읽기 자체가 실패하면 서버 오류로 던진다. */
     private byte[] readImageBytes(MultipartFile file) {
         if (file == null || file.isEmpty() || file.getSize() > MAX_PROFILE_IMAGE_BYTES) {
             throw new BusinessException(INVALID_PROFILE_IMAGE);
@@ -65,12 +72,14 @@ public class ProfileImageService {
         }
     }
 
+    /** 파일 이름·Content-Type 대신 파일 앞 바이트(시그니처)로 JPEG·PNG를 판별한다 — 확장자만 바꾼 파일을 거르기 위해서다. */
     private void validateImageFormat(byte[] imageBytes) {
         if (!isJpeg(imageBytes) && !isPng(imageBytes)) {
             throw new BusinessException(INVALID_PROFILE_IMAGE);
         }
     }
 
+    /** JPEG 파일은 {@code FF D8 FF}로 시작한다. */
     private boolean isJpeg(byte[] imageBytes) {
         return imageBytes.length >= 3
                 && (imageBytes[0] & 0xFF) == 0xFF
@@ -78,6 +87,7 @@ public class ProfileImageService {
                 && (imageBytes[2] & 0xFF) == 0xFF;
     }
 
+    /** PNG 파일은 8바이트 고정 시그니처 {@code 89 50 4E 47 0D 0A 1A 0A}로 시작한다. */
     private boolean isPng(byte[] imageBytes) {
         byte[] pngSignature = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
         if (imageBytes.length < pngSignature.length) {

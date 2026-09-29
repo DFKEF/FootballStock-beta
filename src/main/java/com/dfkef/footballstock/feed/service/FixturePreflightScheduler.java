@@ -33,20 +33,30 @@ import org.springframework.transaction.event.TransactionalEventListener;
  * <p><strong>일정 변경</strong><br>
  * 킥오프나 상태가 바뀌면 커밋 후 이벤트를 받는다.<br>
  * 기존 예약을 취소하고 DB의 최신 경기 상태를 기준으로 다시 예약한다.</p>
+ *
+ * <p><strong>흐름</strong></p>
+ * <ol>
+ *     <li>기동 완료({@code restoreScheduledTasks}) 또는 경기 변경 커밋({@code reschedule})</li>
+ *     <li>{@code schedule}: 기존 작업 취소 → 킥오프 30분 전(이미 지났으면 곧바로) 단발 작업 등록</li>
+ *     <li>{@code runPreflight}: {@code APIbasedSyncService.recheckFixture} 실행.
+ *         {@code true}(소속 확인 실패·킥오프까지 여유 있음)면 {@code scheduleRetry}로 5분 뒤 다시</li>
+ * </ol>
+ *
+ * <p>예약은 {@code preflightTaskMap}(경기 ID → 예약 작업)에만 있고 DB에 남기지 않는다.</p>
  */
 @Slf4j
 @Component
 public class FixturePreflightScheduler {
 
     private static final String PROVIDER = "API_FOOTBALL";
-    private static final Duration PREFLIGHT_LEAD_TIME = Duration.ofMinutes(30);
-    private static final Duration FAILED_PREFLIGHT_RETRY_DELAY = Duration.ofMinutes(5);
+    private static final Duration PREFLIGHT_LEAD_TIME = Duration.ofMinutes(30);  // 킥오프보다 이만큼 앞서 재확인한다
+    private static final Duration FAILED_PREFLIGHT_RETRY_DELAY = Duration.ofMinutes(5);  // 소속 확인 실패 시 재예약 간격
 
     private final TaskScheduler taskScheduler;
     private final FixtureRepository fixtureRepository;
     private final APIbasedSyncService apiBasedSyncService;
     private final Clock clock;
-    private final Map<Long, ScheduledFuture<?>> preflightTaskMap = new ConcurrentHashMap<>();
+    private final Map<Long, ScheduledFuture<?>> preflightTaskMap = new ConcurrentHashMap<>();  // 경기 ID → 예약 작업. 커밋 이벤트 스레드와 스케줄러 스레드가 함께 만진다
 
     /**
      * 경기 사전 확인 작업을 실제 애플리케이션 스케줄러에 연결한다.
@@ -105,6 +115,9 @@ public class FixturePreflightScheduler {
      * <p>같은 경기의 기존 작업은 먼저 취소한다.<br>
      * 실행 시각은 지났지만 아직 킥오프 전이면 놓친 확인을 즉시 실행한다.</p>
      *
+     * <p><strong>호출하는 곳</strong><br>
+     * {@link #restoreScheduledTasks}, {@link #reschedule}.</p>
+     *
      * @param fixture 재확인을 예약할 예정 경기
      */
     private void schedule(Fixture fixture) {
@@ -118,6 +131,7 @@ public class FixturePreflightScheduler {
 
         // 30분 전 시각만 지났다면 기동 직후 실행해 놓친 소속 확인을 복구한다.
         Instant preflightAt = fixture.getKickoffAt().minus(PREFLIGHT_LEAD_TIME);
+        // 30분 전 시각이 아직이면 그때, 이미 지났으면 100ms 뒤 바로 실행한다.
         Instant executionAt = preflightAt.isAfter(now) ? preflightAt : now.plusMillis(100);
         ScheduledFuture<?> scheduledTask = taskScheduler.schedule(
                 () -> runPreflight(fixture.getId()), executionAt);
@@ -137,6 +151,9 @@ public class FixturePreflightScheduler {
      * <p><strong>실패 격리</strong><br>
      * 이 경기의 재확인 예외는 다른 경기 예약에 전파하지 않는다.</p>
      *
+     * <p><strong>호출하는 곳</strong><br>
+     * {@link #schedule}·{@link #scheduleRetry}가 등록한 작업이 {@code taskScheduler} 스레드에서 실행한다.</p>
+     *
      * @param fixtureId 재확인할 내부 경기 ID
      */
     private void runPreflight(long fixtureId) {
@@ -155,6 +172,8 @@ public class FixturePreflightScheduler {
     /**
      * 소속 확인에 실패한 경기의 프리플라이트를 현재 시각부터 5분 뒤 다시 예약한다.
      * 같은 경기의 기존 예약이 있으면 교체해 중복 실행을 막는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #runPreflight}(재확인 결과가 {@code true}일 때).
      *
      * @param fixtureId 다시 확인할 내부 경기 ID
      */
@@ -175,6 +194,9 @@ public class FixturePreflightScheduler {
      *
      * <p>메모리 Map에서 예약을 제거한 뒤 아직 실행 전인 작업을 취소한다.<br>
      * {@code cancel(false)}를 사용하므로 실행 중인 작업은 강제로 끊지 않는다.</p>
+     *
+     * <p><strong>호출하는 곳</strong><br>
+     * {@link #schedule}, {@link #scheduleRetry}, {@link #reschedule}.</p>
      *
      * @param fixtureId 취소할 예약의 내부 경기 ID
      */

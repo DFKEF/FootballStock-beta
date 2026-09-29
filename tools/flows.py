@@ -91,29 +91,48 @@ FLOWS = [
    "g":[["AccountTransactionService",["record"]]]},
   {"k":"out","t":"종목을 저장한다","s":"이 행이 체결의 락 대상",
    "g":[["PlayerRepository",["save"]]]},
-  {"k":"out","t":"봇 41개를 만들고 초기 자산을 배정한다","s":"주식 30%는 시장조성봇 1개만 받는다 · 나머지 40개는 현금만 받는다",
+  {"k":"out","t":"봇 41개를 만들고 초기 자산을 배정한다","s":"시장조성봇은 30% 기준량의 절반 · 방향성 봇 40개는 예산의 최대 절반을 주식으로 받는다 · 출전 기준값 p₀와 시장조성봇 가격표도 여기서 정한다",
    "g":[["BotProvisioningService",["provision"]]],
    "j":"상장 직후 봇 배치"}],
 
- [{"k":"out","t":"산정 근거를 남긴다","s":"시즌마다 한 행 · 재검산용",
+ [{"k":"out","t":"산정 근거를 남긴다","s":"시즌마다 한 행 · 출전 수도 함께 · 재검산용",
    "g":[["Es0SeasonInputSnapshotRepository",["saveAll"]]]}],
 ]],
 
-["주문 접수 → 체결", "유저와 봇이 같은 경로를 탄다. 접수와 매칭이 한 트랜잭션이다 (D21).", [
- [{"k":"nu","t":"유저가 주문한다","s":"HTTP","g":[["OrderController",["placeOrder"]]]},
-  {"k":"live","t":"봇이 주문한다","s":"5초 틱 · 같은 문으로","g":[["BotEngine",["tick"]]]}],
+["주문 접수 → 체결", "유저와 봇이 같은 알맹이(OrderExecutor)를 탄다. 들어오는 문은 넷이고, 문마다 앞뒤로 시장조성봇 호가를 맞출지(정합화)만 다르다. 접수와 매칭이 한 트랜잭션이다 (D21).", [
+ [{"k":"nu","t":"유저가 주문한다","s":"HTTP · 앞뒤 정합화 함",
+   "g":[["OrderController",["placeOrder"]],["OrderService",["placeOrder"]]]},
+  {"k":"live","t":"모멘텀·공포형 봇이 주문한다","s":"5초 틱 · 유저와 같은 문 · 가격표 상태가 없는 옛 시장조성봇만 post-only 문",
+   "g":[["BotEngine",["tick"]],["OrderService",["placeOrder","placePostOnlyOrder"]]],
+   "j":"봇 틱"},
+  {"k":"live","t":"시장조성봇 정합화가 호가를 낸다","s":"정합화 안에서 부르므로 앞뒤 정합화를 또 하지 않는다",
+   "g":[["MarketMakerReconciler",["submitLevels"]],["OrderService",["placeBotOrder"]]],
+   "j":"시장조성봇 — 가격표 정합화"},
+  {"k":"live","t":"실적봇 회차가 주문한다","s":"앞뒤 정합화는 회차 서비스가 직접 한다",
+   "g":[["ValueTradingCycleService",["submit"]],["OrderService",["placeCycleOrder"]]],
+   "j":"실적봇 — 전망과 매매 회차"}],
 
- [{"k":"calc","t":"종목 행을 잠근다","s":"이 종목의 주문을 줄 세운다",
-   "g":[["PlayerRepository",["findWithLockById"]]]}],
+ [{"k":"calc","t":"종목 행을 잠그고 거래 중인 종목인지 본다","s":"이 종목의 주문을 줄 세운다 · LISTED가 아니면 새 주문 거절",
+   "g":[["OrderService",["placeOrder"]],["PlayerRepository",["findWithLockById"]]]}],
 
- [{"k":"calc","t":"주문이 유효한지 본다","s":"값 밴드 · 자전 거래 차단 · 상장 상태 · 봇이면 종목 OFF 여부",
-   "g":[["OrderValidator",["validatePriceBand","validateSelfCross"]],["OrderService",["placeOrder"]]]},
-  {"k":"fail","t":"유효하지 않으면 거절한다","s":"아무것도 잠그지 않고 그대로 끝난다",
-   "r":"봇이면 거절 이유를 로그로 남기고 그 봇의 남은 의도를 계속 낸다. 본 기록은 되돌리지 않는다",
-   "g":[["OrderService",["placeOrder"]]]}],
+ [{"k":"calc","t":"명령 전 — 시장조성봇 호가를 먼저 맞춘다","s":"유저 주문·옛 봇 주문일 때만 · 상장 직후·재시작·직전 변화로 비어 있는 호가를 채운다 · 가격표 상태가 없는 종목은 아무 일도 없다",
+   "g":[["MarketMakerStrategy",["reconcile"]],["MarketMakerReconciler",["reconcile"]]],
+   "j":"시장조성봇 — 가격표 정합화"}],
 
- [{"k":"out","t":"살 돈이나 팔 주식을 잠근다","s":"매수는 주문 금액 + 올림 수수료 · 아직 소유권은 안 넘어간다",
-   "g":[["Wallet",["reserve"]],["Holding",["reserve"]]]}],
+ [{"k":"calc","t":"주문이 유효한지 본다","s":"봇이면 종목 OFF 여부 · 값 밴드 ±30% · 자전 거래 차단",
+   "g":[["OrderExecutor",["submit"]],["OrderValidator",["validatePriceBand","validateSelfCross"]]]},
+  {"k":"fail","t":"유효하지 않으면 거절한다","s":"아무것도 잠그지 않고 트랜잭션째 되돌린다",
+   "r":"모멘텀·공포형은 거절 로그를 남기고 남은 의도를 계속 낸다. 실적봇 회차는 거절 코드를 보류 이유로 남긴다",
+   "g":[["OrderExecutor",["submit"]]]},
+  {"k":"fail","t":"post-only 문이면 바로 체결될 상대가 있을 때 접수하지 않는다","s":"옛 시장조성봇 경로만 · 예약·저장 전에 멈춘다",
+   "r":"접수하지 않은 것이라 거절 로그도 없다. 다음 틱에 다시 계산한다",
+   "g":[["OrderExecutor",["submit"]],["OrderRepository",["findBestCounterOrderForUpdate"]]]}],
+
+ [{"k":"out","t":"살 돈이나 팔 주식을 잠근다","s":"접수 시점 수수료율을 주문에 고정 · 매수는 주문 금액 + 올림 수수료 · 아직 소유권은 안 넘어간다",
+   "g":[["OrderExecutor",["submit"]],["Wallet",["reserve"]],["Holding",["reserve"]]]}],
+
+ [{"k":"out","t":"주문을 저장하고 매칭 전에 회차 연결을 남긴다","s":"실적봇 회차 주문만 · 즉시 체결돼도 정산이 회차를 찾을 수 있게",
+   "g":[["OrderExecutor",["submit"]],["ValueTradingCycleOrderRepository",["save"]]]}],
 
  [{"k":"calc","a":"branch","q":"값이 맞는 반대편 주문이 있나?","e":"없다","t":"미체결로 남는다",
    "s":"잠긴 돈·주식은 잠긴 채 대기 · 최근 체결가는 그대로다 — 주문만으로는 값이 안 바뀐다",
@@ -128,6 +147,15 @@ FLOWS = [
   {"k":"out","t":"거래 기록에 남긴다","s":"현금 합 0 · 주식 합 0",
    "g":[["AccountTransactionService",["record"]]]}],
 
+ [{"k":"out","t":"시장조성봇이 한쪽이면 순판매량 N을 옮긴다","s":"시장조성봇 매도 +수량 · 매수 −수량 · 체결과 같은 트랜잭션",
+   "g":[["TradeSettler",["settle"]],["MarketMakerState",["recordMarketSale","recordMarketPurchase"]]]},
+  {"k":"out","t":"실적봇 회차 주문이면 회차 사용량을 더한다","s":"매수는 대금 + 매수 수수료 · 매도는 수량 · 연결된 회차가 없으면 체결 전체를 되돌린다",
+   "g":[["TradeSettler",["settle","findValueCycle"]],["ValueTradingCycle",["recordBuyFill","recordSellFill"]]]}],
+
+ [{"k":"calc","t":"명령 후 — 바뀐 N·자산을 시장조성봇 호가에 반영한다","s":"같은 선수 락 안 · 명령 전과 같은 문일 때만",
+   "g":[["MarketMakerStrategy",["reconcile"]]],
+   "j":"시장조성봇 — 가격표 정합화"}],
+
  [{"k":"out","t":"커밋된 체결만 차트·실시간으로 간다","s":"롤백된 체결은 화면 봉에 안 남는다",
    "g":[["AfterCommitTradeEventListener",["handle"]],["LiveCandlePublisher",["publishChangedCandles"]]],
    "j":"주가 — 체결 → 봉 → 차트·실시간"},
@@ -136,7 +164,7 @@ FLOWS = [
    "j":"봇 틱"}],
 
  [{"k":"calc","a":"none","t":"취소는 남은 수량의 예약만 푼다","s":"이미 체결된 부분은 되돌리지 않는다 · 정정은 취소 + 새 주문이라 우선순위가 새로 매겨진다",
-   "g":[["OrderService",["cancelOrder","modifyOrder"]],["Order",["cancel"]],
+   "g":[["OrderService",["cancelOrder","modifyOrder"]],["OrderExecutor",["cancel"]],
         ["Wallet",["releaseReserved"]],["Holding",["releaseReserved"]]],
    "j":"주문 정정·취소"}],
 ]],
@@ -353,7 +381,7 @@ FLOWS = [
 ]],
 
 
-["봇 틱", "봇 쪽 흐름의 출발점. 5초마다 활성 봇을 한 바퀴 돈다. 봇마다 스레드를 띄우거나 재우지 않는다 — 스레드 하나가 순서대로 돌고, 반응 지연은 볼 수 있는 자료를 걸러서 만든다.", [
+["봇 틱", "봇 쪽 흐름의 출발점. 5초마다 활성 봇을 한 바퀴 돈다. 봇마다 스레드를 띄우거나 재우지 않는다 — 스레드 하나가 순서대로 돌고, 반응 지연은 볼 수 있는 자료를 걸러서 만든다. 가격표가 있는 시장조성봇과 실적봇은 틱마다 주문을 전부 지우지 않고 자기 흐름으로 기존 주문을 맞춘다.", [
  [{"k":"live","t":"5초마다 깨어난다","s":"앞 회차가 끝난 뒤 5초 · 서버 기동 3초 뒤 첫 회차",
    "g":[["BotEngine",["tick"]]]}],
 
@@ -361,67 +389,86 @@ FLOWS = [
    "g":[["BotConfigRepository",["findAllByStatusOrderByBotIdAsc"]]]}],
 
  [{"k":"calc","t":"② 이번 회차에 모두가 같이 볼 자료를 한 번에 만든다",
-   "s":"현금·보유량·최근 체결가·값 이력·사건·평점·실적봇 기대치·수수료율 · 봇 수만큼 DB를 다시 읽지 않는다",
+   "s":"현금·보유량·최근 체결가·값 이력·사건·평점·실적봇 기대치·수수료율 · 봇 수만큼 DB를 다시 읽지 않는다 · 활성 봇이 없어도 읽는다(값 이력 비우기 담당)",
    "g":[["BotContextFactory",["loadTickSnapshot"]],["WalletRepository",["findAllById"]],
         ["HoldingRepository",["findByMemberIdInAndPlayerIdIn"]],["TradeRepository",["findAll"]]],
    "j":"새 정보가 봇에게 닿기까지"},
   {"k":"doc","t":"설계 문서와 다른 곳 — 자산을 읽는 시점",
-   "s":"문서: 봇마다 자기 주문을 취소한 직후의 가용 자산으로 계산한다. 코드: 회차가 시작될 때 한 번 읽어(잠긴 몫까지 더해) 모든 봇이 같은 값을 쓴다 · 같은 회차 앞쪽 봇의 체결로 바뀐 잔액은 뒤쪽 봇에게 반영되지 않는다",
+   "s":"문서: 봇마다 자기 주문을 취소한 직후의 가용 자산으로 계산한다. 코드(모멘텀·공포형): 회차가 시작될 때 한 번 읽어(잠긴 몫까지 더해) 모든 봇이 같은 값을 쓴다 · 같은 회차 앞쪽 봇의 체결로 바뀐 잔액은 뒤쪽 봇에게 반영되지 않는다 · 시장조성봇·실적봇은 자기 흐름에서 지갑·보유 행을 잠가 다시 읽는다",
    "g":[["BotContextFactory",["loadTickSnapshot"]],["BotEngine",["tick"]]]}],
 
  [{"k":"calc","t":"③ 순회 시작점을 한 칸 옮긴다","s":"같은 봇이 매번 먼저 주문해 값 우선순위를 독점하지 않게 · 무작위로 섞으면 리플레이가 재현되지 않아 쓰지 않는다",
+   "g":[["BotEngine",["tick"]]]},
+  {"k":"calc","t":"LOW 설정값을 이번 회차에 한 번만 읽는다","s":"참여 주기와 수량 배율 · LOW 종목이 없으면 읽지 않는다",
+   "g":[["MarketConfigService",["getLong"]]]}],
+
+ [{"k":"calc","t":"④ 가격표가 있는 종목과 실적봇 전망을 한 번에 준비한다","s":"시장조성봇 가격표 상태 행이 있는 종목 · 실적봇마다 FT 최종 스탯으로 접은 전망",
+   "g":[["MarketMakerStateRepository",["findAllById"]],["ValueTradingCycleService",["loadForecasts"]]],
+   "j":"실적봇 — 전망과 매매 회차"}],
+
+ [{"k":"calc","a":"branch","q":"이 봇은 어느 흐름을 타나?","e":"종목 OFF · 가격표도 전망도 없다","t":"⑤ 취소만 하고 넘어간다",
+   "s":"종목 단위 스위치 · 봇 개개의 ACTIVE·RETIRED와는 다른 칸이다",
+   "g":[["BotEngine",["tick"]],["OrderService",["cancelActiveOrders"]]]},
+  {"k":"calc","e":"가격표가 있는 시장조성봇","t":"⑥ 호가를 정합화한다","s":"틱마다 지우지 않는다 · LOW 샘플링·수량 배율을 적용하지 않는다 · 외부 주문이 없어도 상장 직후·재시작·강도 전환·배당으로 바뀐 자산이 여기서 호가가 된다",
+   "g":[["MarketMakerStrategy",["managesOrders","manageOrders"]],["OrderService",["reconcileMarketMaker"]]],
+   "j":"시장조성봇 — 가격표 정합화"},
+  {"k":"calc","e":"실적봇","t":"⑦ 회차를 판단한다","s":"LOW면 재고 0일 때 은퇴 · 참여 회차가 아니면 주문을 그대로 두고 넘어간다 · 새 매수 예산에 LOW 배율을 곱한다",
+   "g":[["ValueInvestorStrategy",["managesOrders","manageOrders","retire"]],["ValueTradingCycleService",["evaluate","retire"]]],
+   "j":"실적봇 — 전망과 매매 회차"},
+  {"k":"calc","e":"모멘텀·공포형","t":"아래 일반 흐름으로 간다","s":"가격표 상태가 없는 옛 종목의 시장조성봇도 여기로 온다",
+   "g":[["BotEngine",["tick","resolveStrategy"]]]}],
+
+ [{"k":"fail","a":"none","t":"⑥·⑦에서 예외가 나면 그 봇만 건너뛴다","s":"트랜잭션째 되돌리고 로그를 남긴다 · 순회는 계속된다",
+   "r":"5초 뒤 회차에서 같은 흐름을 처음부터 다시 판단한다",
    "g":[["BotEngine",["tick"]]]}],
 
- [{"k":"out","t":"④ 봇마다 자기 미체결 주문을 먼저 취소한다","s":"취소가 먼저여야 예약이 풀린 자산으로 수량을 잡는다 · 순서가 뒤집히면 호가가 깜빡인다",
+ [{"k":"out","t":"⑧ 일반 흐름 — 자기 미체결 주문을 먼저 취소한다","s":"취소가 먼저여야 예약이 풀린 자산으로 수량을 잡는다 · 순서가 뒤집히면 호가가 깜빡인다",
    "g":[["OrderService",["cancelActiveOrders"]],["Wallet",["releaseReserved"]],["Holding",["releaseReserved"]]]},
-  {"k":"fail","t":"⑤ 취소가 실패하면 이 봇만 이번 회차를 건너뛴다","s":"예약이 남은 자산으로 계산하면 수량이 틀어진다 · 다른 봇의 순회는 멈추지 않는다",
+  {"k":"fail","t":"⑨ 취소가 실패하면 이 봇만 이번 회차를 건너뛴다","s":"예약이 남은 자산으로 계산하면 수량이 틀어진다 · 다른 봇의 순회는 멈추지 않는다",
    "r":"5초 뒤 회차에서 다시 취소부터 시작한다. 이번 회차에 정보를 본 것으로 기록하지도 않는다",
    "g":[["BotEngine",["tick"]],["OrderService",["cancelActiveOrders"]]]}],
 
- [{"k":"calc","a":"branch","q":"이 종목의 봇 세기 설정은?","e":"OFF","t":"⑥ 평가하지 않는다",
-   "s":"종목 단위 스위치 · 취소까지만 하고 넘어간다 · 봇 개개의 ACTIVE·RETIRED와는 다른 칸이다",
-   "g":[["Player",["changeBotIntensity"]],["BotEngine",["tick"]]]},
-  {"k":"calc","e":"LOW","t":"⑦ 은퇴 조건과 이번 회차 참여 여부를 본다",
+ [{"k":"calc","a":"branch","q":"이 종목의 봇 세기 설정은?","e":"LOW","t":"⑩ 은퇴 조건과 이번 회차 참여 여부를 본다",
    "s":"취소로 예약을 푼 뒤라야 재고가 정말 0인지 보인다 · 재고가 0이면 RETIRED로 바꾸고 끝낸다 · 참여 회차가 아니면 평가하지 않는다",
-   "g":[["BotEngine",["isDrained","isSampledTick"]],["BotConfig",["retire"]],["MarketConfigService",["getLong"]]]},
+   "g":[["BotEngine",["isDrained","isSampledTick"]],["BotConfig",["retire"]]]},
   {"k":"calc","e":"HIGH","t":"매 회차 평가한다","s":"수량도 줄이지 않는다",
    "g":[["BotEngine",["tick"]]]}],
 
  [{"k":"doc","a":"none","t":"설계 문서와 다른 곳 — 참여하지 않는 LOW 봇의 호가",
-   "s":"문서: 그 회차에 평가하지 않는 LOW 봇의 호가는 살려 둔다(취소 대상 = 이번에 평가하는 봇). 코드: 취소를 먼저 하므로 참여하지 않는 회차에도 호가가 걷힌다",
+   "s":"문서: 그 회차에 평가하지 않는 LOW 봇의 호가는 살려 둔다(취소 대상 = 이번에 평가하는 봇). 코드: 일반 흐름은 취소를 먼저 하므로 참여하지 않는 회차에도 호가가 걷힌다 · 실적봇은 참여하지 않는 회차에 주문을 그대로 둔다",
    "g":[["BotEngine",["tick"]],["OrderService",["cancelActiveOrders"]]]},
   {"k":"doc","t":"설계 문서와 다른 곳 — 은퇴 조건",
-   "s":"문서: 재고 0 + 활성 주문 0건 + 잠긴 현금 0을 모두 만족할 때, 시장조성봇은 제외. 코드: 재고 0 하나만 보고, 시장조성봇도 같은 판정에 들어간다",
+   "s":"문서: 재고 0 + 활성 주문 0건 + 잠긴 현금 0을 모두 만족할 때, 시장조성봇은 제외. 코드: 재고 0 하나만 본다 · 실적봇 은퇴도 같은 판정이다 · 가격표가 있는 시장조성봇은 은퇴 판정을 타지 않지만, 가격표가 없는 옛 시장조성봇은 탄다",
    "g":[["BotEngine",["isDrained"]],["BotConfig",["retire"]]]}],
 
- [{"k":"calc","t":"⑧ 참여하는 봇에게 이번에 볼 수 있는 것만 골라 넘긴다",
+ [{"k":"calc","t":"⑪ 참여하는 봇에게 이번에 볼 수 있는 것만 골라 넘긴다",
    "s":"지연이 지난 사건과 평점 한 장 · 취소 뒤 자산 · 기준값과 값 이력 · 실적봇이면 기대치",
    "g":[["BotContextFactory",["create"]],["BotContext",[]]],
    "j":"새 정보가 봇에게 닿기까지"}],
 
- [{"k":"calc","t":"⑨ 전략이 주문 의도를 만든다","s":"아직 주문이 아니다 — 방향·값·수량을 담은 의도다 · 접수와 체결은 다음 단계다",
+ [{"k":"calc","t":"⑫ 전략이 주문 의도를 만든다","s":"아직 주문이 아니다 — 방향·값·수량을 담은 의도다 · 접수와 체결은 다음 단계다",
    "g":[["BotStrategy",["evaluate"]],["OrderIntent",[]]],
    "j":"전략 넷은 무엇을 보고 정하나"}],
 
- [{"k":"calc","t":"⑩ LOW면 수량을 배율만큼 줄인다","s":"기본 50% · 줄인 결과가 0주면 내지 않는다(관망이지 실패가 아니다)",
+ [{"k":"calc","t":"⑬ LOW면 수량을 배율만큼 줄인다","s":"기본 50% · 줄인 결과가 0주면 내지 않는다(관망이지 실패가 아니다)",
    "g":[["BotEngine",["tick"]],["MarketConfigService",["getLong"]]]},
   {"k":"doc","t":"설계 문서와 다른 곳 — 줄여서 1주가 안 될 때",
    "s":"문서: 1주 이상이던 주문은 max(1, 내림)으로 최소 1주를 남긴다. 코드: 내림만 하므로 1주짜리 주문은 0주가 되어 사라진다",
    "g":[["BotEngine",["tick"]]]}],
 
- [{"k":"out","t":"⑪ 유저와 같은 문으로 주문을 낸다","s":"봇 전용 경로는 없다 · 의도 한 건마다 한 번씩",
-   "g":[["OrderService",["placeOrder"]]],
+ [{"k":"out","t":"⑭ 유저와 같은 문으로 주문을 낸다","s":"봇 전용 경로는 없다 · 의도 한 건마다 한 번씩 · 가격표가 없는 옛 시장조성봇만 post-only 문",
+   "g":[["OrderService",["placeOrder","placePostOnlyOrder"]]],
    "j":"주문 접수 → 체결"},
-  {"k":"fail","t":"⑫ 주문이 거절된다","s":"값 밴드 밖 · 잔액 부족 · 자전 거래 · 종목 OFF · 이 봇의 남은 의도는 계속 낸다",
+  {"k":"fail","t":"⑮ 주문이 거절된다","s":"값 밴드 밖 · 잔액 부족 · 자전 거래 · 종목 OFF · 이 봇의 남은 의도는 계속 낸다",
    "r":"거절 이유를 로그로 남긴다. 본 기록과 평점 기억은 되돌리지 않으므로 같은 사건에 다시 반응하지 않는다",
    "g":[["OrderService",["placeOrder"]]]},
-  {"k":"fail","t":"⑬ 봇 하나의 평가가 예외로 끝난다","s":"그 봇만 건너뛰고 순회는 계속된다 · 주문 거절과는 다른 실패다",
-   "r":"5초 뒤 회차에서 이 봇을 다시 평가한다. 전략 이름이 잘못된 설정은 예외로 드러나 조용히 묻히지 않는다",
+  {"k":"fail","t":"⑯ 봇 하나의 평가가 예외로 끝난다","s":"그 봇만 건너뛰고 순회는 계속된다 · 주문 거절과는 다른 실패다",
+   "r":"5초 뒤 회차에서 이 봇을 다시 평가한다. 전략 이름이 잘못된 설정은 봇별 격리 밖에서 예외가 나 그 회차의 남은 순회까지 멈춘다",
    "g":[["BotEngine",["tick","resolveStrategy"]]]}],
 
  [{"k":"live","a":"none","t":"따로 도는 것 — 10초마다 오래 걸린 봇 주문을 걷는다",
-   "s":"접수 60초가 지난 봇 주문 · 봇 틱의 마지막 단계가 아니라 별개 주기 작업이다 · 걷으면 남은 수량의 예약이 풀린다",
-   "g":[["BotOrderTtlSweeper",["tick"]],["OrderService",["cancelActiveOrders"]],
+   "s":"접수 60초가 지난 봇 주문 · 봇 틱의 마지막 단계가 아니라 별개 주기 작업이다 · 걷으면 남은 수량의 예약이 풀린다 · 가격표가 있는 시장조성봇 호가와 실적봇 회차 주문은 걷지 않는다",
+   "g":[["BotOrderTtlSweeper",["tick"]],["OrderRepository",["findExpiredBotOrderOwners"]],["OrderService",["cancelActiveOrders"]],
         ["Wallet",["releaseReserved"]],["Holding",["releaseReserved"]]]}],
 ]],
 
@@ -523,10 +570,10 @@ FLOWS = [
    "g":[["BotContextFactory",["create"]],["BotVisibleEvent",[]]]}],
 
  [{"k":"calc","a":"none","t":"이 걸러내기를 지나지 않는 입력도 있다",
-   "s":"값 이력은 실행마다 그대로 한 칸씩 쌓이고, 실적봇 기대치는 정산·뉴스 이력에서 매 회차 다시 계산된다 · 둘 다 봇별 지연·추가 대기를 거치지 않는다",
-   "g":[["BotContextFactory",["captureReferencePriceHistory","loadEsRelativeMilliMap"],"ind"]]}],
+   "s":"값 이력은 실행마다 그대로 한 칸씩 쌓이고, 실적봇 전망은 FT 최종 스탯에서 매 회차 다시 접힌다 · 둘 다 봇별 지연·추가 대기를 거치지 않는다",
+   "g":[["BotContextFactory",["captureReferencePriceHistory"],"ind"],["ValueTradingCycleService",["loadForecasts"]]]}],
 
- [{"k":"calc","t":"사건을 쓰는 전략은 공포형뿐이다","s":"모멘텀은 값 흐름만, 시장조성은 자기 재고만, 실적은 정산·뉴스로 만든 기대치만 본다",
+ [{"k":"calc","t":"사건을 쓰는 전략은 공포형뿐이다","s":"모멘텀은 값 흐름만, 시장조성은 순판매량 N과 자기 자산만, 실적은 FT 최종 스탯으로 만든 전망과 실제 최우선 호가만 본다",
    "g":[["PanicStrategy",["evaluate","judge"]]],
    "j":"패닉봇 — 사건과 평점이 겹칠 때"}],
 ]],
@@ -683,7 +730,10 @@ FLOWS = [
    "g":[["MarketQueryController",["getChartInfo"]],["ChartQueryService",["getChart"]]]},
   {"k":"calc","t":"현재가·전일 종가는 그때그때 계산","s":"최근 체결가 없으면 상장가 · 확정 일봉 없으면 상장가",
    "g":[["PlayerService",["getPlayer","latestDailyCloseMap"]],["TradeRepository",["findLatestByPlayerIdIn"]],
-        ["PriceCandleRepository",["findLatestDailyCloseByPlayerIdIn"]]]}],
+        ["PriceCandleRepository",["findLatestDailyCloseByPlayerIdIn"]]]},
+  {"k":"calc","t":"목록용 미니 그래프","s":"선수마다 최대 12점 · 확정 일봉 종가(오래된 순) + 맨 오른쪽 현재가 · 일봉이 모자라면 맨 왼쪽에 상장가",
+   "g":[["MarketQueryController",["getSparklines"]],["ChartQueryService",["getSparklines"]],
+        ["PriceCandleRepository",["findRecentDailyCloseByPlayerIdIn"]]]}],
 ]],
 
 ["총자산 → 일별 스냅샷 → 리더보드", "지갑 + 보유 × 최근 체결가, 예약분 포함. UTC 자정에 회원별 한 줄씩 남기고, 리더보드는 전날 마감과 지금을 비교한다 (D18).", [
@@ -704,7 +754,7 @@ FLOWS = [
    "g":[["HoldingController",["getMyPortfolio","getTodayHoldingFixtures"]],["HoldingQueryService",["getMyPortfolio","getTodayHoldingFixtures"]]]}],
 ]],
 
-["정산 결과·뉴스 → 봇 기대치 E[s]", "봇은 선수 기대 점수를 상장 기준선에서 시작해 정산된 경기마다 EWMA로 옮기고, 뉴스는 계수로 곱한다. 봇 틱마다 다시 접는다.", [
+["정산 결과·뉴스 → 봇 기대치 E[s]", "봇은 선수 기대 점수를 상장 기준선에서 시작해 정산된 경기마다 EWMA로 옮기고, 뉴스는 계수로 곱한다. 봇 틱마다 다시 접는다. 지금 실적봇의 주문 판단은 이 값이 아니라 FT 최종 스탯으로 만든 전망 F를 쓴다.", [
  [{"k":"live","t":"봇 틱이 선수 묶음의 이력을 읽는다","s":"틱마다 처음부터 접는다 · 저장하지 않는다",
    "g":[["BotContextFactory",["loadEsRelativeMilliMap"]]]}],
 
@@ -728,13 +778,22 @@ FLOWS = [
   {"k":"calc","t":"매 회차 이력을 처음부터 다시 접는다","s":"같은 경기 영향을 회차마다 또 더하는 것이 아니다 · 저장해 두는 값도 없다",
    "g":[["BotContextFactory",["loadEsRelativeMilliMap","esRelativeMilli"]]]}],
 
- [{"k":"out","t":"실적봇의 적정값 계산에 넘긴다","s":"적정값 = 상장가 × 기대치",
-   "g":[["ValueInvestorStrategy",["evaluate"]],["FairValueCalculator",["fairPricePt"]]],
-   "j":"전략 넷은 무엇을 보고 정하나"}],
+ [{"k":"out","t":"실적봇 컨텍스트에 실린다","s":"적정값 = 상장가 × 기대치를 계산하는 옛 판단(evaluate) 입력",
+   "g":[["BotContextFactory",["esRelativeMilli","create"]],["ValueInvestorStrategy",["evaluate"]],["FairValueCalculator",["fairPricePt"]]]},
+  {"k":"calc","t":"지금은 주문 판단에 쓰이지 않는다","s":"실적봇은 전부 전망이 있어 회차 흐름을 타므로 옛 판단(evaluate)을 부르지 않는다 · 계산 자체는 매 틱 돈다",
+   "g":[["ValueInvestorStrategy",["managesOrders"]],["BotEngine",["tick"]]],
+   "j":"실적봇 — 전망과 매매 회차"}],
 ]],
 
-["리플레이 재생", "관리자 개발·데모 도구. 파일 한 장에 경기·odds·명단·이벤트·평점·최종 스탯이 다 있다. 1초 틱으로 경기 분을 따라간다.", [
- [{"k":"nu","t":"준비 — 파일에서 경기를 등록한다","s":"경기 · odds · 명단 · odds 블록 없으면 거부",
+["리플레이 재생", "관리자 개발·데모 도구. 파일 한 장에 경기·odds·명단·이벤트·평점·최종 스탯이 다 있다. 파일은 올릴 때 DB에 보관하고, 1초 틱으로 경기 분을 따라간다.", [
+ [{"k":"nu","t":"올리기 — 경기 JSON을 보관한다","s":"이름 = 외부 경기 번호.json · 파일에 odds가 없으면 함께 받은 수기 1X2 odds를 합친다 · 같은 경기를 다른 내용으로 다시 올리면 거절",
+   "g":[["AdminReplayController",["uploadFixtureFile"]],["ReplayFixtureFileService",["upload"]],["ReplayFixtureFileRepository",["findByFileName"]]]},
+  {"k":"calc","t":"API-Football 원본 응답이면 내부 형식으로 옮긴다","s":"자책골·실축 PK는 버린다 · 도움은 따로 한 건 · 교체는 나간 선수·들어온 선수로 나눈다 · 최종 스탯을 종료 분 평점 한 장으로도 복사",
+   "g":[["ReplayFixtureFileNormalizer",["normalize"]]]},
+  {"k":"nu","t":"보관한 파일 목록을 본다","s":"최근 업로드 순 · 대회·팀·이벤트 수·odds 유무",
+   "g":[["AdminReplayController",["getFiles"]],["ReplayFixtureFileService",["getFiles"]]]}],
+
+ [{"k":"nu","t":"준비 — 보관한 파일에서 경기를 등록한다","s":"경기 · odds · 명단 · odds 블록 없으면 거부",
    "g":[["AdminReplayController",["prepare"]],["ReplayBasedSyncService",["prepareFromFixtureFile"]],["ReplayFixtureFileReader",["read"]]]}],
 
  [{"k":"nu","t":"시작 — 배속을 정한다","s":"이벤트 큐와 평점 큐를 만든다",
@@ -751,7 +810,9 @@ FLOWS = [
  [{"k":"out","t":"두 큐가 다 비면 FT","s":"최종 스탯 저장 → 보유 스냅샷 → 55초 뒤 평점 정리",
    "g":[["StatIngestService",["ingest"]],["EventIngestService",["onFullTime"]],["BotContextFactory",["markFixtureClosing"]]]},
   {"k":"nu","t":"정지","s":"진행 중인 재생을 멈춘다",
-   "g":[["AdminReplayController",["stop"]],["ReplayProvider",["stop"]]]}],
+   "g":[["AdminReplayController",["stop"]],["ReplayProvider",["stop"]]]},
+  {"k":"nu","t":"진행 상태를 본다","s":"재생 중 여부 · 배속 · 지난 경기 분 · 처리한 이벤트 수 / 전체",
+   "g":[["AdminReplayController",["getStatus"]],["ReplayProvider",["getStatus"]]]}],
 ]],
 
 ["수기 입력 — 게임마스터", "관리자가 REST로 직접 넣는 여섯 개의 문. 서로를 부르지 않는 독립 입력이다. 저장 경로만 API·리플레이와 같다.", [
@@ -783,20 +844,38 @@ FLOWS = [
 ]],
 
 
-["주문 정정·취소", "정정은 취소 + 새 주문이다. 남은 수량만큼 잠근 돈·주식을 풀어 준다.", [
+["주문 정정·취소", "정정은 취소 + 새 주문이다. 남은 수량만큼 잠근 돈·주식을 풀어 준다. 취소가 끝나면 같은 선수 락 안에서 시장조성봇 호가를 다시 맞춘다.", [
  [{"k":"nu","t":"유저가 정정·취소한다","s":"PATCH · DELETE",
    "g":[["OrderController",["modifyOrder","cancelOrder"]]]}],
 
- [{"k":"calc","t":"내 주문인지 확인한다","s":"남의 주문이면 거부",
+ [{"k":"calc","t":"주문의 종목을 찾아 종목 행 → 주문 행 순으로 잠근다","s":"체결과 같은 락 순서라 매칭 중인 주문과 겹치지 않는다",
+   "g":[["OrderRepository",["findPlayerIdByOrderId","findWithLockById"]],["PlayerRepository",["findWithLockById"]]]}],
+
+ [{"k":"calc","t":"내 주문인지 확인한다","s":"남의 주문이면 있는지조차 드러내지 않고 '없음'으로 거절",
    "g":[["OrderService",["modifyOrder","cancelOrder","verifyOrderOwner"]]]}],
 
- [{"k":"calc","t":"남은 수량의 예약을 푼다","s":"매수는 돈 + 수수료 · 매도는 주식",
-   "g":[["OrderService",["cancelOrderAndRelease"]],["Wallet",["releaseReserved"]],["Holding",["releaseReserved"]],["Order",["cancel"]]]}],
+ [{"k":"out","t":"남은 수량의 예약을 푼다","s":"매수는 접수 때 잡은 예약에서 체결마다 쓴 몫을 뺀 실제 잔액 · 매도는 남은 주식",
+   "g":[["OrderExecutor",["cancel","remainingBuyReservationUnit"]],["Order",["cancel"]],
+        ["Wallet",["releaseReserved"]],["Holding",["releaseReserved"]]]}],
 
- [{"k":"out","t":"정정이면 새 주문으로 다시 접수","s":"주문 접수 → 체결 흐름과 같은 문",
-   "g":[["OrderService",["placeOrder"]]]},
-  {"k":"live","t":"봇 주문도 같은 길","s":"TTL 만료 · 틱마다 취소",
-   "g":[["OrderService",["cancelActiveBotOrders","cancelActiveOrders"]]]}],
+ [{"k":"calc","a":"branch","q":"무엇을 요청했나?","e":"취소","t":"시장조성봇 호가를 다시 맞춘다","s":"빠진 호가 자리를 같은 락 안에서 반영한다",
+   "g":[["MarketMakerStrategy",["reconcile"]]],
+   "j":"시장조성봇 — 가격표 정합화"},
+  {"k":"out","e":"정정","t":"새 주문으로 다시 접수한다","s":"주문 접수 → 체결과 같은 문 · 새 주문 접수가 실패하면 취소도 함께 되돌린다",
+   "g":[["OrderService",["placeOrder"]]],
+   "j":"주문 접수 → 체결"}],
+
+ [{"k":"live","a":"none","t":"봇 주문을 거두는 문은 따로 셋이다","s":"아래 셋 다 같은 락 순서를 지킨다",
+   "g":[["OrderService",["cancelBotOrder","cancelActiveOrders","cancelActiveBotOrders"],"ind"]]}],
+
+ [{"k":"live","t":"한 건씩 — 시장조성봇·실적봇 전략이 직접 거둔다","s":"정합화·회차 판단 안에서 부르므로 취소 뒤 정합화를 또 하지 않는다",
+   "g":[["MarketMakerReconciler",["reconcile"]],["ValueTradingCycleService",["cancelOrders","cancelOrphanOrders"]],
+        ["OrderService",["cancelBotOrder"]]]},
+  {"k":"live","t":"봇·종목 단위 — 모멘텀·공포형 틱과 TTL 청소","s":"그 봇의 활성 주문을 한 트랜잭션에 모두 취소 · 끝나면 시장조성봇 호가를 맞춘다",
+   "g":[["BotEngine",["tick"]],["BotOrderTtlSweeper",["tick"]],["OrderService",["cancelActiveOrders"]]]},
+  {"k":"live","t":"종목 단위 — 관리자가 봇 강도를 바꿀 때","s":"가격표가 있는 시장조성봇 호가는 빼고 거둔다 · 끝나면 정합화가 OFF면 시장조성봇 주문도 거두고 LOW면 유지한다",
+   "g":[["ListingService",["changeBotIntensity"]],["OrderService",["cancelActiveBotOrders"]],
+        ["MarketMakerStrategy",["ladderMarketMakerId","reconcile"]]]}],
 ]],
 
 ["저자산 충전 보너스", "총자산이 기준선 아래로 떨어진 사람에게 충전해 준다. 봇은 거부한다 (D42). 지급 본문은 아직 TODO 6단계다.", [
@@ -893,18 +972,24 @@ FLOWS = [
    "g":[["TransactionReplayVerifier",["verify"]]]}],
 ]],
 
-["상장 전 준비 데이터", "선수 상장이 읽는 대회 목록과 Opta 리그 강도는 관리자가 미리 넣는다. 선수별 봇 강도도 여기서 바꾼다.", [
- [{"k":"nu","t":"대회 카탈로그 가져오기","s":"GET /leagues → competition 테이블",
-   "g":[["AdminPlayerController",["importCompetitions"]],["CompetitionImporter",["importCompetitions"]]]}],
+["상장 전 준비 데이터", "다루는 대회는 CSV 두 장으로 정한다. 리그 CSV가 대회 거래 기록·분류·리그 강도를, 컵 CSV가 컵·대륙 대회의 거래 기록·분류를 채운다. 선수별 봇 강도도 여기서 바꾼다.", [
+ [{"k":"nu","t":"리그 CSV 업로드","s":"POST /imports/leagues — 이 파일에 있는 리그만 다룬다",
+   "g":[["AdminPlayerController",["importLeagues"]],["LeagueCatalogImporter",["importCatalog","readLeagueData"]]]}],
 
- [{"k":"nu","t":"Opta 스냅샷 업로드","s":"원본 CSV + 승인 crosswalk",
-   "g":[["AdminPlayerController",["importOptaSnapshot"]],["OptaSnapshotImporter",["importSnapshot","validateUploadedCsv"]]]}],
+ [{"k":"out","t":"대회 거래 기록·분류 맞추기","s":"CSV에만 있으면 추가 · 둘 다 있으면 바뀐 값만 갱신 · DB에만 있으면 삭제",
+   "g":[["CompetitionCatalogSync",["sync"]]]}],
 
- [{"k":"calc","t":"리그 강도 환산율","s":"c = clamp(0.5^(scoreGap/13), 0.2, 1.0) (D41)",
+ [{"k":"calc","t":"거래 기록 확인","s":"CSV의 대회가 competition에 다 들어갔는지 — 없으면 실패",
+   "g":[["LeagueCatalogImporter",["validateCompetitionCatalog"]]]}],
+
+ [{"k":"calc","t":"리그 강도 환산율","s":"c = clamp(0.5^(scoreGap/13), 0.2, 1.0) — 기준은 그 파일의 최고 Opta 점수 (D41)",
    "g":[["LeagueStrengthCalculator",["domesticLeagueMultiplierMilli"]]]}],
 
- [{"k":"out","t":"리그 강도 스냅샷 저장","s":"선수 상장이 이걸 읽는다",
-   "g":[["LeagueStrengthSnapshotRepository",["save"]]]}],
+ [{"k":"out","t":"리그 강도 스냅샷 저장","s":"업로드 날짜가 묶음 · 같은 날짜에 값이 다르면 실패",
+   "g":[["LeagueCatalogImporter",["validateExistingSnapshotSet"]],["LeagueStrengthSnapshotRepository",["saveAll"]]]}],
+
+ [{"k":"nu","t":"컵 CSV 업로드","s":"POST /imports/cups — 파일에 적힌 competition_type 그대로 분류한다",
+   "g":[["AdminPlayerController",["importCups"]],["CupCatalogImporter",["importCatalog","toCatalogEntry"]],["CompetitionCatalogSync",["sync"]]]}],
 
  [{"k":"nu","t":"선수 봇 강도 변경","s":"OFF · LOW · HIGH → 봇 틱 P0가 읽는다",
    "g":[["AdminPlayerController",["changeBotIntensity"]],["ListingService",["changeBotIntensity"]],["Player",["changeBotIntensity"]],["BotEngine",["tick"]]]}],
@@ -926,13 +1011,13 @@ FLOWS = [
    "g":[["ListingService",["listPlayer"]]],
    "j":"선수 상장"}],
 
- [{"k":"out","t":"② 봇 계정·전략 설정·초기 현금·주식을 배정한다","s":"상장과 같은 트랜잭션 · 주식은 시장조성봇 1개만 받는다",
+ [{"k":"out","t":"② 봇 계정·전략 설정·초기 현금·주식을 배정한다","s":"상장과 같은 트랜잭션 · 시장조성봇은 30% 기준량의 절반, 방향성 봇은 예산의 최대 절반을 주식으로 받는다 · 시장조성봇 가격표를 상장가로 고정한다",
    "g":[["BotProvisioningService",["provision"]]],
    "j":"상장 직후 봇 배치"}],
 
  [{"k":"nu","t":"③ 유저가 주문한다","s":"HTTP로 한 건씩",
    "g":[["OrderController",["placeOrder"]]]},
-  {"k":"live","t":"③ 봇이 5초마다 주문을 낸다","s":"활성 봇을 한 바퀴 돌며 각자 한두 건",
+  {"k":"live","t":"③ 봇이 5초마다 판단한다","s":"모멘텀·공포형은 주문을 새로 내고, 시장조성봇·실적봇은 걸어 둔 주문을 맞춘다 · 유저 주문 앞뒤에도 시장조성봇 호가를 맞춘다",
    "g":[["BotEngine",["tick"]]],
    "j":"봇 틱"}],
 
@@ -943,8 +1028,9 @@ FLOWS = [
   {"k":"calc","e":"없다","t":"미체결로 남는다","s":"돈·주식은 잠긴 채 대기 · 최근 체결가는 그대로다",
    "g":[["OrderRepository",["findBestOwnOppositePrice"]]]}],
 
- [{"k":"out","t":"⑤ 체결이 최근 체결가·현금·보유량을 바꾼다","s":"주문을 낸 것만으로는 값이 움직이지 않는다 — 체결이 나야 바뀐다",
-   "g":[["TradeSettler",["settle"]],["Wallet",["deposit"]],["Holding",["addBought"]]]}],
+ [{"k":"out","t":"⑤ 체결이 최근 체결가·현금·보유량을 바꾼다","s":"주문을 낸 것만으로는 값이 움직이지 않는다 — 체결이 나야 바뀐다 · 시장조성봇 순판매량 N과 실적봇 회차 사용량도 같은 트랜잭션에서 바뀐다",
+   "g":[["TradeSettler",["settle"]],["Wallet",["deposit"]],["Holding",["addBought"]],
+        ["MarketMakerState",["recordMarketSale"]],["ValueTradingCycle",["recordBuyFill"]]]}],
 
  [{"k":"out","t":"⑥ 체결 결과가 차트와 자산 화면에 실린다","s":"커밋된 체결만 · 메모리 1분봉과 DB 확정 봉 두 길로 간다",
    "g":[["AfterCommitTradeEventListener",["handle"]],["LiveCandlePublisher",["publishChangedCandles"]],
@@ -956,13 +1042,16 @@ FLOWS = [
    "j":"새 정보가 봇에게 닿기까지"}],
 
  [{"k":"calc","t":"⑧ 전략 넷이 각자 다시 판단한다","s":"같은 값을 봐도 보는 재료가 달라 결론이 갈린다",
-   "g":[["ValueInvestorStrategy",["evaluate"],"alt"],["MomentumStrategy",["evaluate"]],
-        ["PanicStrategy",["evaluate"]],["MarketMakerStrategy",["evaluate"]]],
+   "g":[["ValueTradingCycleService",["evaluate"],"alt"],["MomentumStrategy",["evaluate"]],
+        ["PanicStrategy",["evaluate"]],["MarketMakerReconciler",["reconcile"]]],
    "j":"전략 넷은 무엇을 보고 정하나"}],
 
  [{"k":"out","t":"⑨ 경기가 끝나면 배당받을 보유량을 적어 둔다","s":"이후에 사고팔아도 배당 대상 수량은 이때 값으로 고정된다",
    "g":[["EventIngestService",["onFullTime"]],["DividendService",["onFullTime"]]],
-   "j":"경기 종료 → 배당"}],
+   "j":"경기 종료 → 배당"},
+  {"k":"calc","t":"⑨ 실적봇 전망은 FT 스탯이 저장되면 바로 바뀐다","s":"배당 지급(하루 뒤)을 기다리지 않는다 · 마지막 확인이 스탯을 덮으면 같은 경기 정정으로 다시 바뀐다",
+   "g":[["StatIngestService",["ingest"]],["ValueTradingCycleService",["loadForecasts"]]],
+   "j":"실적봇 — 전망과 매매 회차"}],
 
  [{"k":"out","t":"⑩ 정정 유예 하루 뒤 최종 성적으로 배당을 지급한다","s":"마지막 확인으로 덮은 스탯 · 점수 × 난이도 × 배당 단위",
    "g":[["FixtureSettlementService",["finalCheck","settleFixture"]],["DividendService",["settle"]]],
@@ -970,45 +1059,52 @@ FLOWS = [
 
  [{"k":"out","t":"⑪ 배당은 보유자 지갑으로 들어간다","s":"FT 시점 수량 × 주당 배당",
    "g":[["Wallet",["deposit"]],["AccountTransactionService",["record"]]]},
-  {"k":"calc","t":"⑪ 정산 성적은 실적봇의 다음 가치 판단에 들어간다","s":"기대치를 그 성적 쪽으로 옮긴다",
-   "g":[["BotContextFactory",["foldEsRelativeMilli"]],["BotExpectationCalculator",["updateEsMilli"]]],
-   "j":"정산 결과·뉴스 → 봇 기대치 E[s]"}],
+  {"k":"calc","t":"⑪ 시장조성봇이 받은 배당은 다음 정합화의 매수 여력이 된다","s":"외부 주문이 없어도 시장조성봇 차례에 호가로 반영된다",
+   "g":[["OrderService",["reconcileMarketMaker"]],["MarketMakerReconciler",["reconcile"]]],
+   "j":"시장조성봇 — 가격표 정합화"}],
 
- [{"k":"calc","a":"back","t":"⑫ 바뀐 값·자산·기대치로 ③의 주문 판단이 다시 돈다","s":"여기서 한 바퀴가 닫힌다 · 경기가 없는 날에도 값과 자산만으로 이 고리는 계속 돈다",
+ [{"k":"calc","a":"back","t":"⑫ 바뀐 값·자산·전망으로 ③의 주문 판단이 다시 돈다","s":"여기서 한 바퀴가 닫힌다 · 경기가 없는 날에도 값과 자산만으로 이 고리는 계속 돈다",
    "g":[["BotEngine",["tick"]]],
    "j":"봇 틱"}],
 ]],
 
 
-["상장 직후 봇 배치", "상장 트랜잭션 안에서 봇 41개가 한 번에 만들어진다. 41개가 주식을 똑같이 나눠 갖는 것이 아니다 — 주식은 시장조성봇 1개만 받고, 나머지 40개는 현금만 받는다.", [
- [{"k":"nu","t":"상장이 끝나자마자 이어서 돈다","s":"별도 트랜잭션을 열지 않는다 · 상장이 롤백되면 봇도 함께 사라진다",
+["상장 직후 봇 배치", "상장 트랜잭션 안에서 봇 41개가 한 번에 만들어진다. 시장조성봇은 기준량(총 주식의 30%)의 절반을 주식으로, 나머지 40개 방향성 봇은 예산을 현금과 주식으로 나눠 받는다. 시장조성봇 가격표도 여기서 상장가로 고정된다.", [
+ [{"k":"nu","t":"상장이 끝나자마자 이어서 돈다","s":"별도 트랜잭션을 열지 않는다 · 상장이 롤백되면 봇도 함께 사라진다 · 두 시즌 성적 요약을 같이 받는다",
    "g":[["ListingService",["listPlayer"]],["BotProvisioningService",["provision"]]]}],
 
- [{"k":"out","t":"① 봇 회원 41개를 만든다","s":"시장조성 1 · 실적 16 · 모멘텀 14 · 공포 10 · 역할은 BOT이라 리더보드에서 빠진다",
+ [{"k":"calc","t":"① 선수의 출전 기준값 p₀를 저장한다","s":"두 시즌 출전율을 70대 30으로 섞는다 · 시즌마다 출전 수를 팀 경기 수로 먼저 자른다 · 자료가 없으면 비워 둔다",
+   "g":[["ValueForecastCalculator",["initialParticipationPpm"]],["Player",["setParticipationBaselinePpm"]]],
+   "j":"실적봇 — 전망과 매매 회차"}],
+
+ [{"k":"out","t":"② 봇 회원 41개를 만든다","s":"시장조성 1 · 실적 16(보수 5·중립 8·공격 3) · 모멘텀 14 · 공포 10 · 역할은 BOT이라 리더보드에서 빠진다",
    "g":[["BotProvisioningService",["provision","botBatches"]],["MemberRepository",["saveAll"]]]}],
 
- [{"k":"out","t":"② 계정마다 지갑과 전략 설정을 만든다","s":"빈 지갑을 만든 뒤 배정액을 넣는다 · 전략 이름과 성향값은 설정 행에 JSON으로 들어간다",
-   "g":[["Wallet",["createEmpty","deposit"]],["BotConfig",["create"]]]}],
-
- [{"k":"out","t":"③ 시장조성봇 1개 — 국고 주식 30%와 운영 현금","s":"운영 현금 = 상장가 × 10 · 주식을 받는 봇은 이 하나뿐이다",
-   "g":[["Holding",["createEmpty","addBought"]],["BotProvisioningService",["provision"]]]}],
-
- [{"k":"calc","t":"④ 방향성 봇 40개 — 전략 그룹별로 현금을 나눈다","s":"총액 = 상장가 × 8,200 · 실적 40% · 모멘텀 35% · 공포 25% · 나눠떨어지지 않는 나머지는 표 순서로 1단위씩",
+ [{"k":"out","t":"③ 시장조성봇 — 기준량의 절반을 주식으로, 나머지는 현금으로","s":"기준량 = 총 주식 30% · 현금 = 상장가 × (10 + 주지 않은 절반의 주식 수) · 주식 매입 원가는 0",
+   "g":[["Holding",["createEmpty","addBought"]],["Wallet",["createEmpty","deposit"]]]},
+  {"k":"calc","t":"④ 방향성 봇 40개 — 전략 그룹별로 예산을 나눈다","s":"총액 = 상장가 × 8,200 · 실적 40% · 모멘텀 35% · 공포 25% · 나눠떨어지지 않는 나머지는 표 순서로 1단위씩",
    "g":[["BotProvisioningService",["botBatches","provision"]]]}],
 
- [{"k":"calc","t":"⑤ 같은 전략 안에서도 봇마다 성향값을 다르게 준다","s":"실적은 세 성향(민감도·무시 폭·주문 비중) · 모멘텀은 관찰 구간 2~5회차와 임계 0.5~1.5% · 공포는 투매 비율과 반응 대기 10·15·20초",
-   "g":[["BotProvisioningService",["paramsFor","strategyIndexes","momentumThreshold"]]]}],
+ [{"k":"out","t":"⑤ 방향성 봇마다 예산의 최대 절반을 상장가 주식으로, 나머지를 현금으로","s":"주식 수 = 예산 ÷ (2 × 상장가) 내림 · 주식 매입 원가는 상장가 평가액",
+   "g":[["Holding",["createEmpty","addBought"]],["Wallet",["createEmpty","deposit"]],["BotConfig",["create"]]]}],
 
- [{"k":"out","t":"⑥ 자산이 어디서 왔는지 거래 기록에 남긴다","s":"국고 → 시장조성봇(주식) · 유동성 공급 계좌 → 시장조성봇(현금) · 유동성 공급 계좌 → 방향성 봇 40개(현금) 세 묶음",
+ [{"k":"calc","t":"⑥ 같은 전략 안에서도 봇마다 성향값을 다르게 준다","s":"실적은 세 성향(반영률·무시 폭·주문 비중·반응 대기) · 모멘텀은 관찰 구간 2~5회차와 임계 0.5~1.5% · 공포는 투매 비율과 반응 대기 10·15·20초",
+   "g":[["BotProvisioningService",["paramsFor","strategyIndexes","momentumThreshold","valueParams"]]]}],
+
+ [{"k":"out","t":"⑦ 자산이 어디서 왔는지 거래 기록에 남긴다","s":"국고 → 시장조성봇(주식) · 국고 → 방향성 봇(주식) · 유동성 공급 계좌 → 시장조성봇(현금) · 유동성 공급 계좌 → 방향성 봇(현금) 네 묶음",
    "g":[["AccountTransactionService",["record"]]]}],
 
- [{"k":"live","t":"⑦ 활성 봇이 5초 순회 대상에 들어간다","s":"만들 때 상태가 ACTIVE라 다음 회차부터 바로 돈다",
+ [{"k":"out","t":"⑧ 시장조성봇 가격표 상태를 만든다","s":"상장가 P₀ · 반스프레드 H = 0.6% · 단계 Δ = 1% · 단계 수량 Q = 30주를 고정하고 순판매량 N = 0으로 시작",
+   "g":[["MarketMakerLadderCalculator",["baselineProfile"]],["MarketMakerState",["create"]],["MarketMakerStateRepository",["save"]]],
+   "j":"시장조성봇 — 가격표 정합화"}],
+
+ [{"k":"live","t":"⑨ 활성 봇이 5초 순회 대상에 들어간다","s":"만들 때 상태가 ACTIVE라 다음 회차부터 바로 돈다",
    "g":[["BotConfigRepository",["findAllByStatusOrderByBotIdAsc"]],["BotEngine",["tick"]]],
    "j":"봇 틱"}],
 
- [{"k":"calc","t":"⑧ 처음에는 시장조성봇이 파는 쪽만 낸다","s":"재고 한도가 받은 주식 수와 같아 더 살 여유가 0이다 · 팔려서 재고가 줄면 그만큼 사는 쪽 호가도 선다",
-   "g":[["MarketMakerStrategy",["evaluate"]]],
-   "j":"전략 넷은 무엇을 보고 정하나"}],
+ [{"k":"calc","t":"⑩ 첫 호가는 다음 주문이나 시장조성봇 차례의 정합화가 낸다","s":"매도는 상장가 + H부터 · 매수는 상장가 − H − Δ부터 · 방향성 봇이 주식을 들고 있어 처음부터 사는 쪽도 선다",
+   "g":[["MarketMakerReconciler",["reconcile"]]],
+   "j":"시장조성봇 — 가격표 정합화"}],
 ]],
 
 
@@ -1104,16 +1200,16 @@ FLOWS = [
 ]],
 
 
-["전략 넷은 무엇을 보고 정하나", "네 전략은 보는 재료부터 다르다. 공정가를 계산하는 것은 실적봇뿐이고, 경기 사건을 읽는 것은 공포형뿐이다. 각자 입력 → 비교 → 매수·매도·관망 → 값과 수량 순으로 정한다.", [
- [{"k":"calc","t":"실적봇 — 정산 성적과 뉴스로 기대치를 만든다","s":"정산된 경기마다 기대치를 그 성적 쪽으로 옮기고 뉴스 계수를 곱한다",
-   "g":[["BotContextFactory",["esRelativeMilli"]],["BotExpectationCalculator",["updateEsMilli"]]],
-   "j":"정산 결과·뉴스 → 봇 기대치 E[s]"},
-  {"k":"calc","t":"적정값 = 상장가 × 기대치","s":"기대치가 없으면 적정값도 없다 — 임의 기본값을 쓰지 않고 예외로 멈춘다",
-   "g":[["FairValueCalculator",["fairPricePt"]]]},
-  {"k":"calc","t":"현재값과 비교 → 무시 폭 안이면 관망","s":"수수료보다 기대 이익이 클 때만 움직인다 · 경계값은 관망",
-   "g":[["ValueInvestorStrategy",["evaluate"]]]},
-  {"k":"calc","t":"싸면 매수 · 비싸면 매도","s":"매수값 = min(적정값, 현재값 × 1.05) · 매도값 = max(적정값, 현재값 × 0.95) · 수량은 가용 현금·보유량의 비중만큼",
-   "g":[["ValueInvestorStrategy",["evaluate"]]]}],
+["전략 넷은 무엇을 보고 정하나", "네 전략은 보는 재료부터 다르다. 평가가를 계산하는 것은 실적봇뿐이고, 경기 사건을 읽는 것은 공포형뿐이다. 모멘텀·공포형은 틱마다 주문 의도를 새로 만들고, 시장조성봇·실적봇은 걸어 둔 주문을 지금 있어야 할 모습으로 맞춘다.", [
+ [{"k":"calc","t":"실적봇 — FT 최종 스탯으로 전망을 접는다","s":"출전율 p와 출전 시 배당 q를 경기마다 옮긴다 · 팀 경기당 배당 μ = p × q",
+   "g":[["ValueTradingCycleService",["loadForecasts"]],["ValueForecastCalculator",["fold"]]],
+   "j":"실적봇 — 전망과 매매 회차"},
+  {"k":"calc","t":"평가가 F = μ ÷ 경기당 수익률 0.2%","s":"p₀·q₀가 없으면 F도 없다 — 주문 없이 이유만 남긴다",
+   "g":[["ValueForecastCalculator",["fairValuePt"]]]},
+  {"k":"calc","t":"자기 주문을 뺀 실제 최우선 호가와 비교한다","s":"매도호가 ≤ 0.90F면 매수 회차 · 매수호가 ≥ 1.25F면 부분 매도 · ≥ 1.50F면 전량 매도",
+   "g":[["ValueInvestorStrategy",["buySignal","sellSignal"]],["OrderRepository",["findBestPriceExcludingMember"]]]},
+  {"k":"calc","t":"회차 단위로 값과 수량을 정한다","s":"매수값 = min(0.90F, 밴드 상한) · 예산 = 가용 현금 10% · 매도값 = max(기준 × F, 밴드 하한) · 부분 매도 목표 = 보유 25%",
+   "g":[["ValueInvestorStrategy",["cycleBuyLimitPt","cycleBuyBudgetUnit","cycleBuyQuantity","cycleSellLimitPt","partialSellTargetQuantity"]]]}],
 
  [{"k":"calc","t":"모멘텀봇 — 값 이력이 충분한지부터 본다","s":"관찰 구간 + 1개가 모이기 전에는 아무것도 하지 않는다 · 사건도 평점도 보지 않는다",
    "g":[["MomentumStrategy",["evaluate"]],["BotContextFactory",["captureReferencePriceHistory"]]]},
@@ -1122,26 +1218,156 @@ FLOWS = [
   {"k":"calc","t":"변화가 기준을 넘으면 따라간다","s":"오르면 현재값 +3%로 매수 · 내리면 −3%로 매도 · 기준과 같으면 관망",
    "g":[["MomentumStrategy",["evaluate"]]]}],
 
- [{"k":"calc","t":"시장조성봇 — 현재값·현금·재고만 본다","s":"값이 오를지 내릴지에 대한 의견이 없다",
-   "g":[["MarketMakerStrategy",["evaluate"]]]},
-  {"k":"calc","t":"재고가 목표에서 벗어난 만큼 호가를 기울인다","s":"기울기에 한도를 둬 밴드 밖으로 나가지 않게 한다",
-   "g":[["MarketMakerStrategy",["evaluate"]]]},
-  {"k":"calc","t":"현금·재고·한도 안에서만 수량을 낸다","s":"매수 = min(호가 크기, 현금으로 살 수 있는 수량, 재고 한도 − 현재 재고) · 매도 = min(호가 크기, 재고)",
-   "g":[["MarketMakerStrategy",["evaluate"]],["Money",["ptToUnit","feeCeilUnit"]]]},
-  {"k":"calc","t":"한쪽 수량이 0이면 그쪽만 생략한다","s":"상장 직후처럼 재고가 꽉 차면 자연히 파는 쪽만 남는다",
+ [{"k":"calc","t":"시장조성봇 — 순판매량 N과 자기 자산만 본다","s":"값이 오를지 내릴지에 대한 의견이 없다 · 최근 체결가가 아니라 누적으로 판 만큼(N)에 가격을 묶는다",
+   "g":[["MarketMakerReconciler",["reconcile","snapshot"]]],
+   "j":"시장조성봇 — 가격표 정합화"},
+  {"k":"calc","t":"N에서 가까운 단계부터 매도·매수 가격표를 만든다","s":"30주마다 1%씩 오른다 · 다음 매도 = N번째 자리 값 · 다음 매수 = 마지막으로 판 자리(N−1) 값 − 2H · 상장가 6,000이면 N=0에서 매도 6,036 · 매수 5,904",
+   "g":[["MarketMakerLadderCalculator",["sellLevels","buyLevels","askPricePt"]]]},
+  {"k":"calc","t":"걸어 둔 주문과 비교해 유지·취소·신규를 정한다","s":"같은 값·방향·수수료율 주문은 유지해 시간 우선권을 지킨다 · 밴드 밖이나 현금이 모자라면 그 방향을 멈춘다",
+   "g":[["MarketMakerLadderCalculator",["plan"]]]},
+  {"k":"calc","a":"none","t":"가격표가 없는 옛 종목만 예전 계산을 쓴다","s":"현재값 ± 스프레드 · 재고 치우침만큼 기울인다 · post-only 문으로 낸다",
    "g":[["MarketMakerStrategy",["evaluate"]]]}],
 
  [{"k":"calc","t":"공포형봇 — 사건과 평점을 본다","s":"네 전략 중 경기 사건을 읽는 것은 이 전략뿐이다",
    "g":[["PanicStrategy",["evaluate","judge"]]],
    "j":"패닉봇 — 사건과 평점이 겹칠 때"}],
 
- [{"k":"out","a":"back","t":"어느 전략이든 결과는 주문 의도 목록이다","s":"수량 0이면 목록이 비고, 그것이 관망이다 · 접수와 체결은 다음 단계다",
+ [{"k":"out","a":"back","t":"모멘텀·공포형 결과는 주문 의도 목록이다","s":"수량 0이면 목록이 비고, 그것이 관망이다 · 시장조성봇·실적봇은 의도 없이 자기 흐름에서 바로 주문한다",
    "g":[["OrderIntent",[]],["BotEngine",["tick"]]],
    "j":"주문 접수 → 체결"}],
 ]],
 
 
-["봇 기억 — 언제 생기고 언제 지워지나", "봇이 기억하는 것은 대부분 메모리에만 있다. 무엇이 경기 종료로 지워지고 무엇이 서버를 껐다 켤 때 사라지는지, 지워진 뒤 무엇부터 다시 시작하는지 나눠 본다.", [
+["시장조성봇 — 가격표 정합화", "시장조성봇은 틱마다 호가를 지우고 다시 내지 않는다. 지금의 순판매량 N과 자산으로 있어야 할 호가를 계산하고, 실제로 걸린 호가와 다른 만큼만 고친다. 주문·취소를 부른 쪽과 같은 트랜잭션·같은 선수 락 안에서 돈다.", [
+ [{"k":"nu","t":"유저 주문·정정·취소의 앞뒤","s":"주문은 명령 전·후 · 취소는 후",
+   "g":[["OrderService",["placeOrder","cancelOrder","modifyOrder"]]],
+   "j":"주문 접수 → 체결"},
+  {"k":"live","t":"봇 주문 일괄 취소 뒤","s":"모멘텀·공포형 틱 · TTL 청소 · 관리자 강도 변경",
+   "g":[["OrderService",["cancelActiveOrders","cancelActiveBotOrders"]]]},
+  {"k":"live","t":"시장조성봇 차례","s":"외부 주문이 없어도 상장 직후·재시작·배당으로 바뀐 자산을 호가로 옮긴다",
+   "g":[["BotEngine",["tick"]],["MarketMakerStrategy",["manageOrders"]],["OrderService",["reconcileMarketMaker"]]],
+   "j":"봇 틱"},
+  {"k":"live","t":"실적봇 회차 판단의 앞뒤·은퇴 뒤","s":"회차 주문이 호가창을 바꾸므로",
+   "g":[["ValueTradingCycleService",["evaluate","finish","retire"]]],
+   "j":"실적봇 — 전망과 매매 회차"}],
+
+ [{"k":"calc","t":"한곳으로 모인다","s":"호출부가 선수 락을 먼저 잡았다 · 여기서는 트랜잭션을 열지 않는다",
+   "g":[["MarketMakerStrategy",["reconcile"]],["MarketMakerReconciler",["reconcile"]]]}],
+
+ [{"k":"calc","a":"branch","q":"이 종목은?","e":"가격표 상태 없음 · 거래 중단","t":"아무것도 하지 않는다",
+   "s":"가격표가 없는 옛 종목은 봇 틱의 예전 계산이 맡는다 · 중단 종목은 새 주문을 받을 수 없다",
+   "g":[["MarketMakerStateRepository",["findById"]]]},
+  {"k":"out","e":"봇 강도 OFF","t":"시장조성봇 주문을 모두 정상 취소한다","s":"N과 가격표는 그대로 둔다 · 공백 이유 DISABLED",
+   "g":[["OrderService",["cancelBotOrder"]],["MarketMakerState",["recordReconciliation"]]]},
+  {"k":"calc","e":"LOW · HIGH","t":"아래 바퀴를 돈다","s":"LOW라고 수량을 줄이지 않는다",
+   "g":[["MarketMakerReconciler",["reconcile"]]]}],
+
+ [{"k":"calc","t":"① 이번 바퀴의 입력을 모은다","s":"지갑·보유 행을 잠가 읽는다 · 국고 잔량 · 밖에 풀린 주식 = 총 주식 − 국고 − 시장조성봇 보유 · 접수 밴드 · 수수료율 · 걸린 시장조성봇 주문과 남은 예약금",
+   "g":[["MarketMakerReconciler",["snapshot","activeOrderList"]],["AccountTransactionService",["getTreasuryShares"]],
+        ["OrderExecutor",["priceBand","currentFeeRateBp","remainingBuyReservationUnit"]]]}],
+
+ [{"k":"calc","t":"② 있어야 할 호가와 걸린 호가를 맞춰 계획한다","s":"팔 수 있는 최대 = 시장조성봇 보유 + 국고 · 살 수 있는 최대 = 밖에 풀린 주식 · 현금 한도 = 가용 + 예약",
+   "g":[["MarketMakerLadderCalculator",["plan","sellLevels","buyLevels"]]]},
+  {"k":"calc","t":"같은 값·방향·수수료율 주문은 유지한다","s":"시간 우선권을 지킨다 · 수수료율이 바뀐 뒤의 옛 주문은 유지하지 않는다",
+   "g":[["MarketMakerLadderCalculator",["plan","keepRestingQuotes"]]]},
+  {"k":"calc","t":"밴드 밖이거나 현금이 모자라면 그 방향을 멈춘다","s":"먼 단계로 건너뛰지 않는다 · 멈춘 이유를 방향별로 남긴다",
+   "g":[["MarketMakerLadderCalculator",["plan","affordableQuantity"]],["LadderQuoteReason",[]]]}],
+
+ [{"k":"out","t":"③ 계획에 없는 주문을 먼저 취소한다","s":"자산을 풀고, 새 주문이 자기 반대 주문과 부딪히지 않게",
+   "g":[["OrderService",["cancelBotOrder"]]]}],
+
+ [{"k":"out","t":"④ 새 매도에 모자란 주식만 국고에서 옮겨 온다","s":"산 것이 아니라 이관이라 N은 그대로 · 매입 원가 0 · 거래 기록에 남는다",
+   "g":[["MarketMakerReconciler",["replenishFromTreasury"]],["AccountTransactionService",["recordTreasuryTransfer"]],["Holding",["addBought"]]]}],
+
+ [{"k":"out","t":"⑤ 가까운 값부터 매도 → 매수 순으로 낸다","s":"일반 지정가 주문 · post-only가 아니라 상대가 있으면 체결된다",
+   "g":[["MarketMakerReconciler",["submitLevels"]],["OrderService",["placeBotOrder"]]],
+   "j":"주문 접수 → 체결"}],
+
+ [{"k":"calc","a":"branch","q":"방금 낸 주문이 바로 체결됐나?","e":"아니다","t":"끝낸다","s":"방향별 공백 이유와 시각을 남긴다",
+   "g":[["MarketMakerState",["recordReconciliation"]]]},
+  {"k":"calc","e":"체결됐다","t":"N이 바뀌었으니 남은 계획을 버리고 ①부터 다시","s":"매도에서 체결되면 매수 제출도 건너뛴다 · 체결은 밖의 대기 주문을 줄이므로 바퀴마다 앞으로 간다",
+   "g":[["MarketMakerReconciler",["reconcile"]],["TradeSettler",["settle"]],["MarketMakerState",["recordMarketSale","recordMarketPurchase"]]]}],
+
+ [{"k":"fail","a":"none","t":"1,000바퀴 안에 끝나지 않으면 예외로 멈춘다","s":"정상 흐름에서는 닿지 않는 상한",
+   "r":"빈 호가로 조용히 성공 처리하지 않고 부른 명령 전체를 되돌린다. 유저 주문이면 그 주문도 실패하고, 봇 틱이면 그 봇만 건너뛴다",
+   "g":[["MarketMakerReconciler",["reconcile"]]]}],
+]],
+
+
+["실적봇 — 전망과 매매 회차", "실적봇은 FT 최종 스탯으로 선수의 팀 경기당 배당 전망을 만들고, 실제 호가가 그 평가가 F보다 충분히 싸거나 비쌀 때 회차를 연다. 회차는 예산이나 목표 수량이 정해진 한 번의 매수·매도이며, 틱마다 주문을 지우지 않고 이어 간다.", [
+ [{"k":"live","t":"틱마다 한 번 — 실적봇 전망을 만든다","s":"봇 순회 전 · 종목 OFF여도 만든다(판단에서 취소·중단을 처리하려고)",
+   "g":[["BotEngine",["tick"]],["ValueTradingCycleService",["loadForecasts"]]],
+   "j":"봇 틱"}],
+
+ [{"k":"ext","t":"FT 최종 스탯을 읽는다","s":"종료·정산 보류·정산 완료·배당 취소 경기 · VOID와 진행 중은 뺀다 · 경기·선수당 한 행이라 정정이 오면 최신 값만 보인다 · 배당 지급을 기다리지 않는다",
+   "g":[["PlayerMatchStatRepository",["findForecastObservations"]]]},
+  {"k":"calc","t":"경기 점수 S를 배당 정산과 같은 계산기로 낸다","s":"출전 시간·골·도움·평점·퇴장",
+   "g":[["ValueTradingCycleService",["toObservation"]],["StatScoreCalculator",["calculateMilli"]]]}],
+
+ [{"k":"calc","t":"시작값 — 상장 때 동결한 p₀와 거기서 구한 q₀","s":"q₀ = 배당 단가 × 상장 기대 점수 ÷ p₀ · 저장하지 않고 매번 다시 구한다",
+   "g":[["ValueForecastCalculator",["initialPlayingDividendUnit"]]]},
+  {"k":"calc","t":"경기 시간순으로 접는다","s":"p ← 출전 1 · 결장 0으로 옮긴다(αp) · 출전 경기에서만 q ← S × 배당 단가로 옮긴다(αq) · p₀ = 0이면 첫 출전 경기가 q의 시작",
+   "g":[["ValueForecastCalculator",["fold","updateParticipationPpm","updatePlayingDividendUnit","observedPlayingDividendUnit"]]]},
+  {"k":"calc","t":"μ = p × q · F = μ ÷ 0.2%","s":"선수·αp·αq가 같은 봇들은 한 번 계산해 나눠 쓴다",
+   "g":[["ValueForecastCalculator",["expectedDividendUnit","fairValuePt"]]]}],
+
+ [{"k":"live","t":"봇 차례 — 회차를 판단한다","s":"LOW면 참여 회차에만 · 새 매수 예산에 LOW 배율을 곱한다",
+   "g":[["ValueInvestorStrategy",["manageOrders"]],["ValueTradingCycleService",["evaluate"]]]},
+  {"k":"out","t":"LOW 종목에서 재고가 0이면 은퇴한다","s":"주문을 정상 취소 · 열린 회차를 RETIRED로 닫는다 · 봇 RETIRED · 시장조성봇 호가를 맞춘다",
+   "g":[["ValueInvestorStrategy",["retire"]],["ValueTradingCycleService",["retire"]],["BotConfig",["retire"]]]}],
+
+ [{"k":"calc","t":"① 선수 행을 잠그고 시장조성봇 호가부터 맞춘다","s":"거래 중인 종목이 아니면 끝 · 회차 판단이 최신 호가창을 보게",
+   "g":[["PlayerRepository",["findWithLockById"]],["MarketMakerStrategy",["reconcile"]]],
+   "j":"시장조성봇 — 가격표 정합화"}],
+
+ [{"k":"calc","a":"branch","q":"판단할 수 있나?","e":"종목 OFF","t":"주문을 취소하고 회차를 중단한다","s":"예산·목표·사용량은 그대로 둔다 · 다시 켜면 이어 간다 · 이유 DISABLED",
+   "g":[["ValueTradingCycleService",["cancelOrders"]],["ValueTradingCycle",["suspend"]]]},
+  {"k":"calc","e":"F가 없다","t":"주문하지 않는다","s":"p₀·q₀가 없음 · 이유 INSUFFICIENT_BASELINE",
+   "g":[["ValueTradingCycleService",["evaluate"]]]},
+  {"k":"calc","e":"F가 있다","t":"아래로 간다","s":"중단했던 회차를 먼저 다시 연다",
+   "g":[["ValueTradingCycle",["resume"]]]}],
+
+ [{"k":"calc","a":"branch","q":"직전에 본 전망과 비교하면?","e":"그대로","t":"주문·회차를 유지한다","s":"걸린 회차 주문은 틱마다 지우지 않는다",
+   "g":[["ValueBotState",["applyForecast"]]]},
+  {"k":"out","e":"새 FT 경기","t":"주문을 취소하고 열린 회차를 닫는다","s":"종료 이유 NEW_FORECAST · F가 직전보다 내려갔으면 새 매수를 잠그고, 아니면 푼다",
+   "g":[["ValueBotState",["applyForecast"]],["ValueTradingCycle",["close"]]]},
+  {"k":"out","e":"같은 경기 정정","t":"주문만 취소한다","s":"남은 예산·목표로 다시 판단 · 내려갔으면 잠그되 정정만으로 풀지 않는다",
+   "g":[["ValueBotState",["applyForecast"]],["ValueTradingCycleService",["cancelOrders"]]]}],
+
+ [{"k":"out","t":"회차에 연결되지 않은 이 봇의 주문은 거둔다","s":"예전 방식에서 남은 주문 · 방금 닫힌 회차의 주문",
+   "g":[["ValueTradingCycleService",["cancelOrphanOrders","cycleId"]]]}],
+
+ [{"k":"calc","t":"② 자기 주문을 뺀 실제 최우선 호가를 읽는다","s":"호가가 없으면 비교하지 않는다 · 접수 밴드와 수수료율도 같이 읽는다",
+   "g":[["OrderRepository",["findBestPriceExcludingMember"]],["OrderExecutor",["priceBand","currentFeeRateBp"]]]}],
+
+ [{"k":"out","t":"③ 값이 F로 돌아왔으면 그 회차를 닫는다","s":"매수 회차는 매도호가 ≥ F · 매도 회차는 매수호가 ≤ F · 그 회차 주문을 취소 · 종료 이유 PRICE_RETURNED",
+   "g":[["ValueTradingCycleService",["cancelOrders"]],["ValueTradingCycle",["close"]]]}],
+
+ [{"k":"calc","a":"branch","q":"새 회차를 여나?","e":"매수호가 ≥ 1.50F","t":"전량 매도 회차","s":"목표 = 예약 포함 총보유 · 부분 매도 회차가 있으면 주문을 취소하고 SUPERSEDED로 넘긴다",
+   "g":[["ValueInvestorStrategy",["sellSignal"]],["ValueTradingCycle",["openSell"]]]},
+  {"k":"calc","e":"매수호가 ≥ 1.25F","t":"부분 매도 회차","s":"매도 회차가 없을 때만 · 목표 = 총보유 25%(최소 1주)",
+   "g":[["ValueInvestorStrategy",["sellSignal","partialSellTargetQuantity"]],["ValueTradingCycle",["openSell"]]]},
+  {"k":"calc","e":"매도호가 ≤ 0.90F","t":"매수 회차","s":"예산 = 가용 현금 10% × 강도 배율로 고정 · 매수 잠금·밴드 밖·예산 부족이면 열지 않고 이유만 남긴다",
+   "g":[["ValueInvestorStrategy",["buySignal","cycleBuyLimitPt","cycleBuyBudgetUnit","cycleBuyQuantity"]],["ValueTradingCycle",["openBuy"]]]}],
+
+ [{"k":"out","t":"④ 열린 회차에 걸린 주문이 없고 신호가 여전하면 잔여분을 낸다","s":"매수 = min(0.90F, 밴드 상한)에 남은 예산만큼 · 매도 = max(기준 × F, 밴드 하한)에 min(남은 목표, 가용 보유) · 전량 매도 회차는 전량 신호일 때만",
+   "g":[["ValueTradingCycleService",["submit","activeCycleOrderList"]],["ValueTradingCycle",["remainingBudgetUnit","remainingTargetQuantity"]],
+        ["OrderService",["placeCycleOrder"]]],
+   "j":"주문 접수 → 체결"},
+  {"k":"fail","t":"접수가 거절되면 사용량을 늘리지 않는다","s":"거절 코드를 보류 이유로 남긴다 · 매도값이 밴드 상한을 넘으면 SELL_PRICE_BAND",
+   "r":"다음 틱에 같은 회차에서 다시 판단한다",
+   "g":[["ValueTradingCycleService",["submit"]]]}],
+
+ [{"k":"out","t":"⑤ 체결되면 회차 사용량이 는다","s":"매수는 대금 + 매수 수수료 · 매도는 수량 · 예산·목표를 다 써도 회차는 값이 돌아오거나 새 경기가 올 때까지 열려 있다",
+   "g":[["TradeSettler",["settle"]],["ValueTradingCycle",["recordBuyFill","recordSellFill"]]]}],
+
+ [{"k":"out","t":"⑥ 시장조성봇 호가를 다시 맞추고 보류 이유를 저장한다","s":"판단이 어느 갈래로 끝나도 여기를 지난다",
+   "g":[["ValueTradingCycleService",["finish"]],["MarketMakerStrategy",["reconcile"]],["ValueBotState",["recordHold"]]],
+   "j":"시장조성봇 — 가격표 정합화"}],
+]],
+
+
+["봇 기억 — 언제 생기고 언제 지워지나", "사건·평점·값 이력 기억은 메모리에만 있고, 시장조성봇 가격표와 실적봇 회차는 DB에 있다. 무엇이 경기 종료로 지워지고 무엇이 서버를 껐다 켤 때 사라지는지, 지워진 뒤 무엇부터 다시 시작하는지 나눠 본다.", [
  [{"k":"out","t":"본 사건 기록","s":"봇별 사건 번호 묶음 · 노출되는 순간 생긴다 · 경기가 끝나도 지우지 않는다 · 서버를 끄면 사라진다",
    "g":[["BotContextFactory",["create"]]]},
   {"k":"calc","t":"지운 뒤 — 노출 하한이 옛 사건을 막는다","s":"다시 켠 뒤에는 서버 기동 시각(봇을 다시 켰다면 그 시각) 이전에 받은 사건을 보지 않는다 · 그래서 기록이 비어도 옛 골이 한꺼번에 터지지 않는다",
@@ -1165,8 +1391,21 @@ FLOWS = [
 
  [{"k":"out","t":"순회 시작점","s":"엔진이 가진 숫자 하나 · 회차마다 1씩 는다 · 서버를 끄면 0으로 돌아간다",
    "g":[["BotEngine",["tick"]]]},
-  {"k":"out","t":"DB에 남는 것 — 봇 계정·지갑·보유·전략 설정·주문","s":"서버를 껐다 켜도 그대로다 · 미체결 주문도 남아 있어 다음 회차의 취소부터 다시 걸린다",
+  {"k":"out","t":"DB에 남는 것 — 봇 계정·지갑·보유·전략 설정·주문","s":"서버를 껐다 켜도 그대로다 · 모멘텀·공포형의 미체결 주문은 다음 회차의 취소부터 다시 걸린다",
    "g":[["BotConfigRepository",["findAllByStatusOrderByBotIdAsc"]],["OrderService",["cancelActiveOrders"]]]}],
+
+ [{"k":"out","t":"시장조성봇 가격표 상태","s":"종목마다 한 행 · 상장 때 생긴다 · 고정 가격표(P₀·H·Δ·Q)와 순판매량 N · 체결마다 N이 바뀐다 · 지우는 동작이 없다",
+   "g":[["MarketMakerState",["create","recordMarketSale","recordMarketPurchase","recordReconciliation"]]]},
+  {"k":"calc","t":"다시 켠 뒤 — 같은 N으로 같은 가격표를 다시 계산한다","s":"걸려 있던 호가 중 가격표와 맞는 것은 유지되고 나머지만 고친다 · 첫 시장조성봇 차례나 첫 주문에서 맞춰진다",
+   "g":[["OrderService",["reconcileMarketMaker"]],["MarketMakerReconciler",["reconcile"]]],
+   "j":"시장조성봇 — 가격표 정합화"}],
+
+ [{"k":"out","t":"실적봇 전망 추적 상태와 매매 회차","s":"봇마다 마지막으로 반영한 전망·반영 경기 수·매수 잠금 · 회차마다 예산·목표와 체결 사용량 · 주문 ↔ 회차 연결",
+   "g":[["ValueBotState",["create","applyForecast","recordHold"]],["ValueTradingCycle",["openBuy","openSell","close"]],
+        ["ValueTradingCycleOrderRepository",["save"]]]},
+  {"k":"calc","t":"다시 켠 뒤 — 새 경기인지 정정인지 이어서 가린다","s":"전망은 매 회차 처음부터 다시 접지만, 직전에 본 전망이 DB에 있어 같은 경기를 새 경기로 착각하지 않는다 · 열린 회차와 그 주문도 그대로 이어진다",
+   "g":[["ValueTradingCycleService",["evaluate"]]],
+   "j":"실적봇 — 전망과 매매 회차"}],
 
  [{"k":"calc","a":"none","t":"경기 종료 때 평점을 바로 지우지 않는 이유","s":"마지막 평점을 아직 못 본 봇이 있다 · 종료 시각 + 55초까지 들고 있다가, 다음 봇 실행이 시작될 때 지운다",
    "g":[["BotContextFactory",["markFixtureClosing","clearExpiredClosingFixtures"]],
@@ -1282,7 +1521,7 @@ GROUPS = [
  ["장애 · 복구", ["장애 · 서버가 죽었다 살아날 때"]],
  ["시장 · 주문 · 주가", ["주문 접수 → 체결", "주문 정정·취소", "주가 — 체결 → 봉 → 차트·실시간"]],
  ["봇", ["봇 틱", "새 정보가 봇에게 닿기까지", "한 응답이 사건과 평점으로 갈라진다", "전략 넷은 무엇을 보고 정하나",
-   "평점이 오르면 얼마나 더 사나", "패닉봇 — 사건과 평점이 겹칠 때",
+   "시장조성봇 — 가격표 정합화", "실적봇 — 전망과 매매 회차", "평점이 오르면 얼마나 더 사나", "패닉봇 — 사건과 평점이 겹칠 때",
    "정산 결과·뉴스 → 봇 기대치 E[s]", "봇 기억 — 언제 생기고 언제 지워지나"]],
  ["선수 · 상장", ["상장 전 준비 데이터", "선수 상장", "상장 직후 봇 배치"]],
  ["회원 · 자산 · 운영", ["회원가입·로그인·요청 인증", "총자산 → 일별 스냅샷 → 리더보드",

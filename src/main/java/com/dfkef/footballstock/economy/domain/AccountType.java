@@ -17,13 +17,16 @@ package com.dfkef.footballstock.economy.domain;
 public enum AccountType {
     /** 회원 계좌 — 사람 유저와 봇 모두. */
     USER,
-    /** 시스템 금고 계좌 — 상장 시 발행 주식을 처음 보관. */
+    /**
+     * 시스템 금고 계좌 — 상장 때 발행 주식 전량을 받고({@code SHARE_ISSUE}), 30%를 시장조성 봇에 넘긴다({@code IPO_ALLOC}).
+     * 국고의 선수별 주식 잔액은 {@code Holding} 행 없이 이 계좌 거래 기록 합계로만 추적한다.
+     */
     TREASURY,
-    /** 수수료가 들어가 사라지는 계좌 — 여기 쌓인 만큼 돈이 소각된 것. */
+    /** 수수료가 들어가 사라지는 계좌 — 여기 쌓인 만큼 돈이 소각된 것. 체결 때 {@code TradeSettler}가 기록한다. */
     FEE_SINK,
-    /** 배당이 나오는 계좌 — 여기서 나간 만큼 돈이 새로 발행된 것. */
+    /** 배당이 나오는 계좌 — 여기서 나간 만큼 돈이 새로 발행된 것. {@code DividendService.settle}이 기록한다. */
     DIVIDEND_POOL,
-    /** 일일 보너스가 나오는 계좌 — 역시 발행처. */
+    /** 보너스가 나오는 발행처 계좌 — 가입 시드머니({@code SEED})도 여기서 나온다. */
     BONUS_POOL,
     /**
      * 시장조성 봇 운영자금(MM_FUNDING)과 방향성 전략봇 초기 현금(BOT_FUNDING)이
@@ -34,6 +37,9 @@ public enum AccountType {
      * {@code player} 컬럼 기준으로 그대로 집계할 수 있다.
      */
     LIQUIDITY_POOL,
-    /** 주식 발행의 상대 계좌 — 주식이 무에서 생길 때 {@code Σshare_delta = 0}을 맞춰주는 짝. */
+    /**
+     * 주식 발행의 상대 계좌 — 주식이 무에서 생길 때 {@code Σshare_delta = 0}을 맞춰 주는 짝.
+     * 상장 때 {@code ListingService}가 이 계좌 −발행량, {@code TREASURY} +발행량으로 기록한다.
+     */
     SHARE_ISSUER
 }

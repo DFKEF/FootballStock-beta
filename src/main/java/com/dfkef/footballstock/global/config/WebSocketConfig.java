@@ -11,6 +11,9 @@ import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerCo
  *
  * <p>클라이언트는 {@code /ws}로 연결한 뒤
  * {@code /topic/players/{playerId}/candles}를 구독한다.</p>
+ *
+ * <p><b>보내는 곳</b> — {@code LiveCandlePublisher}가 바뀐 봉만 골라 이 목적지로 보낸다.
+ * 서버 메모리 안의 간단한 브로커라 서버 한 대 안에서만 전달된다.</p>
  */
 @Configuration
 @EnableWebSocketMessageBroker

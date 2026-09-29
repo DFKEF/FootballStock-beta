@@ -54,20 +54,34 @@ import tools.jackson.databind.ObjectMapper;
  * <p>
  * 이벤트와 평점의 노출 여부, 평점 워터마크는 틱 사이에 이어져야 하므로 이 Factory의
  * 메모리 상태로 관리한다. 종료 경기의 평점 상태는 마지막 반응 시간을 보장한 뒤 제거한다.
+ * <p>
+ * <b>호출하는 곳</b>
+ * <ul>
+ *   <li>{@code loadTickSnapshot}·{@code create}: {@code BotEngine.tick}</li>
+ *   <li>{@code updateRating}: {@code LiveEventPollingScheduler}(API 폴링), {@code ReplayProvider.tick}(리플레이 평점 큐),
+ *       {@code ManualMatchStatProvider.submitStats}(관리자 입력)</li>
+ *   <li>{@code markFixtureClosing}: 같은 세 경로의 FT 처리 뒤</li>
+ *   <li>{@code clearFixture}: {@code LiveEventPollingScheduler}({@code VOID} 응답), 보존 시간이 끝난 경기(이 클래스)</li>
+ * </ul>
+ * <p>
+ * 메모리 상태는 서버를 재시작하면 사라진다. {@link #initialize}가 기동 시각을 노출 하한으로 잡아 재시작 전 이벤트에 다시 반응하지 않게 한다.
  */
 @Component
 @RequiredArgsConstructor
 public class BotContextFactory {
 
-    private static final int JITTER_RANGE_SECONDS = 60;
-    // 기본 봇의 최대 지연 120초 + 지터 최대 59초에 실행 지연 여유를 더한다.
-    // 지연 설정을 늘리면 이 보존 시간도 함께 검토한다. 배당용 DB 스탯은 정리하지 않는다.
+    private static final int JITTER_RANGE_SECONDS = 60;  // 봇·입력마다 0~59초의 결정론적 지터
+    /**
+     * FT 뒤 평점 메모리를 남겨 두는 시간.
+     * 기본 봇의 최대 지연 120초 + 지터 최대 59초에 실행 지연 여유를 더한다.
+     * 지연 설정을 늘리면 이 보존 시간도 함께 검토한다. 배당용 DB 스탯은 정리하지 않는다.
+     */
     private static final Duration CLOSED_FIXTURE_RETENTION = Duration.ofMinutes(5);
     private static final String LOOKBACK_TICKS_PARAM = "lookbackTicks";
-    private static final int INITIAL_BUY_WATERMARK_MILLI = 7_500;
-    private static final int INITIAL_SELL_WATERMARK_MILLI = 6_000;
-    private static final long INITIAL_ES_RELATIVE_MILLI = 1_000L;
-    private static final long MIN_ES_RELATIVE_MILLI = 200L;
+    private static final int INITIAL_BUY_WATERMARK_MILLI = 7_500;  // 경기 첫 평점을 보기 전 매수 워터마크 기본값(평점 7.5)
+    private static final int INITIAL_SELL_WATERMARK_MILLI = 6_000;  // 경기 첫 평점을 보기 전 매도 워터마크 기본값(평점 6.0)
+    private static final long INITIAL_ES_RELATIVE_MILLI = 1_000L;  // 상장 시점 상대 기대치 E[s] = 1.0
+    private static final long MIN_ES_RELATIVE_MILLI = 200L;  // E[s] 하한 0.2
 
     private final PlayerMatchEventRepository eventRepository;
     private final DividendPayoutRepository dividendPayoutRepository;
@@ -78,37 +92,37 @@ public class BotContextFactory {
     private final BotExpectationCalculator botExpectationCalculator;
     private final ObjectMapper objectMapper;    // 전략 JSON 파라미터 파서
     private final Clock clock;
-    private Instant startedAt;
+    private Instant startedAt;  // 기동 시각. 이보다 먼저 받은 이벤트는 어떤 봇에게도 노출하지 않는다
 
-    // 봇별로 이미 본 이벤트 ID를 저장한다.
+    /// 봇별로 이미 본 이벤트 ID를 저장한다.
     private final Map<Long, Set<Long>> seenEventIdSetMap = new ConcurrentHashMap<>();
 
-    // 봇별 경기 사건에 이미 본 provider를 저장해 다른 provider의 재수신에만 반응하지 않는다.
+    /// 봇별 경기 사건에 이미 본 provider를 저장해 다른 provider의 재수신에만 반응하지 않는다.
     private final Map<Long, Map<EventIncidentKey, Set<String>>> seenEventIncidentProviderSetMap =
             new ConcurrentHashMap<>();
 
-    // 경기·선수·스냅샷별로 수신한 평점을 저장한다.
+    /// 경기·선수·스냅샷별로 수신한 평점을 저장한다.
     private final Map<RatingKey, RatingSnapshot> ratingMap = new ConcurrentHashMap<>();
 
-    // 봇별로 이미 본 평점 스냅샷 키를 저장한다.
+    /// 봇별로 이미 본 평점 스냅샷 키를 저장한다.
     private final Map<Long, Set<RatingKey>> seenRatingKeySetMap = new ConcurrentHashMap<>();
 
-    // 봇별로 첫 평점을 이미 본 경기 ID를 저장한다.
+    /// 봇별로 첫 평점을 이미 본 경기 ID를 저장한다.
     private final Map<Long, Set<Long>> baselineRatingFixtureIdSetMap = new ConcurrentHashMap<>();
 
-    // 봇별로 마지막 평점에서 확인한 경기·팀 정보를 저장한다.
+    /// 봇별로 마지막 평점에서 확인한 경기·팀 정보를 저장한다.
     private final Map<Long, FixtureTeamContext> fixtureTeamContextMap = new ConcurrentHashMap<>();
 
-    // 종료 경기별로 평점 관련 메모리를 정리할 시각을 저장한다.
+    /// 종료 경기별로 평점 관련 메모리를 정리할 시각을 저장한다.
     private final Map<Long, Instant> closingFixtureCleanupAtMap = new ConcurrentHashMap<>();
 
-    // 봇·경기별로 매수 판단에 쓸 최고 평점(×1,000)을 저장한다.
+    /// 봇·경기별로 매수 판단에 쓸 최고 평점(×1,000)을 저장한다.
     private final Map<WatermarkKey, Integer> buyWatermarkMilliMap = new ConcurrentHashMap<>();
 
-    // 봇·경기별로 매도 판단에 쓸 최저 평점(×1,000)을 저장한다.
+    /// 봇·경기별로 매도 판단에 쓸 최저 평점(×1,000)을 저장한다.
     private final Map<WatermarkKey, Integer> sellWatermarkMilliMap = new ConcurrentHashMap<>();
 
-    // 선수별로 최근 틱의 기준가 이력을 저장한다.
+    /// 선수별로 최근 틱의 기준가 이력을 저장한다.
     private final Map<Long, Deque<Long>> referencePriceHistoryMap = new HashMap<>();
 
     /** 의존성 주입이 끝난 뒤 봇 이벤트의 노출 하한 시각을 고정한다. */
@@ -123,6 +137,9 @@ public class BotContextFactory {
      * <p>
      * 이 메서드가 만든 스냅샷의 {@code now}를 모든 봇이 공유하므로, 같은 틱 안에서
      * 시각이 흐르더라도 반응 지연 판정 결과가 달라지지 않는다.
+     * <p>
+     * <b>흐름</b> — 보존 시간이 끝난 경기 정리 → 수수료율 → 지갑·재고 → 선수별 최근 체결가(없으면 상장가) → 기준가 이력 누적
+     * → VALUE 봇 E[s] fold → 활성 이벤트 평탄화 → 봇별 자산 스냅샷.
      *
      * @param activeBotList 이번 틱에 평가할 활성 봇 목록
      * @return 봇별 {@link #create(BotConfig, TickSnapshot)}가 DB 재조회 없이 사용할 공통 입력
@@ -148,6 +165,7 @@ public class BotContextFactory {
         // 지갑과 담당 종목 재고를 한 번씩 읽는다.
             List<Long> botIdList = activeBotList.stream().map(BotConfig::getBotId).distinct().toList();
             List<Wallet> walletList = walletRepository.findAllById(botIdList);
+            // 일괄 조회가 빈 목록이면 봇 한 명짜리 틱에 한해 findById로 한 번 더 읽는다.
             if (walletList.isEmpty() && botIdList.size() == 1) {
                 walletList = walletRepository.findById(botIdList.getFirst()).stream().toList();
             }
@@ -221,6 +239,7 @@ public class BotContextFactory {
             Map<Long, AssetSnapshot> assetMap = new HashMap<>();
             activeBotList.forEach(bot -> {
                 AssetSnapshot wallet = walletMap.get(bot.getBotId());
+                // 일괄 조회에서 빠진 지갑은 봇마다 다시 읽고, 끝내 없으면 실패시킨다.
                 if (wallet == null) {
                     wallet = walletRepository.findById(bot.getBotId())
                             .map(value -> new AssetSnapshot(
@@ -253,6 +272,10 @@ public class BotContextFactory {
      * 평점과 이벤트마다 {@code receivedAt + latency + deterministic jitter <= snapshot.now}
      * 조건을 적용한다. 이미 본 입력은 다시 넣지 않으며, 같은 봇·같은 입력에는 같은 지터가
      * 계산돼 재실행 결과가 달라지지 않는다.
+     * <p>
+     * <b>흐름</b> — 파라미터·자산 확인 → 아직 안 본 평점 중 노출 가능한 가장 이른 한 장 선택 → 경기·팀 문맥 갱신
+     * → 워터마크(경기 첫 평점이면 기준선만) → 관련 경기·뉴스 이벤트 중 이번 틱에 처음 보이는 것만 수집 → {@link BotContext} 조립.
+     * 한 번에 평점은 최대 한 장만 넘기므로 밀린 평점은 다음 틱부터 차례로 보인다.
      *
      * @param botConfig 담당 선수와 전략 파라미터가 포함된 봇 설정
      * @param snapshot 이번 틱에서 모든 봇이 공유하는 입력
@@ -264,6 +287,7 @@ public class BotContextFactory {
         long playerId = botConfig.getPlayer().getId();
         Long externalPlayerId = botConfig.getPlayer().getExternalPlayerId();
         JsonNode params = objectMapper.readTree(botConfig.getParams());
+        // 이 봇의 반응 지연(초). 평점·이벤트는 수신 시각 + 지연 + 지터가 지나야 보인다(D31).
         long latencySec = params.required("latencySec").asLong();
 
         // 공유 스냅샷에 이 봇의 취소 후 가용 자산이 반드시 포함되어야 한다.
@@ -297,6 +321,7 @@ public class BotContextFactory {
                     .orElse(null);
 
         RatingSnapshot currentRating = visibleRatingEntry == null ? null : visibleRatingEntry.getValue();
+        // 이번에 새로 볼 평점이 없으면 직전에 본 평점의 경기·팀을 이어서 쓴다.
         FixtureTeamContext fixtureTeamContext = visibleRatingEntry == null
                 ? fixtureTeamContextMap.get(botId)
                 : new FixtureTeamContext(
@@ -388,6 +413,7 @@ public class BotContextFactory {
             Set<String> seenProviderSet = incidentKey == null
                     ? null
                     : seenEventIncidentProviderSet.get(incidentKey);
+            // 이미 본 경기 사건이 다른 provider(또는 provider 없음)로 다시 오면 반응하지 않고 본 것으로만 표시한다.
             if (seenProviderSet != null
                     && (event.provider() == null || !seenProviderSet.contains(event.provider()))) {
                 if (event.provider() != null) {
@@ -397,6 +423,7 @@ public class BotContextFactory {
                 continue;
             }
 
+            // 봇·이벤트마다 고정된 0~59초 지터 — 같은 입력이면 다시 실행해도 같은 값이다.
             int jitterSec = Math.floorMod(Objects.hash(botId, event.eventId()), JITTER_RANGE_SECONDS);
             Instant visibleAt = event.receivedAt().plusSeconds(latencySec).plusSeconds(jitterSec);
             if (visibleAt.isAfter(snapshot.now())) {
@@ -446,6 +473,9 @@ public class BotContextFactory {
      * <p>
      * 키는 경기·선수·스냅샷 ID 조합이다. 같은 키가 다시 오면 최초 값만 유지한다.
      * FT 뒤 정리 대기 상태가 된 경기에는 새 스냅샷을 추가하지 않는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code LiveEventPollingScheduler.pollLiveFixtures}(경기 트랜잭션 커밋 뒤), {@code ReplayProvider.tick},
+     * {@code ManualMatchStatProvider.submitStats}.
      *
      * @param fixtureId 내부 경기 ID
      * @param externalPlayerId API 공급자의 선수 번호
@@ -479,6 +509,9 @@ public class BotContextFactory {
      * FT 트랜잭션이 끝나자마자 지우면 반응 지연과 지터가 있는 봇은 마지막 평점을 한 번도
      * 보지 못할 수 있다. 실제 제거는 이후 {@link #loadTickSnapshot(List)}가 시작될 때
      * 보존 시각이 지난 경기를 확인하면서 수행한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code LiveEventPollingScheduler}(FT), {@code ReplayProvider.tick}(재생 끝),
+     * {@code ManualMatchStatProvider.markFixtureClosing}(수기 FT).
      *
      * @param fixtureId 종료된 내부 경기 ID
      * @param finishedAt 마지막 스냅샷을 받은 폴링 회차의 고정 시각
@@ -492,6 +525,8 @@ public class BotContextFactory {
      * <p>
      * 마지막 평점을 노출할 필요가 없는 {@code VOID} 경기와, FT 보존 시간이 끝난 경기에
      * 사용한다. DB의 경기·이벤트·스탯 행은 삭제하지 않는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code LiveEventPollingScheduler}({@code VOID} 응답), {@code clearExpiredClosingFixtures}(보존 시간이 끝난 경기).
      *
      * @param fixtureId 메모리 상태를 제거할 내부 경기 ID
      */
@@ -509,7 +544,11 @@ public class BotContextFactory {
         closingFixtureCleanupAtMap.remove(fixtureId);
     }
 
-    /** VALUE 봇만 선수·α 조합으로 묶는다. 같은 조합은 같은 뉴스 계수여야 한다. */
+    /**
+     * VALUE 봇만 선수·α 조합으로 묶는다. 같은 조합은 같은 뉴스 계수여야 하며, 다르면 예외로 멈춘다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #loadTickSnapshot}.
+     */
     private Map<PlayerAlphaKey, ExpectationInput> expectationInputMap(List<BotConfig> activeBotList) {
         Map<PlayerAlphaKey, ExpectationInput> expectationInputMap = new HashMap<>();
         for (BotConfig botConfig : activeBotList) {
@@ -532,7 +571,12 @@ public class BotContextFactory {
         return Map.copyOf(expectationInputMap);
     }
 
-    /** 정산 경기와 활성 뉴스 이력을 시간·종류·ID 순으로 접어 선수·α별 E[s]를 만든다. */
+    /**
+     * 정산 경기와 활성 뉴스 이력을 시간·종류·ID 순으로 접어 선수·α별 E[s]를 만든다.
+     * <p>
+     * DB 조회 두 번은 먼저 순차로 끝내고, 조합별 fold만 병렬로 계산한다.
+     * <b>호출하는 곳</b> — {@link #loadTickSnapshot}(VALUE 봇이 있을 때만).
+     */
     private Map<PlayerAlphaKey, Long> loadEsRelativeMilliMap(
             Map<PlayerAlphaKey, ExpectationInput> expectationInputMap,
             List<Long> playerIdList,
@@ -560,7 +604,17 @@ public class BotContextFactory {
                 ));
     }
 
-    /** 뉴스는 그 뒤 첫 정산 경기에서 만료되므로, 마지막 정산 경기 뒤 뉴스만 곱한다. */
+    /**
+     * 뉴스는 그 뒤 첫 정산 경기에서 만료되므로, 마지막 정산 경기 뒤 뉴스만 곱한다.
+     * <p>
+     * <b>흐름</b>
+     * <ol>
+     *   <li>정산 경기마다 관측값 {@code s_obs = S × w ÷ E[S]₀}를 구하고, 뉴스와 함께 시각 → 경기 먼저 → ID 순으로 정렬한다.</li>
+     *   <li>뒤에서부터 훑어, 뒤에 정산 경기가 있는 뉴스를 만료로 표시한다.</li>
+     *   <li>E[s] = 1.0에서 시작해 경기면 {@code E[s] + (s_obs − E[s]) × α}, 만료되지 않은 뉴스면 {@code E[s] × 뉴스 계수}를 적용하고, 매번 하한 0.2로 자른다.</li>
+     * </ol>
+     * <b>호출하는 곳</b> — {@link #loadEsRelativeMilliMap}.
+     */
     private long foldEsRelativeMilli(
             ExpectationInput input,
             List<DividendPayoutRepository.SettledExpectationHistory> payoutHistoryList,
@@ -616,6 +670,7 @@ public class BotContextFactory {
         return esRelativeMilli;
     }
 
+    /** VALUE 봇이면 공유 스냅샷에서 이 봇의 선수·α 조합 E[s]를 꺼내고, 다른 전략이면 {@code null}이다. 조합이 없으면 예외로 멈춘다. */
     private Long esRelativeMilli(BotConfig botConfig, JsonNode params, TickSnapshot snapshot) {
         if (!"VALUE".equals(botConfig.getStrategy())) {
             return null;
@@ -630,6 +685,7 @@ public class BotContextFactory {
         return esRelativeMilli;
     }
 
+    /** params의 {@code alpha}를 bp로 읽는다. (0, 1] 밖이면 거절한다. */
     private int readAlphaBp(JsonNode params) {
         int alphaBp = BotStrategy.rateBp(params, "alpha");
         if (alphaBp <= 0 || alphaBp > BotStrategy.BP_DENOMINATOR) {
@@ -638,6 +694,7 @@ public class BotContextFactory {
         return alphaBp;
     }
 
+    /** params의 {@code newsFactorMilli}에서 부상·출전 정지·복귀 계수(×1,000)를 읽는다. */
     private NewsFactorMilli readNewsFactorMilli(JsonNode params) {
         JsonNode factorNode = params.required("newsFactorMilli");
         return new NewsFactorMilli(
@@ -646,11 +703,13 @@ public class BotContextFactory {
                 factorNode.required(EventType.RETURN.name()).asLong());
     }
 
+    /** 수신 시각 + 반응 지연 + 해시로 정한 0~59초 지터가 틱 시각 이하이면 노출한다. 호출: {@link #create}(평점 선택). */
     private boolean isVisible(Instant receivedAt, long latencySec, int hash, Instant now) {
         int jitterSec = Math.floorMod(hash, JITTER_RANGE_SECONDS);
         return !receivedAt.plusSeconds(latencySec).plusSeconds(jitterSec).isAfter(now);
     }
 
+    /** 보존 시각이 지난 종료 경기의 메모리 상태를 {@link #clearFixture}로 비운다. 호출: {@link #loadTickSnapshot}(틱 시작). */
     private void clearExpiredClosingFixtures(Instant now) {
         closingFixtureCleanupAtMap.entrySet().stream()
                 .filter(entry -> !entry.getValue().isAfter(now))
@@ -659,7 +718,12 @@ public class BotContextFactory {
                 .forEach(this::clearFixture);
     }
 
-    /** 선수별 기준가를 현재 틱에 한 번 추가하고 필요한 lookback 길이만 남긴다. */
+    /**
+     * 선수별 기준가를 현재 틱에 한 번 추가하고 필요한 lookback 길이만 남긴다.
+     * <p>
+     * 이번 틱에 없는 선수의 이력은 지운다. 이력 Map이 일반 {@code HashMap}이라 {@code synchronized}로 한 번에 한 스레드만 고친다.
+     * <b>호출하는 곳</b> — {@link #loadTickSnapshot}.
+     */
     private synchronized Map<Long, List<Long>> captureReferencePriceHistory(
             Map<Long, Long> referencePriceMap,
             int retainedPriceCount
@@ -678,6 +742,7 @@ public class BotContextFactory {
         return Map.copyOf(snapshotMap);
     }
 
+    /** 봇 params의 {@code lookbackTicks}(MOMENTUM)를 읽는다. 없는 전략은 0이다. 호출: {@link #loadTickSnapshot}(보관할 가격 이력 길이 계산). */
     private int readLookbackTicks(BotConfig botConfig) {
         JsonNode params = objectMapper.readTree(botConfig.getParams());
         if (!params.has(LOOKBACK_TICKS_PARAM)) {
@@ -691,6 +756,7 @@ public class BotContextFactory {
         return lookbackTicks;
     }
 
+    /** 이벤트 엔티티를 틱 동안 공유할 값으로 평탄화한다. 정정 이벤트면 대체한 원본의 종류·선수 번호도 함께 담는다. */
     private EventSnapshot toEventSnapshot(PlayerMatchEvent event) {
         PlayerMatchEvent superseded = event.getSupersedesEvent();
         return new EventSnapshot(
@@ -709,9 +775,11 @@ public class BotContextFactory {
     }
 
 
+    /** 선수·α 조합의 E[s] 계산 입력 — 상장 시점 E[S]₀(×1,000)와 뉴스 계수. */
     private record ExpectationInput(long es0BaselineMilli, NewsFactorMilli newsFactorMilli) {
     }
 
+    /** VALUE 봇의 뉴스 계수(×1,000). 900이면 E[s]에 0.9를 곱한다. 0 이하는 거절한다. */
     private record NewsFactorMilli(long injury, long suspension, long returned) {
         private NewsFactorMilli {
             if (injury <= 0 || suspension <= 0 || returned <= 0) {
@@ -729,6 +797,7 @@ public class BotContextFactory {
         }
     }
 
+    /** E[s] fold에 넣을 사건 하나 — 정산 경기(관측값)나 뉴스(종류). */
     private record ExpectationHistory(
             Instant occurredAt,
             boolean isMatch,
@@ -745,16 +814,19 @@ public class BotContextFactory {
         }
     }
 
+    /** 봇·담당 선수 재고 조회 키. */
     private record BotPlayerKey(long botId, long playerId) {
     }
 
-    /* 워터마크는 경기 단위 상태다 — 새 경기 = 새 키 = 자동 초기화 (BOT-DESIGN §2.3). */
+    /** 워터마크는 경기 단위 상태다 — 새 경기 = 새 키 = 자동 초기화 (BOT-DESIGN §2.3). */
     private record WatermarkKey(long botId, long fixtureId) {
     }
 
+    /** 봇이 마지막으로 본 평점의 경기와 그때 담당 선수의 팀 번호. {@code PanicStrategy}의 상대 팀 골 판정에 쓰인다. */
     private record FixtureTeamContext(long fixtureId, Long externalTeamId) {
     }
 
+    /** provider가 달라도 같은 경기 사건인지 가르는 키 — 경기·분·종류·선수와 정정 대상. */
     private record EventIncidentKey(
             long fixtureId,
             Integer minute,

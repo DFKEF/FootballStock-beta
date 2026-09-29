@@ -18,6 +18,9 @@ import tools.jackson.databind.JsonNode;
  * </ul>
  * 가용 현금·재고가 필요한 이유는 수량 클램프다 — 자산을 넘는 호가를 내면
  * 체결 시점에 잔액 부족으로 실패하므로, 낼 수 있는 만큼만 낸다 (D44).
+ * <p>
+ * <b>만드는 곳</b> — {@code BotContextFactory.create}(틱 공통 스냅샷에서 이 봇의 반응 지연·지터를 통과한 입력만 골라서).
+ * <b>쓰는 곳</b> — 각 {@code BotStrategy.evaluate}. 전략은 이 값만 읽고 DB나 시계를 직접 보지 않는다.
  *
  * @param botMemberId    이 컨텍스트를 받는 봇의 회원 ID
  * @param playerId       이 봇이 담당하는 선수 ID

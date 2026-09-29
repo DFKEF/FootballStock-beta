@@ -12,7 +12,17 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
-/** 회원 — 유저와 봇이 같은 테이블을 쓴다 ({@link Role}, D9). */
+/**
+ * 회원 한 명(테이블 {@code member}) — 사람 유저·봇·관리자가 모두 이 테이블을 쓰고 {@link Role}로만 구분한다(D9).
+ * <p>
+ * <b>왜 한 테이블인가</b> — 봇이 별도 테이블이면 주문·지갑·보유 경로를 두 벌 만들어야 한다. 같은 테이블이면 봇은
+ * "자동으로 주문을 내는 회원"일 뿐이고, 체결 엔진은 상대가 사람인지 봇인지 몰라도 된다.
+ * 대신 사람만 대상인 기능(Refresh Token 발급, 저자산 보너스, 리더보드 표시 등)은 역할을 따로 검사한다.
+ * <p>
+ * <b>만드는 곳</b> — {@code AuthService.signup}({@code USER}), {@code BotProvisioningService}(상장 때 {@code BOT}).
+ * DB에 직접 넣는 계정은 {@code BCryptPasswordHashGenerator}로 비밀번호 해시를 만든다.
+ * 돈은 이 행이 아니라 같은 회원 ID의 {@link Wallet}에, 주식은 {@code Holding}에 있다.
+ */
 @Entity
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -22,12 +32,15 @@ public class Member {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    /** 로그인 ID. UNIQUE. */
     @Column(nullable = false, unique = true)
     private String email;
 
+    /** BCrypt 비밀번호 해시. 평문 비밀번호는 저장하지 않는다. */
     @Column(nullable = false)
     private String passwordHash;
 
+    /** 화면 표시 이름(최대 20자). UNIQUE라 가입 때 중복을 먼저 검사한다. */
     @Column(nullable = false, unique = true, length = 20)
     private String nickname;
 
@@ -35,6 +48,7 @@ public class Member {
     @Column(nullable = false)
     private Role role;
 
+    /** 프로필 이미지 공개 주소. 올리기 전이면 {@code null}. */
     @Column(name = "profile_img_url")
     private String profileImgURL;
 
@@ -48,6 +62,14 @@ public class Member {
     @Column(nullable = false)
     private Instant createdAt;
 
+    /**
+     * 새 회원을 만든다. 저장 전이라 ID는 아직 없다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AuthService.signup}({@code USER}), {@code BotProvisioningService}({@code BOT}).
+     *
+     * @param passwordHash 해시한 비밀번호
+     * @param createdAt 주입된 {@link java.time.Clock}으로 얻은 가입 시각
+     */
     public Member(String email, String passwordHash, String nickname, Role role, Instant createdAt) {
         this.email = email;
         this.passwordHash = passwordHash;
@@ -58,6 +80,8 @@ public class Member {
 
     /**
      * 화면에서 사용할 프로필 이미지 주소를 교체한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code ProfileImageService.upload}.
      *
      * @param profileImgURL 서버가 저장을 끝낸 프로필 이미지 공개 주소
      */
@@ -67,6 +91,8 @@ public class Member {
 
     /**
      * 검증과 인코딩을 끝낸 새 비밀번호 해시로 교체한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AuthService.changePassword}(현재 비밀번호를 확인한 뒤).
      *
      * @param passwordHash {@code PasswordEncoder}로 만든 새 비밀번호 해시
      */

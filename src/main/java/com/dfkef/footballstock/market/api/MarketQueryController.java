@@ -19,7 +19,11 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 선수별 호가·최근 체결·차트와 현재 시장 수수료율 조회 API. */
+/**
+ * 선수별 호가·최근 체결·차트와 현재 시장 수수료율 조회 API.
+ * <p>
+ * 호가·체결·수수료는 {@code MarketQueryService}, 차트는 {@code ChartQueryService}로 위임한다.
+ */
 @RestController
 @RequiredArgsConstructor
 @Tag(name = "시장 조회", description = "선수별 호가·체결·차트와 현재 수수료율 조회")
@@ -52,6 +56,15 @@ public class MarketQueryController {
     @Operation(summary = "최근 체결 조회", description = "선수의 최근 체결 내역을 최신순으로 반환합니다.")
     public List<TradeResponse> getRecentTrades(@PathVariable long id) {
         return marketQueryService.getRecentTrades(id);
+    }
+
+    /** 시세판과 포트폴리오 미니 그래프용 상장가·최근 일봉·현재가를 한 번에 조회한다. */
+    @GetMapping("/api/players/sparklines")
+    @Operation(summary = "선수 스파크라인 조회", description = "여러 선수의 상장가·최근 확정 일봉·현재가를 시간순으로 최대 12개씩 반환합니다.")
+    public List<ChartResponse.Sparkline> getSparklines(
+            @RequestParam(name = "ids") List<Long> playerIds
+    ) {
+        return chartQueryService.getSparklines(playerIds);
     }
 
     /**

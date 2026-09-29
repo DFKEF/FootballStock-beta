@@ -18,14 +18,43 @@ public class OrderValidator {
      * 가격 밴드를 검증한다 (D16).
      * <p>
      * 지정가는 기준가(직전 체결가, 없으면 상장가)의 ±30% 이내만 접수한다.
+     * 경계값(정확히 ±30%)은 접수한다. 밴드는 {@link #priceBand}의 정수 계산을 쓴다.
+     * <b>호출하는 곳</b> — {@code OrderService.placeOrder}.
      *
      * @param price          접수하려는 지정가
      * @param referencePrice 기준가(직전 체결가 또는 상장가)
      */
     public void validatePriceBand(long price, long referencePrice) {
-        if(price < referencePrice * 0.7 || price > referencePrice * 1.3) {
+        PriceBand priceBand = priceBand(referencePrice);
+        if(price < priceBand.lowerPt() || price > priceBand.upperPt()) {
             throw new BusinessException(ErrorCode.PRICE_OUT_OF_BAND);
         }
+    }
+
+    /**
+     * 기준가의 ±30% 접수 밴드를 정수 pt로 구한다 (D16).
+     * <p>
+     * 하한은 {@code ceil(기준가 × 7 ÷ 10)}, 상한은 {@code floor(기준가 × 13 ÷ 10)}이다. 경계값은 접수한다.
+     * 주문 접수 검증과 MM·Value의 미리 계산이 같은 값을 쓰도록 이 메서드 하나로 계산한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #validatePriceBand}, {@code OrderExecutor.priceBand}.
+     *
+     * @param referencePrice 기준가(직전 체결가 또는 상장가)
+     * @return 접수 가능한 하한·상한(pt)
+     */
+    public PriceBand priceBand(long referencePrice) {
+        return new PriceBand(
+                Math.ceilDiv(Math.multiplyExact(referencePrice, 7L), 10L),
+                Math.floorDiv(Math.multiplyExact(referencePrice, 13L), 10L));
+    }
+
+    /**
+     * 주문 접수 밴드.
+     *
+     * @param lowerPt 접수 가능한 최저 지정가(pt, 포함)
+     * @param upperPt 접수 가능한 최고 지정가(pt, 포함)
+     */
+    public record PriceBand(long lowerPt, long upperPt) {
     }
 
     /**
@@ -35,6 +64,8 @@ public class OrderValidator {
      * 겹침 판정은 경계 하나 비교라 최우선가 한 건만 있으면 되고, 그 조회는
      * 호출부({@code OrderService})가 락 아래에서 해 넘긴다.
      * <p>
+     * <b>호출하는 곳</b> — {@code OrderService.placeOrder}.
+     *
      * @param side                접수하려는 주문 방향
      * @param price               접수하려는 지정가
      * @param bestOwnOppositePrice 같은 회원·같은 종목의 활성 반대 주문 중 최우선가 —

@@ -4,6 +4,9 @@ import java.time.Instant;
 
 /**
  * 커밋된 체결을 실시간 봉 집계에 전달하는 입력값.
+ * <p>
+ * <b>발행하는 곳</b> — {@code MatchingEngine.match}(체결 한 건마다, 주문 트랜잭션 안).
+ * <b>받는 곳</b> — {@code AfterCommitTradeEventListener.handle}(커밋 뒤 {@code LiveCandleAggregator}에 반영). 롤백되면 전달되지 않는다.
  *
  * @param playerId 체결된 선수 종목 ID
  * @param price 체결가(pt)

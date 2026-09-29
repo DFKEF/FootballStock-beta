@@ -14,12 +14,17 @@ import com.dfkef.footballstock.economy.dto.WeightPair;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.ReplayFixtureFile;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureFileReader;
+import com.dfkef.footballstock.feed.provider.ReplayFixtureFileNormalizer;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
 import com.dfkef.footballstock.feed.provider.ReplayMatchStatProvider;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.ReplayFixtureFileRepository;
+import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
 import com.dfkef.footballstock.feed.dto.FixtureDraft;
 import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.player.domain.CompetitionClassification;
+import com.dfkef.footballstock.player.domain.CompetitionType;
+import com.dfkef.footballstock.player.repository.CompetitionClassificationRepository;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -28,11 +33,14 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.mock.web.MockMultipartFile;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -61,6 +69,8 @@ class ReplayBasedSyncServiceTest {
     private final FixtureRosterService fixtureRosterService = mock(FixtureRosterService.class);
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ReplayFixtureFileRepository replayFixtureFileRepository = mock(ReplayFixtureFileRepository.class);
+    private final CompetitionClassificationRepository competitionClassificationRepository =
+            mock(CompetitionClassificationRepository.class);
     private final ReplayFixtureFileReader fixtureFileReader =
             new ReplayFixtureFileReader(objectMapper, replayFixtureFileRepository);
     private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
@@ -70,6 +80,7 @@ class ReplayBasedSyncServiceTest {
             replayMatchStatProvider,
             fixtureRosterService,
             fixtureFileReader,
+            competitionClassificationRepository,
             clock
     );
 
@@ -115,6 +126,89 @@ class ReplayBasedSyncServiceTest {
                 500L, 1_400L,
                 "REPLAY", FIXED_NOW
         );
+    }
+
+    @Test
+    void preparesClassifiedBundesligaFixtureByLeagueId() {
+        String fileName = "1224064.json";
+        MockMultipartFile fixtureFile = new MockMultipartFile(
+                "fixtureFile", fileName, "application/json", """
+                        {"response":[{"fixture":{"id":1224064,
+                         "date":"2024-11-09T14:30:00+00:00"},
+                         "league":{"id":78,"name":"Bundesliga"},
+                         "teams":{"home":{"id":186,"name":"FC St. Pauli"},
+                                  "away":{"id":157,"name":"Bayern München"}},
+                         "events":[],"players":[]}]}
+                        """.getBytes());
+        AtomicReference<ReplayFixtureFile> stored = new AtomicReference<>();
+        when(replayFixtureFileRepository.findByFileName(fileName))
+                .thenAnswer(invocation -> Optional.ofNullable(stored.get()));
+        when(replayFixtureFileRepository.save(any(ReplayFixtureFile.class)))
+                .thenAnswer(invocation -> {
+                    ReplayFixtureFile saved = invocation.getArgument(0);
+                    stored.set(saved);
+                    return saved;
+                });
+        Fixture fixture = mock(Fixture.class);
+        when(fixture.getId()).thenReturn(1L);
+        when(fixtureRepository.save(any(Fixture.class))).thenReturn(fixture);
+        when(fixtureWeightCalculator.calculate(13_000L, 7_000L, 1_200L))
+                .thenReturn(new WeightPair(1_500L, 500L));
+        when(competitionClassificationRepository.findById(78L))
+                .thenReturn(Optional.of(CompetitionClassification.builder()
+                        .apiFootballLeagueId(78L)
+                        .competitionType(CompetitionType.DOMESTIC_LEAGUE)
+                        .build()));
+
+        ReplayFixtureFileService uploadService = new ReplayFixtureFileService(
+                replayFixtureFileRepository, objectMapper, clock,
+                new ReplayFixtureFileNormalizer(objectMapper));
+        assertEquals(fileName, uploadService.upload(
+                fixtureFile, new OddsQuote(13_000L, 7_000L, 1_200L)));
+        assertEquals(1L, service.prepareFromFixtureFile(fileName));
+        ArgumentCaptor<Fixture> savedFixture = ArgumentCaptor.forClass(Fixture.class);
+        verify(fixtureRepository).save(savedFixture.capture());
+        assertEquals(78L, savedFixture.getValue().getExternalCompetitionId());
+        assertEquals(186L, savedFixture.getValue().getHomeExternalTeamId());
+        assertEquals(157L, savedFixture.getValue().getAwayExternalTeamId());
+        verify(fixture).snapshotOdds(13_000L, 7_000L, 1_200L,
+                1_500L, 500L, "REPLAY", FIXED_NOW);
+    }
+
+    @Test
+    void uploadedFixtureWithoutOddsUsesManualOddsWhenPrepared() throws IOException {
+        byte[] fixtureJson;
+        try (InputStream inputStream = new ClassPathResource("replay/fixture-without-odds.json")
+                .getInputStream()) {
+            fixtureJson = inputStream.readAllBytes();
+        }
+        MockMultipartFile fixtureFile = new MockMultipartFile(
+                "fixtureFile", "fixture-without-odds.json", "application/json", fixtureJson);
+        AtomicReference<ReplayFixtureFile> stored = new AtomicReference<>();
+        when(replayFixtureFileRepository.findByFileName("1208038.json"))
+                .thenAnswer(invocation -> Optional.ofNullable(stored.get()));
+        when(replayFixtureFileRepository.save(any(ReplayFixtureFile.class)))
+                .thenAnswer(invocation -> {
+                    ReplayFixtureFile saved = invocation.getArgument(0);
+                    stored.set(saved);
+                    return saved;
+                });
+        ReplayFixtureFileService uploadService = new ReplayFixtureFileService(
+                replayFixtureFileRepository, objectMapper, clock,
+                new ReplayFixtureFileNormalizer(objectMapper));
+        Fixture fixture = mock(Fixture.class);
+        when(fixture.getId()).thenReturn(1L);
+        when(fixtureRepository.save(any(Fixture.class))).thenReturn(fixture);
+        when(fixtureWeightCalculator.calculate(1_500L, 4_500L, 7_000L))
+                .thenReturn(new WeightPair(500L, 1_400L));
+
+        String fileName = uploadService.upload(fixtureFile, new OddsQuote(1_500L, 4_500L, 7_000L));
+        long fixtureId = service.prepareFromFixtureFile(fileName);
+
+        assertEquals("1208038.json", fileName);
+        assertEquals(1L, fixtureId);
+        verify(fixture).snapshotOdds(
+                1_500L, 4_500L, 7_000L, 500L, 1_400L, "REPLAY", FIXED_NOW);
     }
 
     @Test

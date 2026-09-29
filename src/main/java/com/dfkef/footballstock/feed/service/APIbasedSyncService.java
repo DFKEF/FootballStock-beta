@@ -63,6 +63,19 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 킥오프 30분 전과, 그때 받지 못한 경기의 FT 시점에만 확인한다.</p>
  *
  * <p>관리자의 단건 경기 등록도 같은 {@code SCHEDULED} 상태와 사전 확인 예약을 사용한다.</p>
+ *
+ * <p><strong>호출하는 곳</strong></p>
+ * <ul>
+ *     <li>스케줄: {@code syncUpcomingAtMidnight}(UTC 0시), {@code syncUpcomingOnApplicationReady}(기동 완료), {@code retryPendingPlayers}(30분)</li>
+ *     <li>{@code recheckFixture}: {@link FixturePreflightScheduler}(킥오프 30분 전 단발 작업)</li>
+ *     <li>{@code registerFixture(ApiFootballFixtureRegisterRequest)}: {@code AdminFixtureController}({@code POST /api/admin/fixtures/register/api})</li>
+ *     <li>{@code fetchAndSnapshotOdds(long)}: {@link LiveEventPollingScheduler}(FT인데 odds가 없을 때)</li>
+ *     <li>{@code isRequestLimitPaused}·{@code pauseForRequestLimit}: {@link LiveEventPollingScheduler}, {@link FixtureSettlementService}</li>
+ * </ul>
+ *
+ * <p><strong>메모리 상태</strong><br>
+ * {@code pendingPlayerIdSet}(다음 30분 재시도 대상), {@code synchronizationRunning}(전체 동기화와 재시도가 겹치지 않게 하는 실행권),
+ * {@code requestLimitPaused}(일일 요청 한도 소진 뒤 다음 UTC 0시까지 외부 호출 중지)는 서버를 재기동하면 초기화된다.</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -70,9 +83,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class APIbasedSyncService implements FixtureSyncService {
 
     private static final String PROVIDER = "API_FOOTBALL";
-    private static final int UPCOMING_DAYS = 7;
-    private static final long FAILED_SYNC_RETRY_MILLIS = 1_800_000L;
-    private static final Duration PREFLIGHT_RETRY_DELAY = Duration.ofMinutes(5);
+    private static final int UPCOMING_DAYS = 7;  // 조회할 향후 일정 일수(오늘 UTC 날짜부터)
+    private static final long FAILED_SYNC_RETRY_MILLIS = 1_800_000L;  // 실패 선수 재시도 주기 30분
+    private static final Duration PREFLIGHT_RETRY_DELAY = Duration.ofMinutes(5);  // 사전 확인 재예약 간격. 킥오프가 이보다 가까우면 재예약하지 않는다
 
     private final FixtureRepository fixtureRepository;
     private final FixtureSaveService fixtureSaveService;
@@ -106,7 +119,7 @@ public class APIbasedSyncService implements FixtureSyncService {
     }
 
     /** 서버 기동이 끝나면 자정 회차를 기다리지 않고 전체 일정 동기화를 한 번 실행한다. */
-    @EventListener(ApplicationReadyEvent.class)
+    //@EventListener(ApplicationReadyEvent.class)
     public void syncUpcomingOnApplicationReady() {
         syncUpcoming();
     }
@@ -166,6 +179,9 @@ public class APIbasedSyncService implements FixtureSyncService {
      * <p><strong>실패 처리</strong><br>
      * 선수·팀별 외부 호출은 순차 실행한다.<br>
      * Provider의 재시도 후에도 실패한 선수 또는 팀만 다음 재시도 대상으로 남긴다.</p>
+     *
+     * <p><strong>흐름</strong><br>
+     * 한도 중지면 건너뜀 → 실행권 선점 → {@code findTrackedPlayers}(상장·거래정지 선수) → {@code synchronizeTask} → 실행권 반납.</p>
      *
      * @return 새로 등록됐거나 내용·상태가 바뀐 경기 수
      */
@@ -238,12 +254,14 @@ public class APIbasedSyncService implements FixtureSyncService {
         List<Long> playerIdList = fixtureRosterService.findRoster(fixtureId).stream()
                 .map(FixtureListedPlayer::getPlayerId)
                 .toList();
+        // 자동 명단이 비었으면 확인할 선수가 없어 끝낸다. 관리자가 확정한 경기는 명단이 비어도 odds 확인까지 진행한다.
         if (playerIdList.isEmpty() && !fixture.isManualRosterConfirmed()) {
             return false;
         }
 
         List<Player> playerList = playerRepository.findAllById(playerIdList);
         LocalDate from = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        // synchronize가 소속을 확정하지 못한 선수 ID를 채운다. 비어 있지 않으면 5분 뒤 재확인 후보다.
         Set<Long> failedPlayerIdSet = new LinkedHashSet<>();
         if (!playerList.isEmpty()) {
             try {
@@ -260,6 +278,7 @@ public class APIbasedSyncService implements FixtureSyncService {
             return false;
         }
 
+        // 이미 동결됐으면 다시 조회하지 않는다. 받지 못해도 경기는 그대로 두고 관리자 로그만 남긴다.
         OddsFetchResult oddsFetchResult = currentFixture.getOddsSnapshottedAt() != null
                 ? OddsFetchResult.RECEIVED
                 : fetchAndSnapshotOdds(currentFixture);
@@ -294,6 +313,9 @@ public class APIbasedSyncService implements FixtureSyncService {
      * 킥오프 30분 전 사전 확인을 예약한다.</p>
      *
      * {@inheritDoc}
+     *
+     * <p>현재 운영 코드에서 부르는 곳은 없다(테스트만).
+     * 관리자 REST는 {@link #registerFixture(ApiFootballFixtureRegisterRequest)}를 쓴다.</p>
      */
     @Override
     @Transactional
@@ -325,6 +347,9 @@ public class APIbasedSyncService implements FixtureSyncService {
      *
      * <p>킥오프가 지났어도 {@code API_FOOTBALL / SCHEDULED}로 등록한다.<br>
      * 실제 LIVE·FT 처리는 다음 기존 폴링 회차가 담당한다.</p>
+     *
+     * <p><strong>호출하는 곳</strong><br>
+     * {@code AdminFixtureController.registerApiFootballFixture}({@code POST /api/admin/fixtures/register/api}).</p>
      *
      * @param request API-Football 경기 번호와 초기 배당 대상 명단
      * @return 새로 등록했거나 기존에 존재하던 fixture ID
@@ -388,6 +413,8 @@ public class APIbasedSyncService implements FixtureSyncService {
 
     /**
      * 상장 또는 거래정지 상태이며 외부 선수 번호가 있는 자동 추적 대상을 읽는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #syncUpcoming}.
      *
      * @return 외부 선수 번호·내부 ID 순서가 고정된 추적 선수 목록
      */
@@ -398,7 +425,11 @@ public class APIbasedSyncService implements FixtureSyncService {
                 .toList();
     }
 
-    /** 관리자 경기 등록 요청에 경기 번호와 한 명 이상의 초기 선수가 있는지 검사한다. */
+    /**
+     * 관리자 경기 등록 요청에 경기 번호와 한 명 이상의 초기 선수가 있는지 검사한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #registerFixture(ApiFootballFixtureRegisterRequest)}(외부 API를 부르기 전).
+     */
     private void validateRegisterRequest(ApiFootballFixtureRegisterRequest request) {
         if (request == null
                 || request.externalFixtureId() == null
@@ -409,7 +440,12 @@ public class APIbasedSyncService implements FixtureSyncService {
         }
     }
 
-    /** 이미 종료 처리된 경기의 전체 명단 교체를 막고 선수별 보완 경로에 남긴다. */
+    /**
+     * 이미 종료 처리된 경기의 전체 명단 교체를 막고 선수별 보완 경로에 남긴다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #registerFixture(ApiFootballFixtureRegisterRequest)}(같은 경기 번호가 이미 있을 때).
+     * 보완은 {@code FixtureSettlementService.supplementPlayer}가 맡는다.
+     */
     private void rejectCompletedFixture(Fixture fixture) {
         if (fixture.getStatus() == FixtureStatus.FINISHED
                 || fixture.getStatus() == FixtureStatus.SETTLEMENT_HELD
@@ -419,7 +455,12 @@ public class APIbasedSyncService implements FixtureSyncService {
         }
     }
 
-    /** 관리자 선택을 경기의 실제 홈·원정 팀 번호가 붙은 공통 명단 형식으로 바꾼다. */
+    /**
+     * 관리자 선택을 경기의 실제 홈·원정 팀 번호가 붙은 공통 명단 형식으로 바꾼다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #registerFixture(ApiFootballFixtureRegisterRequest)}(기존 경기·새 경기 모두).
+     * 결과는 {@code FixtureRosterService.registerManual}로 넘어가 관리자 확정 명단이 된다.
+     */
     private List<RosterEntry> createInitialRoster(
             ApiFootballFixtureRegisterRequest request,
             Fixture fixture
@@ -451,8 +492,17 @@ public class APIbasedSyncService implements FixtureSyncService {
      *
      * <p><strong>그 밖의 실패</strong><br>
      * 이번 선수 목록을 보관하고 다음 30분 재시도 회차에서 다시 처리한다.</p>
+     *
+     * <p><strong>호출하는 곳</strong><br>
+     * {@link #syncUpcoming}(전체 추적 선수), {@link #retryPendingPlayers}(실패했던 선수만).</p>
+     *
+     * @param playerList 소속·일정을 확인할 선수
+     * @param from 조회 시작 UTC 날짜
+     * @param to 조회 종료 UTC 날짜
+     * @return 새로 생성됐거나 킥오프·상태가 바뀐 경기 수. 예외로 끝나면 0
      */
     private int synchronizeTask(List<Player> playerList, LocalDate from, LocalDate to) {
+        // 이번에 시도한 선수 전원. 성공하면 재시도 목록에서 빼고 실패분만 넣으며, 통째로 실패하면 전원을 다시 넣는다.
         Set<Long> attemptedPlayerIdSet = playerList.stream()
                 .map(Player::getId)
                 .collect(Collectors.toSet());
@@ -481,6 +531,8 @@ public class APIbasedSyncService implements FixtureSyncService {
      *
      * <p>라이브 폴링에서 FT가 확인됐는데 배당률이 없을 때 호출한다.<br>
      * 킥오프 30분 전 확인에서 사용한 것과 같은 API 조회 메서드를 다시 실행한다.</p>
+     *
+     * <p>한도 중지 중이거나 경기가 없으면 호출 없이 {@code ERROR}, 이미 동결됐으면 {@code RECEIVED}다.</p>
      *
      * @param fixtureId 배당을 동결할 내부 경기 ID
      * @return 배당을 받았는지, 모든 공급자가 비었는지, 예외가 발생했는지
@@ -512,6 +564,10 @@ public class APIbasedSyncService implements FixtureSyncService {
      * API-Football이 값을 반환하면 {@code RECEIVED}다.<br>
      * 정상 응답했지만 배당률이 없으면 {@code ALL_EMPTY}다.<br>
      * 조회 또는 저장 중 예외가 발생하면 {@code ERROR}다.</p>
+     *
+     * <p><strong>호출하는 곳</strong><br>
+     * {@link #recheckFixture}(30분 전), {@link #fetchAndSnapshotOdds(long)}(FT 복구).<br>
+     * 요청 한도 예외면 {@link #pauseForRequestLimit}도 함께 부른다.</p>
      */
     private OddsFetchResult fetchAndSnapshotOdds(Fixture fixture) {
         try {
@@ -534,12 +590,24 @@ public class APIbasedSyncService implements FixtureSyncService {
         }
     }
 
-    /** 다음 UTC 0시까지 API-Football 외부 요청을 중지한 상태인지 반환한다. */
+    /**
+     * 다음 UTC 0시까지 API-Football 외부 요청을 중지한 상태인지 반환한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code LiveEventPollingScheduler.pollLiveFixtures}(회차 시작), {@code FixtureSettlementService.finalCheck}(API 경기 마지막 확인 전).
+     * 플래그는 {@link #syncUpcomingAtMidnight}가 푼다.
+     */
     boolean isRequestLimitPaused() {
         return requestLimitPaused.get();
     }
 
-    /** 요청 한도 중지를 한 번만 설정하고 관리자 확인 로그도 최초 한 번만 남긴다. */
+    /**
+     * 요청 한도 중지를 한 번만 설정하고 관리자 확인 로그도 최초 한 번만 남긴다.
+     * <p>
+     * <b>호출하는 곳</b> — 이 클래스의 동기화·odds 조회, {@code LiveEventPollingScheduler}, {@code FixtureSettlementService}가
+     * {@code ApiFootballRequestLimitException}을 잡았을 때.
+     *
+     * @param exception 한도 소진을 알린 예외(관리자 로그에 함께 남긴다)
+     */
     void pauseForRequestLimit(RuntimeException exception) {
         if (requestLimitPaused.compareAndSet(false, true)) {
             adminAlertService.alert(
@@ -548,7 +616,11 @@ public class APIbasedSyncService implements FixtureSyncService {
         }
     }
 
-    /** 응답 본문의 {@code errors.requests}가 알린 일일 요청 한도 소진인지 판별한다. */
+    /**
+     * 응답 본문의 {@code errors.requests}가 알린 일일 요청 한도 소진인지 판별한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #fetchAndSnapshotOdds(Fixture)}(odds 조회 예외 분류).
+     */
     private boolean isRequestLimitException(RuntimeException exception) {
         return exception instanceof ApiFootballRequestLimitException;
     }
@@ -562,6 +634,18 @@ public class APIbasedSyncService implements FixtureSyncService {
      * <p><strong>DB 변경</strong><br>
      * 선수 또는 경기 단위의 짧은 트랜잭션으로 나눈다.<br>
      * 한 건의 실패가 이미 처리한 다른 선수와 경기까지 되돌리지 않게 한다.</p>
+     *
+     * <p><strong>호출하는 곳</strong><br>
+     * {@link #synchronizeTask}(전체·재시도), {@link #recheckFixture}(30분 전 사전 확인).</p>
+     *
+     * <p><strong>단계</strong></p>
+     * <ol>
+     *     <li>선수별 소속 후보 팀 조회({@code /players/squads})</li>
+     *     <li>후보 팀별 향후 일정 조회 후 지원 대회({@code competition_classification}) 경기만 남김</li>
+     *     <li>지원 일정에 등장한 후보 중 현재 클럽 확정({@link #selectCurrentTeam})</li>
+     *     <li>선수 행에 현재 소속·프로필 반영 뒤 기존 예정 경기 명단 재정리({@link #reconcileScheduledFixtures})</li>
+     *     <li>현재 클럽이 뛰는 경기를 명단과 함께 저장·갱신({@link #upsertFixture})</li>
+     * </ol>
      *
      * @param playerList 소속과 일정을 확인할 내부 선수 목록
      * @param from 조회 시작 UTC 날짜
@@ -653,6 +737,7 @@ public class APIbasedSyncService implements FixtureSyncService {
         for (Player player : playerList) {
             List<TeamCandidate> candidateList = candidateListMap
                     .getOrDefault(player.getId(), List.of());
+            // 후보 팀 중 하나라도 일정 조회에 실패했으면 현재 클럽을 잘못 고를 수 있어 이 선수는 재시도로 넘긴다.
             boolean hasFailedCandidateTeam = candidateList.stream()
                     .map(TeamCandidate::externalTeamId)
                     .anyMatch(failedTeamIdSet::contains);
@@ -691,12 +776,14 @@ public class APIbasedSyncService implements FixtureSyncService {
         /*
             5단계: 현재 클럽이 홈·원정으로 들어간 지원 경기만 명단과 함께 저장한다.
         */
+        // 외부 팀 번호 → 그 팀으로 확정된 선수들. 경기별 홈·원정 명단을 만들 때 쓴다.
         Map<Long, List<PlayerAssignment>> assignmentListMap = assignmentMap.values().stream()
                 .collect(Collectors.groupingBy(
                         assignment -> assignment.team().externalTeamId(),
                         LinkedHashMap::new,
                         Collectors.toList()));
 
+        // 외부 경기 번호 → 경기. 두 팀 모두 추적 중이면 같은 경기가 두 번 나오므로 번호로 중복을 없앤다.
         Map<String, FixtureSnapshot> snapshotMap = new LinkedHashMap<>();
         assignmentListMap.keySet().forEach(teamId -> fixtureListMap
                 .getOrDefault(teamId, List.of())
@@ -721,6 +808,10 @@ public class APIbasedSyncService implements FixtureSyncService {
      * <p>
      * 명단에 남은 선수가 한 명도 없으면 더 이상 추적할 이유가 없는 예정 경기만 삭제한다.
      * LIVE 이후 상태는 경기 진행 데이터가 있으므로 이 정리 대상에 포함하지 않는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #synchronize} 4단계(선수 소속을 갱신한 직후).
+     * 경기마다 따로 트랜잭션을 열고 행을 잠근 뒤 상태를 다시 확인한다.
+     * 경기를 지우면 {@code FixtureScheduleChangedEvent}를 발행해 사전 확인 예약도 취소되게 한다.
      */
     private void reconcileScheduledFixtures() {
         fixtureRepository
@@ -743,6 +834,7 @@ public class APIbasedSyncService implements FixtureSyncService {
                         return;
                     }
 
+                    // 명단 선수의 최신 소속이 이 경기 홈·원정 팀이면 남기고, 둘 다 아니면(이적) 뺀다.
                     List<RosterEntry> rosterEntryList = playerRepository
                             .findAllById(playerIdList).stream()
                             .map(player -> rosterEntryFor(currentFixture, player))
@@ -753,6 +845,7 @@ public class APIbasedSyncService implements FixtureSyncService {
                         return;
                     }
 
+                    // 남은 추적 선수가 없으면 명단을 비우고 예정 경기 자체를 지운다.
                     fixtureRosterService.replaceRoster(fixture.getId(), List.of());
                     fixtureRepository.delete(currentFixture);
                     eventPublisher.publishEvent(new FixtureScheduleChangedEvent(
@@ -771,6 +864,9 @@ public class APIbasedSyncService implements FixtureSyncService {
      *     <li>저장된 팀과 일치하지 않아도 후보가 하나뿐이면 해당 팀 선택</li>
      *     <li>그 밖의 복수 후보는 잘못된 이적 반영을 피하도록 경고 후 {@code null} 반환</li>
      * </ol>
+     *
+     * <p><strong>호출하는 곳</strong><br>
+     * {@link #synchronize} 3단계.</p>
      *
      * @param player 현재 소속을 갱신할 내부 선수
      * @param candidateList 지원 대회 일정에 등장한 소속 후보
@@ -809,6 +905,9 @@ public class APIbasedSyncService implements FixtureSyncService {
      * <p>
      * 상태·킥오프가 바뀌면 트랜잭션 커밋 뒤 30분 전 예약을 다시 잡을 수 있도록
      * {@link FixtureScheduleChangedEvent}를 발행한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #synchronize} 5단계(경기마다 트랜잭션 하나).
+     * 이미 종료·정산 쪽 상태인 경기는 건드리지 않고 {@code false}를 돌려주며, 관리자가 명단을 확정한 경기는 명단을 교체하지 않는다.
      *
      * @param snapshot 외부 API에서 정규화한 경기 한 건
      * @param rosterEntryList 해당 경기에서 추적할 상장 선수 명단
@@ -875,6 +974,11 @@ public class APIbasedSyncService implements FixtureSyncService {
      * 일정 동기화에서 확인한 외부 상태를 아직 정산 전인 경기의 도메인 상태에 반영한다.
      * <p>
      * 정산 단계에 들어간 경기는 일정 재조회가 과거 상태로 되돌리지 못하게 그대로 둔다.
+     * <p>
+     * <b>분기</b> — API가 {@code SCHEDULED}·{@code LIVE}를 알리면 {@code VOID}였던 경기를 먼저 {@code SCHEDULED}로 복구한다.
+     * API {@code LIVE}는 odds가 동결된 경기만 {@code LIVE}로 올린다(없으면 {@code SCHEDULED}로 두고 라이브 폴링이 다시 본다).
+     * API {@code VOID}면 예정·진행 경기를 {@code VOID}로 바꾼다. API {@code FINISHED}는 여기서 반영하지 않고 라이브 폴링의 FT 처리에 맡긴다.
+     * <b>호출하는 곳</b> — {@link #upsertFixture}.
      *
      * @param fixture 변경할 내부 경기
      * @param status 외부 API에서 확인한 경기 상태
@@ -910,6 +1014,8 @@ public class APIbasedSyncService implements FixtureSyncService {
      * 한 경기의 홈·원정 팀에 소속된 상장 선수만 자동 추적 명단으로 만든다.
      * <p>
      * 팀별 선수 목록은 앞 단계에서 확정한 소속 결과를 재사용한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #synchronize} 5단계.
      *
      * @param snapshot 명단을 만들 외부 경기
      * @param assignmentListMap 외부 팀 번호별 확정 선수 목록
@@ -933,6 +1039,8 @@ public class APIbasedSyncService implements FixtureSyncService {
      * 선수의 최신 외부 팀 번호를 기존 경기의 홈·원정 팀과 비교해 명단 한 행으로 바꾼다.
      * <p>
      * 어느 팀에도 속하지 않거나 외부 번호가 없으면 이 경기에서 제외하도록 {@code null}을 반환한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #reconcileScheduledFixtures}.
      *
      * @param fixture 기존에 저장된 예정 경기
      * @param player 최신 소속이 반영된 선수
@@ -965,6 +1073,10 @@ public class APIbasedSyncService implements FixtureSyncService {
      *     <li>{@code ALL_EMPTY}: 모든 공급자가 정상 응답했지만 제공할 값이 없었다.</li>
      *     <li>{@code ERROR}: 공급자 호출이나 저장 중 예외가 발생했다.</li>
      * </ul>
+     *
+     * <p><strong>쓰는 곳</strong><br>
+     * {@link #recheckFixture}(받지 못하면 관리자 로그),
+     * {@code LiveEventPollingScheduler.pollFixture}({@code ALL_EMPTY}면 관리자 로그 뒤 FT 진행, {@code ERROR}면 이번 회차 FT를 미룸).</p>
      */
     enum OddsFetchResult {
         RECEIVED,

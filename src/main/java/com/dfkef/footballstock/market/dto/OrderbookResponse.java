@@ -4,6 +4,8 @@ import java.util.List;
 
 /**
  * 한 선수의 상위 N단계 매수·매도 호가 스냅샷.
+ * <p>
+ * <b>만드는 곳</b> — {@code MarketQueryService.getOrderBook}. <b>쓰는 곳</b> — {@code GET /api/players/{id}/orderbook}.
  *
  * @param bids 높은 가격부터 정렬된 매수 호가
  * @param asks 낮은 가격부터 정렬된 매도 호가

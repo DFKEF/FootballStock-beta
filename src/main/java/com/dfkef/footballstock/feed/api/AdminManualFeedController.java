@@ -22,7 +22,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 관리자가 자동 수집 대신 직접 경기 피드를 입력하는 API. */
+/**
+ * 관리자가 자동 수집 대신 직접 경기 피드를 입력하는 API({@code /api/admin/manual}).
+ * <p>
+ * 수기 경기는 등록({@code AdminFixtureController}) 뒤 이 컨트롤러로 명단·이벤트·뉴스·odds·스탯·FT를 넣는다.
+ * 배당 지급은 FT 뒤 정정 유예가 지나면 {@code FixtureSettlementScheduler}가 저장된 스탯으로 처리한다.
+ */
 @RestController
 @RequestMapping("/api/admin/manual")
 @RequiredArgsConstructor
@@ -77,6 +82,8 @@ public class AdminManualFeedController {
      * 킥오프 이후에도 입력할 수 있으며, {@code VOID}가 된 경기라면
      * 같은 트랜잭션에서 {@code SCHEDULED}로 복구해 기존 폴링이 다시 처리하게 한다.
      * 이미 저장된 odds는 덮어쓰지 않는다.
+     * <p>
+     * 위임: {@code FixtureSaveService.snapshotOddsAndRestoreVoid}(출처 키 {@code MANUAL}).
      *
      * @param fixtureId 대상 경기 ID
      * @param odds      홈 승·무승부·원정 승 odds
@@ -90,6 +97,8 @@ public class AdminManualFeedController {
 
     /**
      * 경기 선수 전원의 스탯을 수기로 입력한다.
+     * <p>
+     * 위임: {@code ManualMatchStatProvider.submitStats} — 배당 입력 저장과 봇 평점 공급을 함께 한다.
      *
      * @param fixtureId 대상 경기 ID
      * @param snapshot  수기 평점 스냅샷 ID와 결장자를 포함한 선수별 스탯
@@ -105,6 +114,9 @@ public class AdminManualFeedController {
 
     /**
      * 경기의 배당 대상 상장 선수 명단을 수기로 등록한다.
+     * <p>
+     * 위임: {@code FixtureRosterService.registerManual} — 기존 명단을 통째로 교체하고 {@code manualRosterConfirmed}를 켠다.
+     * 종료·정산 쪽 상태인 경기는 거절한다.
      *
      * @param fixtureId 대상 경기 ID
      * @param entryList 선수 외부 번호와 홈·원정 선택. 팀 번호는 Fixture에서 결정한다
@@ -123,6 +135,8 @@ public class AdminManualFeedController {
      * <p>
      * {@link EventIngestService#onFullTime}으로 위임한다.
      * 배당락 기준 시각이 이 호출의 커밋 시각이 된다.
+     * <p>
+     * 이어서 {@code ManualMatchStatProvider.markFixtureClosing}으로 봇 평점 메모리를 5분 뒤 정리하도록 표시한다.
      *
      * @param fixtureId 종료를 선언할 경기 ID
      */

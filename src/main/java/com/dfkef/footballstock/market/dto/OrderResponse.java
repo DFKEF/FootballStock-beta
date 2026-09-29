@@ -4,6 +4,8 @@ import java.time.Instant;
 
 /**
  * 주문 내역 화면에 필요한 주문·선수 정보를 한 번에 반환한다.
+ * <p>
+ * <b>만드는 곳</b> — {@code OrderService.toOrderResponse}. <b>쓰는 곳</b> — {@code OrderController}의 모든 주문 응답.
  *
  * @param orderId 주문 ID
  * @param playerId 주문한 선수 ID

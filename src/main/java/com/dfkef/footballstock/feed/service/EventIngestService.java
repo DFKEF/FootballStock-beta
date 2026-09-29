@@ -25,6 +25,13 @@ import org.springframework.transaction.annotation.Transactional;
  * 선수 이벤트는 중복과 정정 관계를 처리해 타임라인에 저장한다. 경기 종료 신호는
  * {@code FINISHED} 전이와 선수별 보유량 스냅샷 생성까지만 수행한다. 실제 배당 지급은
  * 정정 유예가 지난 뒤 {@link FixtureSettlementService}가 담당한다.
+ * <p>
+ * <b>호출하는 곳</b>
+ * <ul>
+ *   <li>{@code ingest}: {@code ApiFootballEventProvider}, {@code ReplayProvider.tick}, {@code ManualProvider}</li>
+ *   <li>{@code onFullTime}: {@code LiveEventPollingScheduler.pollFixture}(API FT), {@code ReplayProvider.tick}(재생 끝),
+ *       {@code AdminManualFeedController.finishFixture}(수기 FT)</li>
+ * </ul>
  */
 @Slf4j
 @Service
@@ -74,6 +81,7 @@ public class EventIngestService {
          */
         int version = 1;
 
+        // 정정 대상을 찾지 못하면(아직 저장 전이거나 키가 다름) 연결 없이 version 1로 저장한다.
         PlayerMatchEvent superEvent = event.supersedesExternalEventId() == null
                 ? null
                 : eventRepository.findByProviderAndExternalEventId(

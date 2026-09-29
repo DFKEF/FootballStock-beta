@@ -29,6 +29,9 @@ import lombok.NoArgsConstructor;
  *       UTC 자정으로 직접 정했다 (서머타임·리전 무관)</li>
  * </ul>
  * 집계·보관 규칙은 {@link com.dfkef.footballstock.market.service.CandleAggregator} 참고.
+ * <p>
+ * <b>만드는 곳</b> — {@code CandleAggregator}(매분 UPSERT, 매일 보관 기간이 지난 짧은 봉 삭제).
+ * <b>읽는 곳</b> — {@code ChartQueryService}(차트), {@code PlayerService}(가장 최근 확정 일봉 종가 = 전일 종가).
  */
 @Entity
 @Getter

@@ -7,6 +7,9 @@ import com.dfkef.footballstock.bot.dto.BotSnapshotData.AssetSnapshot;
 import com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot;
 import com.dfkef.footballstock.bot.dto.OrderIntent;
 import com.dfkef.footballstock.bot.repository.BotConfigRepository;
+import com.dfkef.footballstock.bot.repository.MarketMakerStateRepository;
+import com.dfkef.footballstock.bot.service.ValueTradingCycleService;
+import com.dfkef.footballstock.bot.dto.ValueForecastData.Forecast;
 import com.dfkef.footballstock.bot.strategy.BotStrategy;
 import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
 import com.dfkef.footballstock.bot.strategy.MomentumStrategy;
@@ -19,6 +22,9 @@ import com.dfkef.footballstock.market.service.OrderService;
 import com.dfkef.footballstock.player.domain.BotIntensity;
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -31,9 +37,14 @@ import org.springframework.stereotype.Component;
  * 별도 스레드를 띄우거나 {@code sleep}하지 않는다. 반응 지연은 스레드가 아니라
  * {@link BotContextFactory}의 데이터 필터로 구현한다 (D31).
  * <p>
+ * 지속 주문을 관리하는 MM·VALUE도 {@link BotStrategy} 진입점으로 실행한다.
+ * 두 전략의 주문은 틱마다 전부 취소하지 않는다.
+ * <p>
  * 주문 위생 규칙: cancel-replace 방식(<b>취소가 항상 먼저</b>, {@link #tick()} 참조),
  * TTL 60초, 선수·방향별 활성 주문은 3건 이하로 유지한다 — 지키지 않으면 예약
  * 자산이 무한히 잠긴다.
+ * <p>
+ * <b>호출하는 곳</b> — Spring 스케줄러만 {@link #tick()}을 부른다(기동 3초 뒤부터, 이전 틱이 끝나고 5초마다).
  */
 @Slf4j
 @Component
@@ -63,6 +74,8 @@ public class BotEngine {
     private final MomentumStrategy momentumStrategy;
     private final PanicStrategy panicStrategy;
     private final MarketMakerStrategy marketMakerStrategy;
+    private final MarketMakerStateRepository marketMakerStateRepository;
+    private final ValueTradingCycleService valueTradingCycleService;
     private final Clock clock;
 
     /** 순회 시작점 회전에만 쓰는 유일한 가변 상태 — 매 틱 한 칸씩 결정론적으로 옮긴다. */
@@ -125,11 +138,53 @@ public class BotEngine {
                 hasLowIntensityBot ? marketConfigService.getLong(LOW_QUANTITY_PERCENT) : HIGH_QUANTITY_PERCENT;
 
         /*
+            3-1단계: 지속 주문 상태를 이번 틱에 한 번 확인한다.
+                  MM 호가와 VALUE 회차 주문은 틱마다 전부 취소하지 않는다
+         */
+        // 수량 기반 MM 상태가 있는 종목 ID. 이 종목의 MM 봇은 지속 호가 흐름을 탄다.
+        Set<Long> ladderPlayerIdSet = marketMakerStateRepository.findAllById(activeBots.stream()
+                        .map(bot -> bot.getPlayer().getId()).distinct().toList())
+                .stream()
+                .map(state -> state.getPlayerId())
+                .collect(Collectors.toSet());
+        Map<Long, Forecast> valueForecastMap = valueTradingCycleService.loadForecasts(activeBots);
+
+        /*
             4단계: 봇마다 취소, 은퇴 판정, 컨텍스트 생성, 평가, 제출 순서로 한 바퀴 순회한다.
          */
         for (int i = 0; i < n; i++) {
             BotConfig bot = activeBots.get((start + i) % n);
             BotIntensity intensity = bot.getPlayer().getBotIntensity();
+
+            Forecast valueForecast = valueForecastMap.get(bot.getBotId());
+            boolean hasLadderState = ladderPlayerIdSet.contains(bot.getPlayer().getId());
+            // MM 상태도 Value 전망도 없는 OFF 봇은 전략을 풀 필요 없이 여기서 취소하고 넘긴다. 나머지 OFF는 아래 흐름이 처리한다.
+            if (intensity == BotIntensity.OFF && !hasLadderState && valueForecast == null) {
+                orderService.cancelActiveOrders(bot.getBotId(), bot.getPlayer().getId());
+                continue;
+            }
+
+            BotStrategy strategy = resolveStrategy(bot);
+            if (strategy.managesOrders(hasLadderState, valueForecast)) {
+                try {
+                    // MM 지속 호가는 LOW 정책을 적용하지 않는다. Value 회차는 기존 LOW 정책을 유지한다.
+                    if (valueForecast != null && intensity == BotIntensity.LOW && isDrained(bot, sharedSnapshot)) {
+                        strategy.retire(bot);
+                        log.info("bot retired. botId={} playerId={}", bot.getBotId(), bot.getPlayer().getId());
+                        continue;
+                    }
+                    if (valueForecast != null && intensity == BotIntensity.LOW
+                            && !isSampledTick(bot, currentTick, lowTickDivisor)) {
+                        continue;
+                    }
+                    strategy.manageOrders(bot, valueForecast,
+                            intensity == BotIntensity.LOW ? lowQuantityPercent : HIGH_QUANTITY_PERCENT);
+                } catch (RuntimeException exception) {
+                    log.warn("managed bot tick failed. botId={} playerId={}",
+                            bot.getBotId(), bot.getPlayer().getId(), exception);
+                }
+                continue;
+            }
 
             /*
                 취소가 먼저다 — 순서가 뒤집히면 호가가 깜빡인다.
@@ -170,7 +225,6 @@ public class BotEngine {
                 전략 해석 실패는 격리하지 않는다 — 설정이 잘못된 것이라 조용히 넘기면
                 그 봇이 영영 돌지 않는 것을 아무도 모른다
              */
-            BotStrategy strategy = resolveStrategy(bot);
             long quantityPercent =
                     intensity == BotIntensity.LOW ? lowQuantityPercent : HIGH_QUANTITY_PERCENT;
 
@@ -198,8 +252,13 @@ public class BotEngine {
                     }
 
                     try {
-                        orderService.placeOrder(bot.getBotId(),
-                                new OrderRequest(intent.playerId(), intent.side(), intent.price(), quantity));
+                        OrderRequest request = new OrderRequest(
+                                intent.playerId(), intent.side(), intent.price(), quantity);
+                        if ("MM".equals(bot.getStrategy())) {
+                            orderService.placePostOnlyOrder(bot.getBotId(), request);
+                        } else {
+                            orderService.placeOrder(bot.getBotId(), request);
+                        }
                     } catch (BusinessException exception) {
                         log.warn("bot order rejected. botId={} playerId={} errorCode={}",
                                 bot.getBotId(), intent.playerId(), exception.getErrorCode());

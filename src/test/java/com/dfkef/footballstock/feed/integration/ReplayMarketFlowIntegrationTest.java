@@ -41,6 +41,7 @@ import com.dfkef.footballstock.feed.provider.ApiFootballMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
 import com.dfkef.footballstock.feed.provider.ReplayMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.ReplayProvider;
+import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
 import com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.repository.PlayerMatchEventRepository;
@@ -140,7 +141,7 @@ import tools.jackson.databind.ObjectMapper;
  *   <li>주문·체결 — 봇이 이벤트에 반응해 유저와 같은 주문 경로로 체결된다 (D9)
  *   <li>VAR — 취소 이벤트가 원본 득점을 덮어 활성 이벤트에서 사라진다
  *   <li>FT — 보유 스냅샷이 확정되고 최종 스탯이 저장된다 (D23/D45)
- *   <li>배당 — 정정 유예가 지난 뒤 {@code S × D × w}가 지급되고 원장이 맞아떨어진다
+ *   <li>배당 — 정정 유예가 지난 뒤 {@code S × D × w}가 지급되고 거래 기록이 맞아떨어진다
  * </ol>
  * 리플레이는 결정론이어야 하므로 (D31) 시계를 테스트가 직접 밀고 스케줄러 틱도 직접 호출한다.
  * 경기 1분이 실제 10초가 되도록 6배속으로 재생하기 때문에, 봇 반응 대기 60초는 경기 6분에 해당한다 —
@@ -352,7 +353,10 @@ class ReplayMarketFlowIntegrationTest {
             2단계: 픽스처 파일을 업로드로 보관하고 그 파일로 경기를 등록한다.
                   파일에 구워진 odds가 홈·원정 난이도 w로 동결되어야 배당까지 갈 수 있다 (D36)
          */
-        String storedFixtureFileName = replayFixtureFileService.upload(replayFixtureUpload());
+        String storedFixtureFileName = replayFixtureFileService.upload(
+                replayFixtureUpload(),
+                new OddsQuote(1_500, 4_500, 7_000)
+        );
         long fixtureId = replayBasedSyncService.prepareFromFixtureFile(storedFixtureFileName);
         Fixture registeredFixture = fixtureRepository.findById(fixtureId).orElseThrow();
 
@@ -521,7 +525,7 @@ class ReplayMarketFlowIntegrationTest {
         );
 
         /*
-            10단계: 상장부터 배당까지 쌓인 원장이 실제 자산과 어긋나지 않는지 재생 검증한다.
+            10단계: 상장부터 배당까지 쌓인 거래 기록이 실제 자산과 어긋나지 않는지 재생 검증한다.
          */
         IntegrityReport report = replayVerifier.verify();
         assertTrue(report.consistent(), () -> "mismatches=" + report.mismatches());
@@ -617,10 +621,12 @@ class ReplayMarketFlowIntegrationTest {
         );
         jdbcTemplate.update(
                 """
-                INSERT INTO league_strength_snapshot
-                    (source, league_id, source_as_of_date, league_rank,
-                     raw_source_score_milli, strength_multiplier_milli, fetched_at)
-                VALUES ('OPTA', ?, ?, 1, 92000, 1000, ?)
+                INSERT INTO league_ranking_support_snapshot
+                    (source, league_id, source_as_of_date, opta_rank, country_name, league_name,
+                     opta_overall_rating_milli, strength_multiplier_milli,
+                     players_statistics, fixtures_players_statistics, fetched_at)
+                VALUES ('OPTA', ?, ?, 1, 'England', 'Premier League',
+                        92000, 1000, TRUE, TRUE, ?)
                 """,
                 LEAGUE_ID,
                 java.sql.Date.valueOf(STRENGTH_DATE),
@@ -655,7 +661,7 @@ class ReplayMarketFlowIntegrationTest {
                 "fixture",
                 "player",
                 "team",
-                "league_strength_snapshot",
+                "league_ranking_support_snapshot",
                 "competition_classification",
                 "competition",
                 "member",

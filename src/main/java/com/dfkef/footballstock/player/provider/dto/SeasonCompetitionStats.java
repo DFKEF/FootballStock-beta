@@ -17,6 +17,9 @@ package com.dfkef.footballstock.player.provider.dto;
  * 이 순서가 뒤집히면 제외될 조각의 결측이 상장을 막는다 — 케인 2023/24 토트넘
  * 프리시즌 조각이 {@code appearances=3, rating=null}이라 실제로 그렇게 된다.
  * 그래서 {@code avgRatingMilli}가 {@code Integer}다.
+ * <p>
+ * <b>만드는 곳</b> — {@code ApiFootballPlayerStatsProvider.fetchSeasonStats}, {@code ManualPlayerDataProvider}(수동 상장).
+ * <br><b>쓰는 곳</b> — {@code ListingService}(조각 필터·분모 팀 판정), {@code StatScoreCalculator.seasonAggregateMilli}(시즌 ΣS 근사).
  *
  * @param teamId         API-Football {@code team.id} — {@code team.national} 조회와
  *                       소속 구간 판정의 키

@@ -12,6 +12,8 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
 
     /**
      * 한 경기·선수의 배당 결과가 이미 생성됐는지 확인한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code DividendService.settle}(첫머리 중복 정산 확인), {@code DividendService.isPlayerSettled}.
      *
      * @param fixtureId 내부 경기 ID
      * @param playerId 내부 선수 ID
@@ -21,6 +23,10 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
 
     /**
      * VALUE 봇의 E[s] 계산에 쓸 정산 경기 관측 이력을 선수·경기 시간 순으로 읽는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code BotContextFactory}(틱 시작 스냅샷). 결과를 순서대로 접어(fold) 선수별 기대치를 만든다.
+     * <br>{@code CASE stat.team_side}로 그 선수 팀 쪽의 난이도 w만 고른다 — 한 경기에 홈·원정 w가 둘 다 있기 때문이다.
+     * 정렬은 (선수, 킥오프, 배당 ID) — EWMA는 순서가 결과를 바꾸므로 정산 순서가 아니라 경기 순서로 고정한다.
      *
      * @param playerIdList 기대치를 계산할 내부 선수 ID 목록
      * @param now 이 시각까지 정산된 배당만 포함하는 틱 기준 시각
@@ -52,6 +58,8 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
 
     /**
      * 선수 상세 화면에 표시할 경기별 확정 배당 이력을 최신 경기부터 조회한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code PlayerService}(선수 상세·기간별 배당 조회).
      *
      * @param playerId 조회할 내부 선수 ID
      * @return 대회·상대 팀·스탯 점수·주당 배당을 포함한 경기별 이력

@@ -9,12 +9,24 @@ import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerStatus;
+import com.dfkef.footballstock.player.domain.BotIntensity;
+import com.dfkef.footballstock.player.domain.Team;
+import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.player.dto.PlayerResponse;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
+import com.dfkef.footballstock.player.repository.TeamRepository;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.PageRequest;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -43,6 +55,20 @@ class PlayerServiceTest {
         when(player.getTotalShares()).thenReturn(totalShares);
         when(player.getStatus()).thenReturn(PlayerStatus.LISTED);
         return player;
+    }
+
+    @Test
+    void adminInfoIncludesExternalIdAndBotIntensity() {
+        Player player = mockPlayer(1L, "Erling Haaland", 20_000L, 10_000L);
+        when(player.getExternalPlayerId()).thenReturn(276L);
+        when(player.getBotIntensity()).thenReturn(BotIntensity.LOW);
+        when(playerRepository.findAll(Sort.by("id"))).thenReturn(List.of(player));
+
+        var info = service.getAdminPlayerInfo();
+
+        assertEquals(276L, info.getFirst().externalPlayerId());
+        assertEquals("LOW", info.getFirst().botIntensity());
+        assertEquals("LISTED", info.getFirst().player().status());
     }
 
     @Test
@@ -114,6 +140,78 @@ class PlayerServiceTest {
         assertEquals("Erling Haaland", response.name());
         assertEquals(20_000L, response.lastPricePt());
         assertEquals(200L, response.marketCapEurM());
+    }
+
+    @Test
+    @DisplayName("선수 응답에 현재 팀 카탈로그의 로고 URL을 포함한다")
+    void includesCurrentTeamLogo() {
+        Player player = mockPlayer(1L, "Erling Haaland", 20_000L, 10_000L);
+        when(player.getExternalTeamId()).thenReturn(50L);
+        Team team = mock(Team.class);
+        when(team.getApiFootballTeamId()).thenReturn(50L);
+        when(team.getLogoImgUrl()).thenReturn("https://example.com/city.png");
+        TeamRepository teamRepository = mock(TeamRepository.class);
+        when(playerRepository.findById(1L)).thenReturn(Optional.of(player));
+        when(teamRepository.findAllById(List.of(50L))).thenReturn(List.of(team));
+        PlayerService playerService = new PlayerService(
+                playerRepository, tradeRepository, null, null, null,
+                teamRepository, null, Clock.systemUTC());
+
+        PlayerResponse response = playerService.getPlayer(1L);
+
+        assertEquals("https://example.com/city.png", response.teamLogoUrl());
+    }
+
+    @Test
+    @DisplayName("외부 팀 번호 확정 전에도 정확히 같은 팀 이름의 로고를 반환한다")
+    void includesTeamLogoBeforeExternalTeamIdIsAssigned() {
+        Player player = mockPlayer(1L, "Harry Kane", 9_000L, 10_000L);
+        when(player.getTeam()).thenReturn("Bayern München");
+        Team team = mock(Team.class);
+        when(team.getName()).thenReturn("Bayern München");
+        when(team.getLogoImgUrl()).thenReturn("https://media.api-sports.io/football/teams/157.png");
+        TeamRepository teamRepository = mock(TeamRepository.class);
+        when(playerRepository.findById(1L)).thenReturn(Optional.of(player));
+        when(teamRepository.findAllByNameIn(List.of("Bayern München"))).thenReturn(List.of(team));
+        PlayerService playerService = new PlayerService(
+                playerRepository, tradeRepository, null, null, null,
+                teamRepository, null, Clock.systemUTC());
+
+        PlayerResponse response = playerService.getPlayer(1L);
+
+        assertEquals("https://media.api-sports.io/football/teams/157.png", response.teamLogoUrl());
+    }
+
+    @Test
+    @DisplayName("선수의 가장 가까운 예정 경기를 홈·원정과 상대 팀으로 반환한다")
+    void getsNextFixture() {
+        Instant kickoffAt = Instant.parse("2026-09-24T12:00:00Z");
+        FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+        FixtureRepository.NextFixtureRow fixture = mock(FixtureRepository.NextFixtureRow.class);
+        Fixture fixtureInfo = mock(Fixture.class);
+        when(playerRepository.existsById(1L)).thenReturn(true);
+        when(fixture.getFixture()).thenReturn(fixtureInfo);
+        when(fixture.getSide()).thenReturn(MatchSide.HOME);
+        when(fixtureInfo.getCompetition()).thenReturn("Premier League");
+        when(fixtureInfo.getAwayTeam()).thenReturn("Arsenal");
+        when(fixtureInfo.getKickoffAt()).thenReturn(kickoffAt);
+        when(fixtureRepository.findNextFixtures(
+                1L,
+                FixtureStatus.SCHEDULED,
+                Instant.parse("2026-09-23T00:00:00Z"),
+                PageRequest.of(0, 1)))
+                .thenReturn(List.of(fixture));
+        PlayerService playerService = new PlayerService(
+                playerRepository, tradeRepository, null, null, fixtureRepository,
+                null, null,
+                Clock.fixed(Instant.parse("2026-09-23T00:00:00Z"), ZoneOffset.UTC));
+
+        PlayerResponse.NextFixture response = playerService.getNextFixture(1L);
+
+        assertEquals("Premier League", response.competition());
+        assertEquals("HOME", response.side());
+        assertEquals("Arsenal", response.opponentTeam());
+        assertEquals(kickoffAt, response.kickoffAt());
     }
 
     @Test

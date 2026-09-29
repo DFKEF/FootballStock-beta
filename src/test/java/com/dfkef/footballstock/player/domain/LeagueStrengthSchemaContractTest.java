@@ -30,22 +30,26 @@ class LeagueStrengthSchemaContractTest {
 
         assertTrue(migration.contains("CREATE TABLE competition"));
         assertTrue(migration.contains("api_football_league_id BIGINT"));
+        assertTrue(migration.contains("listing_supported      BOOLEAN      NOT NULL"));
+        assertTrue(migration.contains("fixture_supported      BOOLEAN      NOT NULL"));
         assertTrue(migration.contains("CREATE TABLE competition_classification"));
         assertTrue(migration.contains(
                 "FOREIGN KEY (api_football_league_id) REFERENCES competition (api_football_league_id)"));
 
+        assertTrue(migration.contains("CREATE TABLE league_strength_snapshot"));
         assertTrue(migration.contains("league_id"));
         assertTrue(migration.contains("league_rank"));
         assertTrue(migration.contains("raw_source_score_milli"));
+        assertTrue(migration.contains("strength_multiplier_milli"));
         assertTrue(migration.contains("source_as_of_date"));
         assertTrue(migration.contains(
                 "UNIQUE KEY uk_league_strength_snapshot (source, league_id, source_as_of_date)"));
         assertTrue(migration.contains(
                 "FOREIGN KEY (league_id) REFERENCES competition (api_football_league_id)"));
 
-        assertFalse(migration.contains("association_name"));
-        assertFalse(migration.contains("raw_coefficient_milli"));
-        assertFalse(migration.contains("listing_year"));
+        assertFalse(migration.contains("league_ranking_support_snapshot"));
+        assertFalse(migration.contains("opta_overall_rating_milli"));
+        assertFalse(migration.contains("fixtures_players_statistics"));
     }
 
     @Test
@@ -58,10 +62,10 @@ class LeagueStrengthSchemaContractTest {
         assertField("sourceAsOfDate", LocalDate.class);
         assertField("fetchedAt", Instant.class);
 
-        assertNoField("baseYear");
-        assertNoField("associationName");
-        assertNoField("rawCoefficientMilli");
-        assertNoField("listingYear");
+        assertNoField("countryName");
+        assertNoField("leagueName");
+        assertNoField("playersStatistics");
+        assertNoField("fixturesPlayersStatistics");
 
         Table table = LeagueStrengthSnapshot.class.getAnnotation(Table.class);
         assertNotNull(table);
@@ -71,7 +75,7 @@ class LeagueStrengthSchemaContractTest {
     }
 
     @Test
-    void repositoryLooksUpLatestVintageThenLeague() throws Exception {
+    void repositoryLooksUpLatestVintageThenLeagueAndChecksReferences() throws Exception {
         Method latestVintage = LeagueStrengthSnapshotRepository.class.getMethod(
                 "findLatestSourceAsOfDate",
                 String.class);
@@ -83,6 +87,9 @@ class LeagueStrengthSchemaContractTest {
                 LocalDate.class,
                 long.class);
         assertTrue(Optional.class.isAssignableFrom(withinVintage.getReturnType()));
+        assertTrue(boolean.class.equals(LeagueStrengthSnapshotRepository.class
+                .getMethod("existsByLeagueId", long.class)
+                .getReturnType()));
     }
 
     private static void assertField(String name, Class<?> type) throws Exception {

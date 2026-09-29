@@ -19,6 +19,9 @@ import java.util.List;
  * 반환값은 별도 계산용 레코드로 복사하지 않고
  * {@code StatScoreCalculator.seasonAggregateMilli}에 그대로 들어간다.
  * Provider는 선수 스탯만 책임지며, 대회 분류와 리그 강도 적용은 상장 경로의 책임이다.
+ * <p>
+ * <b>구현체</b> — {@code ApiFootballPlayerStatsProvider}(기본), {@code ManualPlayerDataProvider}(개발자 모드 수동 상장).
+ * <br><b>호출하는 곳</b> — {@code ListingService.listPlayer}.
  */
 public interface PlayerSeasonStatsProvider {
 

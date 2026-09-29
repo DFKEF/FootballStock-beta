@@ -7,7 +7,13 @@ import com.dfkef.footballstock.market.dto.TradeResponse;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.OrderRepository.OrderBookLevel;
 import com.dfkef.footballstock.market.repository.TradeRepository;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,6 +31,8 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li>{@link TradeRepository}: 선수별 최근 체결 조회</li>
  *   <li>{@link MarketConfigService}: 현재 주문 수수료율 조회</li>
  * </ul>
+ * <p>
+ * <b>호출하는 곳</b> — {@code MarketQueryController}, {@code AdminPlayerController}.
  */
 @Service
 @RequiredArgsConstructor
@@ -33,6 +41,24 @@ public class MarketQueryService {
     private final OrderRepository orderRepository;
     private final TradeRepository tradeRepository;
     private final MarketConfigService marketConfigService;
+    private final Clock clock;
+
+    /** UTC 오늘의 선수별 체결 수량을 조회한다. */
+    @Transactional(readOnly = true)
+    public Map<Long, Long> getTodayVolumes(List<Long> playerIdList) {
+        if (playerIdList.isEmpty()) {
+            return Map.of();
+        }
+
+        Instant from = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC)
+                .atStartOfDay(ZoneOffset.UTC).toInstant();
+        Instant to = from.plusSeconds(86_400);
+        return tradeRepository.findVolumeByPlayerIdInAndExecutedAtBetween(playerIdList, from, to)
+                .stream()
+                .collect(Collectors.toMap(
+                        TradeRepository.PlayerVolume::getPlayerId,
+                        TradeRepository.PlayerVolume::getVolume));
+    }
 
     /**
      * 현재 주문에 적용할 수수료율을 조회한다.

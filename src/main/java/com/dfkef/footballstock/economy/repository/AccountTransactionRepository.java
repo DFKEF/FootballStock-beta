@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.economy.repository;
 
 import com.dfkef.footballstock.economy.domain.AccountTransaction;
+import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
 import java.time.Instant;
 import java.util.List;
@@ -8,15 +9,36 @@ import java.util.Set;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 
-/** 회원의 잔액 변동 원장과 화면용 집계 결과를 조회하는 저장소. */
+/**
+ * {@link AccountTransaction} 저장소 — 회원 계좌 거래 기록 조회와 화면·리더보드용 집계.
+ * <p>
+ * 저장은 {@code AccountTransactionService.record}의 {@code saveAll}로만 한다. 재생 검사기는 기본 {@code findAll}로 전부 읽는다.
+ */
 public interface AccountTransactionRepository extends JpaRepository<AccountTransaction, Long> {
 
+    /** 국고 계좌의 선수별 주식 변동 합계. */
+    @Query("""
+            select entry.player.id as playerId, sum(entry.shareDelta) as shares
+            from AccountTransaction entry
+            where entry.accountType = :accountType
+              and entry.player.id in :playerIdList
+            group by entry.player.id
+            """)
+    List<TreasuryShares> findShareBalanceByAccountTypeAndPlayerIdIn(
+            AccountType accountType, List<Long> playerIdList);
+
+    interface TreasuryShares {
+        Long getPlayerId();
+        Long getShares();
+    }
+
     /**
-     * 회원의 계좌 원장을 최신순으로 조회한다.
-     * 선수 참조는 응답 변환에서 사용하므로 같은 쿼리에서 함께 읽는다.
+     * 회원의 거래 기록을 최신순으로 조회한다. 선수 참조는 응답 변환에서 쓰므로 같은 쿼리에서 함께 읽는다.
+     * <p>
+     * 현재 운영 코드에서 호출하는 곳은 없다(조회 API는 {@link #findMyTransactions}를 쓴다).
      *
      * @param memberId 조회할 회원 ID
-     * @return 최신순 계좌 원장
+     * @return 최신순 거래 기록
      */
     @Query("""
             SELECT accountEntry
@@ -28,12 +50,13 @@ public interface AccountTransactionRepository extends JpaRepository<AccountTrans
     List<AccountTransaction> findByMemberIdOrderByIdDesc(long memberId);
 
     /**
-     * 회원의 계좌 원장 중 지정한 사건 종류만 최신순으로 조회한다.
-     * 선수 참조는 응답 변환에서 사용하므로 같은 쿼리에서 함께 읽는다.
+     * 회원의 거래 기록 중 지정한 사건 종류만 최신순으로 조회한다. 선수 참조를 같은 쿼리에서 함께 읽는다.
+     * <p>
+     * 현재 운영 코드에서 호출하는 곳은 없다.
      *
      * @param memberId 조회할 회원 ID
      * @param reason 조회할 사건 종류
-     * @return 지정한 사건 종류의 최신순 계좌 원장
+     * @return 지정한 사건 종류의 최신순 거래 기록
      */
     @Query("""
             SELECT accountEntry
@@ -49,17 +72,19 @@ public interface AccountTransactionRepository extends JpaRepository<AccountTrans
     );
 
     /**
-     * 회원의 계좌 원장을 사건 종류·현금 방향·시각 범위로 조회한다.
+     * 회원의 거래 기록을 사건 종류·현금 방향·시각 범위로 조회한다.
      * <p>
-     * {@code cashDirection}은 {@code 1=입금}, {@code -1=출금}, {@code 0=전체}다.
-     * 시간 범위는 시작 포함·종료 미포함으로 받아 날짜 경계의 중복과 누락을 막는다.
+     * {@code cashDirection}은 {@code 1=입금}, {@code -1=출금}, {@code 0=전체}다. {@code reason}·시각 파라미터가 {@code null}이면
+     * 그 조건을 끈다({@code :x IS NULL OR ...}). 시간 범위는 시작 포함·종료 미포함으로 받아 날짜 경계의 중복과 누락을 막는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AccountTransactionService.getMyTransactions}.
      *
      * @param memberId 조회할 회원 ID
      * @param reason 사건 종류, 제한하지 않으면 {@code null}
      * @param cashDirection 현금 방향
      * @param fromInclusive 조회 시작 시각(포함), 제한하지 않으면 {@code null}
      * @param toExclusive 조회 종료 시각(미포함), 제한하지 않으면 {@code null}
-     * @return 조건에 맞는 최신순 계좌 원장
+     * @return 조건에 맞는 최신순 거래 기록
      */
     @Query("""
             SELECT accountEntry
@@ -83,15 +108,16 @@ public interface AccountTransactionRepository extends JpaRepository<AccountTrans
     );
 
     /**
-     * 지정 기간에 회원별로 들어온 외부 순지급액을 합산한다.
-     * {@code SEED}와 {@code DAILY_BONUS}의 USER 원장만 전달하면 리더보드 분자에서
-     * 제외할 금액이 된다.
+     * 지정 기간에 회원별로 받은 외부 지급액(시드·보너스 등)을 합산한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code LeaderboardService}. {@code SEED}·{@code DAILY_BONUS}를 넘기면 "오늘 수익률" 분자에서 빼야 할 금액이 된다.
+     * 회원 ID로 거르므로 시스템 계좌 행(회원 없음)은 자연히 빠진다.
      *
      * @param memberIdList 집계할 회원 ID
      * @param reasonSet 외부 지급으로 분류할 사건 종류
      * @param fromInclusive 집계 시작 시각(포함)
      * @param toExclusive 집계 종료 시각(미포함)
-     * @return 원장 행이 존재하는 회원별 현금 증감 합계
+     * @return 거래 기록이 있는 회원별 현금 증감 합계(기록이 없는 회원은 행이 없다)
      */
     @Query("""
             SELECT accountEntry.member.id AS memberId,
@@ -112,6 +138,8 @@ public interface AccountTransactionRepository extends JpaRepository<AccountTrans
 
     /**
      * 회원이 지정 선수별로 실제 지급받은 배당금 누계를 조회한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code HoldingQueryService}(보유 종목별 누적 배당 표시). 엔티티를 읽지 않는 네이티브 집계 쿼리다.
      *
      * @param memberId 조회할 회원 ID
      * @param playerIdList 누적 배당을 묶어 볼 내부 선수 ID 목록
@@ -132,7 +160,7 @@ public interface AccountTransactionRepository extends JpaRepository<AccountTrans
             List<Long> playerIdList
     );
 
-    /** 회원의 선수별 누적 배당 집계 한 행. */
+    /** 회원의 선수별 누적 배당 집계 한 행. 엔티티가 아니라 쿼리 결과 모양만 정한 인터페이스다. */
     interface CumulativeDividend {
 
         /**
@@ -150,7 +178,7 @@ public interface AccountTransactionRepository extends JpaRepository<AccountTrans
         Long getCumulativeDividendUnit();
     }
 
-    /** 리더보드 외부 순지급액 집계 결과 한 행. */
+    /** 리더보드 외부 지급액 집계 결과 한 행. 엔티티가 아니라 쿼리 결과 모양만 정한 인터페이스다. */
     interface MemberCashDelta {
 
         /**

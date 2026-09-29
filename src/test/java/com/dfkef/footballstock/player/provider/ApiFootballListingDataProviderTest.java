@@ -48,7 +48,7 @@ class ApiFootballListingDataProviderTest {
     }
 
     @Test
-    @DisplayName("팀 ID·이름·국가대표 여부만 TeamInfo로 매핑한다")
+    @DisplayName("팀 ID·이름·로고·국가대표 여부를 TeamInfo로 매핑한다")
     void mapsTeamInfo() {
         expectJson("/teams?id=50", """
                 {
@@ -60,7 +60,7 @@ class ApiFootballListingDataProviderTest {
                         "name": "Manchester City",
                         "national": false,
                         "founded": 1880,
-                        "logo": "ignored"
+                        "logo": "https://example.com/manchester-city.png"
                       }
                     }
                   ]
@@ -69,7 +69,11 @@ class ApiFootballListingDataProviderTest {
 
         TeamInfo result = provider.fetchTeam(50L);
 
-        assertEquals(new TeamInfo(50L, "Manchester City", false), result);
+        assertEquals(new TeamInfo(
+                50L,
+                "Manchester City",
+                "https://example.com/manchester-city.png",
+                false), result);
     }
 
     @Test

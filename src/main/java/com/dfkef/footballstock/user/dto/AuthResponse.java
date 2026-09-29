@@ -2,7 +2,7 @@ package com.dfkef.footballstock.user.dto;
 
 import java.time.Instant;
 
-/** 인증된 회원에게 반환하는 계정 정보. */
+/** 인증·계정 응답 record를 모아 두는 틀. 인스턴스는 만들지 않는다. */
 public final class AuthResponse {
 
     private AuthResponse() {
@@ -10,6 +10,8 @@ public final class AuthResponse {
 
     /**
      * 내 정보 화면 응답.
+     * <p>
+     * <b>만드는 곳</b> — {@code AuthService.getMyInfo}. <b>쓰는 곳</b> — {@code GET /api/auth/my} 응답.
      *
      * @param id 회원 ID
      * @param email 로그인 이메일
@@ -26,5 +28,9 @@ public final class AuthResponse {
             String profileImgURL,
             Instant createdAt
     ) {
+    }
+
+    /** 닉네임 중복 확인 결과. */
+    public record NicknameAvailability(boolean available) {
     }
 }

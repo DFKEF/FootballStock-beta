@@ -24,6 +24,9 @@ import lombok.*;
  * 새로 추가한다 — 과거를 고칠 수 있으면 "합이 0" 검산 자체가 무의미해지기 때문이다.
  * <p>
  * 금액은 전부 unit이다 (D22).
+ * <p>
+ * <b>쓰는 곳</b> — 저장은 {@code AccountTransactionService.record}만 한다. 읽기는 내 계좌 거래 기록 조회,
+ * 리더보드의 외부 지급액 집계, 보유 종목별 누적 배당, 재생 검사기({@code TransactionReplayVerifier}).
  */
 @Entity
 @Getter
@@ -42,6 +45,7 @@ public class AccountTransaction {
     @Column(nullable = false)
     private String groupId;
 
+    /** 어느 계좌의 변동인가. {@code USER}만 회원 계좌이고 나머지는 시스템 계좌다. */
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private AccountType accountType;
@@ -49,6 +53,7 @@ public class AccountTransaction {
 //    @Column
 //    private Long memberId;
 
+    /** 회원 계좌({@code USER}) 행이면 그 회원, 시스템 계좌 행이면 {@code null} — null이 도메인 사실이라 nullable이다. */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "member_id")
     private Member member;
@@ -56,16 +61,20 @@ public class AccountTransaction {
 //    @Column
 //    private Long playerId;
 
+    /** 종목과 관련된 행(주식 이동·배당·봇 자금 등)이면 그 선수. 가입 시드처럼 종목과 무관하면 {@code null}. */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "player_id")
     private Player player;
 
+    /** 현금 증감(unit). 들어오면 양수, 나가면 음수. */
     @Column(nullable = false)
     private long cashDelta;
 
+    /** 주식 증감(주). 현금만 움직인 행이면 0. */
     @Column(nullable = false)
     private long shareDelta;
 
+    /** 이 행이 생긴 이유. 한 사건 안에서도 행마다 다를 수 있다(체결 = TRADE 행 + FEE 행). */
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private TransactionReason reason;

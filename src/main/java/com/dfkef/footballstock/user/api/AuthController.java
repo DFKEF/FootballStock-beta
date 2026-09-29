@@ -11,6 +11,8 @@ import com.dfkef.footballstock.user.dto.TokenResponse;
 import com.dfkef.footballstock.user.service.AuthService;
 import com.dfkef.footballstock.user.service.ProfileImageService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -25,14 +27,22 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.validation.annotation.Validated;
 
-/** 회원가입·로그인과 내 프로필 이미지 관리 API (§9.1). */
+/**
+ * 회원가입·로그인·토큰 재발급과 내 계정(정보·비밀번호·프로필 이미지) API({@code /api/auth}, §9.1).
+ * <p>
+ * 가입·로그인·재발급·닉네임 중복 확인은 로그인 없이 부를 수 있고, 나머지는 Access Token이 필요하다({@code SecurityConfig}).
+ * Controller는 입력 검증({@code @Valid})과 위임만 하고 규칙은 {@code AuthService}·{@code ProfileImageService}에 있다.
+ */
 @RestController
 @RequestMapping("/api/auth")
 @RequiredArgsConstructor
+@Validated
 @Tag(name = "인증", description = "회원가입·로그인·JWT 재발급과 내 계정 관리")
 public class AuthController {
 
@@ -74,6 +84,15 @@ public class AuthController {
     @Operation(summary = "Access Token 재발급", description = "일반 회원의 유효한 Refresh Token으로 새 Access Token을 발급합니다.")
     public TokenResponse refresh(@Valid @RequestBody RefreshTokenRequest request) {
         return authService.refresh(request);
+    }
+
+    /** 입력한 닉네임의 현재 사용 가능 여부를 조회한다. */
+    @GetMapping("/nickname-available")
+    @Operation(summary = "닉네임 중복 확인", description = "회원 닉네임이 아직 등록되지 않았는지 반환합니다.")
+    public AuthResponse.NicknameAvailability isNicknameAvailable(
+            @RequestParam @NotBlank @Size(max = 20) String nickname
+    ) {
+        return authService.isNicknameAvailable(nickname);
     }
 
     /**

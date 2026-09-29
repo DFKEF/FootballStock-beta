@@ -22,6 +22,9 @@ import org.springframework.stereotype.Service;
  * <p>최근에 닫힌 봉은 늦게 커밋된 체결을 {@code executedAt}이 속한 원래 봉에 반영하기 위해 남겨 둔다.</p>
  *
  * <p>집계 결과는 메모리 상태이므로 애플리케이션 재시작 시 사라진다.</p>
+ *
+ * <p><b>호출하는 곳</b> — {@code AfterCommitTradeEventListener}({@code aggregate}), {@code ChartQueryService}({@code getSnapshots}),
+ * {@code LiveCandlePublisher}({@code getAllSnapshots}).</p>
  */
 @Service
 public class LiveCandleAggregator {
@@ -44,6 +47,7 @@ public class LiveCandleAggregator {
 
         // 같은 선수의 봉 교체와 보관 범위 정리를 한 번의 원자적 변경으로 처리한다.
         candleMapByPlayerId.compute(event.playerId(), (playerId, currentCandleMap) -> {
+            // 기존 Map을 고치지 않고 복사본을 고쳐 교체한다. 읽는 쪽은 락 없이 불변 Map을 본다.
             NavigableMap<Instant, CandleValues> updatedCandleMap =
                     currentCandleMap == null ?
                             new TreeMap<>() : new TreeMap<>(currentCandleMap);
@@ -133,6 +137,7 @@ public class LiveCandleAggregator {
 
         /** 체결 시각을 기준으로 시가·종가를 고르고 새 봉 값으로 교체한다. */
         private CandleValues add(TradeExecutedEvent event) {
+            // 커밋 순서가 체결 순서와 다를 수 있어, 시가·종가는 도착 순서가 아니라 체결 시각으로 고른다.
             boolean isEarlierTrade = event.executedAt().isBefore(openedAt);
             boolean isLaterTrade = event.executedAt().isAfter(closedAt);
 

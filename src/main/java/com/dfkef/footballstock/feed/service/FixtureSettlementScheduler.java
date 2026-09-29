@@ -21,6 +21,9 @@ import org.springframework.stereotype.Component;
  * <p>
  * 정산 전에 {@link FixtureSettlementService#finalCheck}로 API-Football 경기의 스탯·이벤트를
  * 한 번 더 받는다. 마지막 확인이 안 된 경기는 5분 뒤 틱부터 다시 본다.
+ * <p>
+ * <b>흐름(1분마다)</b> — {@code findDueFixtureIds}(유예가 지난 {@code FINISHED}) → 5분 재시도 대기 중인 경기 제외
+ * → {@code finalCheck} → 통과한 경기만 {@code settleFixture}(경기마다 트랜잭션 하나).
  */
 @Slf4j
 @Component

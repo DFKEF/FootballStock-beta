@@ -6,13 +6,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyLong;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
+import com.dfkef.footballstock.bot.repository.ValueTradingCycleOrderRepository;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
@@ -20,6 +24,7 @@ import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.Order;
 import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.domain.OrderStatus;
+import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.dto.OrderRequest;
 import com.dfkef.footballstock.market.dto.OrderResponse;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
@@ -66,8 +71,11 @@ class OrderServiceTest {
     private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
     private final OrderService service = new OrderService(
-            playerRepository, orderRepository, tradeRepository, memberRepository, walletRepository, holdingRepository,
-            marketConfigService, matchingEngine, orderValidator, clock);
+            playerRepository, orderRepository, walletRepository, holdingRepository,
+            new OrderExecutor(orderRepository, tradeRepository, memberRepository, walletRepository, holdingRepository,
+                    marketConfigService, matchingEngine, orderValidator, clock),
+            mock(ValueTradingCycleOrderRepository.class),
+            mock(MarketMakerStrategy.class), clock);
 
     @BeforeEach
     void setUp() {
@@ -96,6 +104,52 @@ class OrderServiceTest {
         when(wallet.getLockedBalance()).thenReturn(0L);
         when(walletRepository.findWithLockByMemberId(MEMBER_ID)).thenReturn(Optional.of(wallet));
         return wallet;
+    }
+
+    @Test
+    @DisplayName("MM 매수·매도는 교차 및 동일 가격의 상대 주문이 있으면 전량 보류한다")
+    void postOnlyRejectsCrossingAndEqualPricesWithoutSideEffects() {
+        listedPlayer();
+        Order opposite = mock(Order.class);
+        for (OrderSide side : OrderSide.values()) {
+            for (long price : side == OrderSide.BUY ? List.of(1_000L, 1_001L) : List.of(1_000L, 999L)) {
+                OrderRequest request = new OrderRequest(PLAYER_ID, side, price, 10L);
+                OrderSide counterSide = side == OrderSide.BUY ? OrderSide.SELL : OrderSide.BUY;
+                when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, counterSide.name(), price))
+                        .thenReturn(Optional.of(opposite));
+
+                assertTrue(service.placePostOnlyOrder(MEMBER_ID, request).isEmpty());
+
+                verify(orderRepository, never()).save(any());
+                verifyNoInteractions(walletRepository, holdingRepository, matchingEngine);
+                clearInvocations(orderRepository, walletRepository, holdingRepository, matchingEngine);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("MM 대기 가능한 주문은 일반 접수 경로에서 예약하고 매칭한다")
+    void postOnlyAcceptsNonCrossingOrder() {
+        Player player = listedPlayer();
+        Wallet wallet = walletWithBalance(20_000_000L);
+        Order persisted = mock(Order.class);
+        when(persisted.getId()).thenReturn(7L);
+        when(persisted.getPlayer()).thenReturn(player);
+        when(persisted.getSide()).thenReturn(OrderSide.BUY);
+        when(persisted.getPrice()).thenReturn(1_000L);
+        when(persisted.getQuantity()).thenReturn(1L);
+        when(persisted.getRemainingQuantity()).thenReturn(1L);
+        when(persisted.getStatus()).thenReturn(OrderStatus.NEW);
+        when(persisted.getCreatedAt()).thenReturn(FIXED_NOW);
+        when(orderRepository.save(any(Order.class))).thenReturn(persisted);
+
+        Optional<OrderResponse> result = service.placePostOnlyOrder(
+                MEMBER_ID, new OrderRequest(PLAYER_ID, OrderSide.BUY, 1_000L, 1L));
+
+        assertTrue(result.isPresent());
+        verify(wallet).reserve(1_002_500L);
+        verify(orderRepository).save(any(Order.class));
+        verify(matchingEngine).match(persisted);
     }
 
     @Nested
@@ -376,6 +430,9 @@ class OrderServiceTest {
             // given — 10주 중 4주 체결, 잔량 6주. 예약 해제량(6주 몫)의 상태 단언은
             // Wallet 상태 변경 메서드가 생긴 뒤 추가한다 (클래스 javadoc 5번 항목).
             Order order = orderOwnedBy(MEMBER_ID, OrderStatus.PARTIALLY_FILLED, 6L);
+            Trade trade = mock(Trade.class);
+            when(trade.getQuantity()).thenReturn(4L);
+            when(tradeRepository.findAllByBuyOrderId(7L)).thenReturn(List.of(trade));
             Wallet wallet = walletWithBalance(0L);
 
             assertDoesNotThrow(() -> service.cancelOrder(MEMBER_ID, 7L));
@@ -427,6 +484,37 @@ class OrderServiceTest {
             verify(holding).releaseReserved(10L);
         }
 
+        @Test
+        @DisplayName("부분 체결마다 올림된 수수료를 제외하고 실제 남은 매수 예약액만 해제한다")
+        void releasesActualBuyReservationAfterSplitPartialFills() {
+            Player player = listedPlayer();
+            Order activeBuy = bulkOrder(
+                    17L, player, OrderSide.BUY, OrderStatus.PARTIALLY_FILLED, 9_967L, 1L, 25);
+            when(activeBuy.getQuantity()).thenReturn(6L);
+            when(orderRepository.findWithLockByMemberIdAndPlayerIdAndStatusInOrderByCreatedAtAscIdAsc(
+                    MEMBER_ID,
+                    PLAYER_ID,
+                    List.of(OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
+            )).thenReturn(List.of(activeBuy));
+
+            List<Trade> partialFillList = java.util.stream.LongStream.range(0L, 5L)
+                    .mapToObj(index -> {
+                        Trade trade = mock(Trade.class);
+                        when(trade.getBuyOrderId()).thenReturn(17L);
+                        when(trade.getQuantity()).thenReturn(1L);
+                        return trade;
+                    })
+                    .toList();
+            when(tradeRepository.findAllByBuyOrderId(17L)).thenReturn(partialFillList);
+
+            Wallet wallet = mock(Wallet.class);
+            when(walletRepository.findWithLockByMemberId(MEMBER_ID)).thenReturn(Optional.of(wallet));
+
+            service.cancelActiveOrders(MEMBER_ID, PLAYER_ID);
+
+            verify(wallet).releaseReserved(9_991_915L);
+        }
+
         private Order bulkOrder(
                 long orderId,
                 Player player,
@@ -442,6 +530,7 @@ class OrderServiceTest {
             when(order.getSide()).thenReturn(side);
             when(order.getStatus()).thenReturn(status);
             when(order.getPrice()).thenReturn(price);
+            when(order.getQuantity()).thenReturn(remainingQuantity);
             when(order.getRemainingQuantity()).thenReturn(remainingQuantity);
             when(order.getFeeRateSnapshotBp()).thenReturn(feeRateSnapshotBp);
             return order;
@@ -507,6 +596,7 @@ class OrderServiceTest {
             when(order.getMember()).thenReturn(member);
             when(order.getSide()).thenReturn(side);
             when(order.getPrice()).thenReturn(price);
+            when(order.getQuantity()).thenReturn(remainingQuantity);
             when(order.getRemainingQuantity()).thenReturn(remainingQuantity);
             when(order.getFeeRateSnapshotBp()).thenReturn(feeRate);
             return order;

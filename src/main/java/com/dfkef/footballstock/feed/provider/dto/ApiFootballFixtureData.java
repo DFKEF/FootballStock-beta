@@ -5,13 +5,22 @@ import com.dfkef.footballstock.feed.provider.ApiFootballFixtureProvider;
 import java.time.Instant;
 import tools.jackson.databind.JsonNode;
 
-/** ApiFootballFixtureProvider에서 사용하는 관련 데이터 묶음. */
+/**
+ * API-Football 조회 결과를 서비스로 넘길 때 쓰는 record 묶음. 인스턴스를 만들지 않는 이름공간 클래스다.
+ * <p>
+ * <b>만드는 곳</b> — {@link ApiFootballFixtureProvider}가 응답 JSON을 읽어 만든다.
+ * <b>쓰는 곳</b> — {@code APIbasedSyncService}(소속 확인·일정 동기화), {@code LiveEventPollingScheduler}(라이브 폴링),
+ * {@code FixtureSettlementService}(정산 직전 마지막 확인).
+ */
 public final class ApiFootballFixtureData {
     private ApiFootballFixtureData() {
     }
 
     /**
      * 선수 프로필과 함께 받은 소속 후보 팀 하나.
+     * <p>
+     * <b>만드는 곳</b> — {@code ApiFootballFixtureProvider.fetchCandidateTeams}({@code /players/squads}). 국가대표팀과 클럽팀이 함께 올 수 있다.
+     * <b>쓰는 곳</b> — {@code APIbasedSyncService.synchronize}가 지원 대회 일정에 등장하는 후보만 남겨 현재 클럽을 고르고 {@code PlayerAssignment}에 담는다.
      *
      * @param externalTeamId API-Football 팀 번호
      * @param teamName 팀 이름
@@ -30,6 +39,10 @@ public final class ApiFootballFixtureData {
 
     /**
      * 일정 동기화와 라이브 처리가 함께 사용하는 경기 응답 한 건.
+     * <p>
+     * <b>만드는 곳</b> — {@code ApiFootballFixtureProvider}의 {@code fetchUpcomingByTeam}·{@code fetchByIds}.
+     * 상태·이벤트·선수 스탯이 한 응답에 함께 있어, 폴링과 마지막 확인은 같은 경기를 다시 호출하지 않고
+     * {@code eventListNode}·{@code playerStatListNode}를 변환기에 그대로 넘긴다.
      *
      * @param externalFixtureId API-Football 경기 번호
      * @param externalCompetitionId API-Football 대회 번호

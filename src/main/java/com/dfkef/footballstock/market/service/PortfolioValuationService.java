@@ -16,7 +16,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 예약 자산을 포함한 포트폴리오 평가를 담당한다. */
+/**
+ * 예약 자산을 포함한 포트폴리오 평가를 담당한다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code DailyAssetSnapshotService}(하루 마감 총자산), {@code LeaderboardService}(현재 총자산).
+ */
 @Service
 @RequiredArgsConstructor
 public class PortfolioValuationService {

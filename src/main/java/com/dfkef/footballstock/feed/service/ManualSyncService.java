@@ -39,6 +39,8 @@ public class ManualSyncService implements FixtureSyncService {
      * {@inheritDoc}
      * <p>
      * 공통 계약용 입구다. REST 경로는 odds를 함께 받는 {@link #registerFixture(FixtureDraft, OddsQuote)}를 쓴다.
+     * <p>
+     * 현재 운영 코드에서 부르는 곳은 없다(테스트만).
      */
     @Override
     @Transactional
@@ -57,6 +59,9 @@ public class ManualSyncService implements FixtureSyncService {
      * <p>
      * 같은 정본 번호 재등록(예: API 장애로 수동 전환하며 이미 있는 경기를
      * 다시 입력)은 UNIQUE 위반으로 시끄럽게 실패한다 — 의도된 동작 (§5).
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminFixtureController.registerManualFixture}.
+     * <b>흐름</b> — odds 필수 확인 → {@code validateDraft} → 킥오프가 미래인지 → {@code FixtureSaveService.register}(odds·w 동결, 출처 {@code MANUAL}).
      *
      * @param draft 정규화된 경기 정보
      * @param odds 관리자가 확인한 홈 승·무승부·원정 승 배당률. 필수값

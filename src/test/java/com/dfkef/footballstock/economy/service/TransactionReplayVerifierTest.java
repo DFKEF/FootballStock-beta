@@ -214,7 +214,7 @@ class TransactionReplayVerifierTest {
     }
 
     @Test
-    @DisplayName("현재 상태 대조: 원장 재생값과 Wallet·Holding 합계가 다르면 둘 다 보고")
+    @DisplayName("현재 상태 대조: 거래 기록 재생값과 Wallet·Holding 합계가 다르면 둘 다 보고")
     void detectsWalletAndHoldingStateMismatch() {
         when(repository.findAll()).thenReturn(stateComparisonHistory());
         when(walletRepository.findAll()).thenReturn(List.of(wallet(1L, 699L, 300L)));

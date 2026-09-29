@@ -28,7 +28,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 주문 접수·취소·조회 API (§9.1). */
+/**
+ * 주문 접수·취소·조회 API (§9.1).
+ * <p>
+ * 모든 요청은 {@code OrderService}로 위임한다. 봇도 같은 {@code OrderService} 경로로 주문한다(D9).
+ */
 @RestController
 @RequestMapping("/api/orders")
 @RequiredArgsConstructor
@@ -90,6 +94,7 @@ public class OrderController {
             return orderService.getOrderById(id);
         }
 
+        // JwtAuthFilter가 principal에 회원 ID(숫자)를 넣어 둔다.
         long memberId = ((Number) authentication.getPrincipal()).longValue();
         return orderService.getMyOrderById(memberId, id);
     }

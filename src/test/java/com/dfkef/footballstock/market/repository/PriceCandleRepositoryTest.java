@@ -94,6 +94,26 @@ class PriceCandleRepositoryTest {
         assertEquals(List.of(), candleList);
     }
 
+    @Test
+    @DisplayName("여러 선수의 최근 일봉을 선수별 개수 제한 후 시간순으로 반환한다")
+    void findsRecentDailyClosesPerPlayer() {
+        for (int day = 0; day < 4; day++) {
+            insertCandle(
+                    PLAYER_ID,
+                    CandleInterval.DAY_1,
+                    BASE_TIME.plusSeconds(day * 86_400L).toString(),
+                    1_000L + day);
+        }
+        insertCandle(2L, CandleInterval.DAY_1, BASE_TIME.toString(), 2_000L);
+
+        List<PriceCandleRepository.SparklineClose> result = priceCandleRepository
+                .findRecentDailyCloseByPlayerIdIn(List.of(PLAYER_ID, 2L), 3);
+
+        assertEquals(List.of(1_001L, 1_002L, 1_003L, 2_000L), result.stream()
+                .map(PriceCandleRepository.SparklineClose::getClosePrice)
+                .toList());
+    }
+
     private void insertPlayer(long playerId, String name) {
         jdbcTemplate.update(
                 """

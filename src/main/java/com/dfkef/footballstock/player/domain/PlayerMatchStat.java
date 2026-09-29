@@ -31,12 +31,11 @@ import lombok.NoArgsConstructor;
  * 90분 풀타임 선발은 교체 이벤트가 0건이라 이벤트만으로는 출전 시간을 알 수 없고,
  * 평점도 이벤트가 아니다 — 그래서 스탯 라인이 별도로 필요하다.
  * <p>
- * <b>쓰는 쪽:</b> provider가 FT 시점에 기록한다 — 리플레이는 픽스처 JSON,
- * 수기는 관리자 입력, API-Football은 통합 {@code /fixtures} 응답의 {@code players} 블록. 세 소스 모두
- * 원래 이 모양으로 데이터를 준다. 구체 경로는 5단계에서 붙인다.
+ * <b>만드는 곳</b> — {@code StatIngestService}. 세 소스(API-Football 통합 {@code /fixtures} 응답의 {@code players} 블록,
+ * 리플레이 JSON, 관리자 입력)가 모두 이 서비스로 저장한다. 정산 직전 최종 확인에서 같은 키로 다시 저장하면 행이 덮어써진다.
  * <p>
  * <b>결장자도 전부 0인 행을 만든다</b> — 결장은 0점으로 포함하며(D26), 행이 항상
- * 있으면 {@code settle}에서 "스탯 라인 없음" 분기가 사라진다.
+ * 있으면 {@code settle}에서 "스탯 라인 없음" 분기가 사라진다. 결장 행의 평점은 저장할 때 6500(기여 0)이다.
  * <p>
  * 연관관계 매핑 대신 스칼라 ID를 쓴다(§3.2 DDD 예외): economy의
  * {@code DividendService}가 이 행을 읽는데 연관관계를 걸면 패키지 의존이 늘고,

@@ -10,6 +10,9 @@ import org.springframework.stereotype.Component;
  * ({@code POST /api/admin/manual/fixtures/{fixtureId}/odds})이고, 그 경로가 이 provider의
  * {@link #providerKey()}를 {@code Fixture.oddsSource}에 남긴다.
  * 라이브 데모에서 API 없이 즉석으로 경기를 꾸밀 때 쓰는 게임마스터 도구다.
+ * <p>
+ * <b>키를 쓰는 곳</b> — {@code AdminManualFeedController.snapshotOdds}, {@code ManualSyncService.registerFixture(FixtureDraft, OddsQuote)}가
+ * {@code oddsSource}로 기록한다.
  */
 @Component
 public class ManualFixtureOddsProvider implements FixtureOddsProvider {

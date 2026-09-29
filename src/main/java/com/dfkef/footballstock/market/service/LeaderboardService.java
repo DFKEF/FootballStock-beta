@@ -27,7 +27,17 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 전날 UTC 마감 총자산과 현재 총자산으로 일일 수익률 순위를 계산한다 (D18). */
+/**
+ * 전날 UTC 마감 총자산과 현재 총자산으로 일일 수익률 순위를 계산한다 (D18).
+ * <p>
+ * <b>계산</b> — 일일 수익률(bp) = (현재 총자산 − 오늘 받은 {@code SEED}·{@code DAILY_BONUS} − 전날 마감 총자산) × 10,000 ÷ 전날 마감 총자산(내림).
+ * 배당 순위 값은 오늘 UTC 0시부터 받은 {@code DIVIDEND} 합계다.
+ * <p>
+ * <b>제외</b> — 전날 마감값이 없는 회원, 시장조성 봇({@code bot_config.strategy = MM}), 관리자는 항상 빼고,
+ * 방향성 봇은 {@code includeBots}로 넣고 뺀다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code LeaderboardController}. 저장된 순위표 없이 요청마다 회원별 총자산을 새로 평가한다.
+ */
 @Service
 @RequiredArgsConstructor
 public class LeaderboardService {
@@ -54,6 +64,8 @@ public class LeaderboardService {
      * 오늘 받은 {@code SEED}·{@code DAILY_BONUS}는 투자 성과가 아니므로 현재
      * 총자산에서 빼고, 오늘 지급된 배당은 별도 합계로 함께 반환한다.
      * 시장조성 봇은 스냅샷을 보존한 채 조회 결과에서만 제외한다.
+     * <p>
+     * 수익률 기준·방향성 봇 포함으로 {@link #getLeaderboard(LeaderboardMetric, boolean)}를 부른다. 현재 운영 코드에서 부르는 곳은 없다(테스트만).
      *
      * @return 일일 수익률 내림차순 리더보드
      */
@@ -163,6 +175,7 @@ public class LeaderboardService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.LEADERBOARD_ENTRY_NOT_FOUND));
     }
 
+    /** 정렬 기준 값 — {@code RETURN}이면 일일 수익률(bp), {@code DIVIDEND}면 오늘 받은 배당(unit). */
     private long rankingValue(LeaderboardEntry entry, LeaderboardMetric metric) {
         return switch (metric) {
             case RETURN -> entry.dailyReturnBp();
@@ -170,6 +183,12 @@ public class LeaderboardService {
         };
     }
 
+    /**
+     * 회원 한 명의 현재 총자산을 평가해 일일 수익률을 계산한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #getLeaderboard(LeaderboardMetric, boolean)}(회원마다 순차 계산).
+     * 전날 마감 총자산이 0 이하면 나눌 수 없으므로 예외로 멈춘다.
+     */
     private LeaderboardEntry createEntry(
             MemberDailyAssetSnapshot snapshot,
             Member member,
@@ -183,6 +202,7 @@ public class LeaderboardService {
         }
 
         long totalAssetUnit = portfolioValuationService.totalAssetUnit(member.getId());
+        // 오늘 들어온 시드·보너스는 투자 성과가 아니므로 현재 총자산에서 뺀다.
         long adjustedTotalAssetUnit = Math.subtractExact(totalAssetUnit, externalPaymentUnit);
         long assetChangeUnit = Math.subtractExact(adjustedTotalAssetUnit, previousTotalAssetUnit);
         long dailyReturnBp = Math.floorDiv(
@@ -199,6 +219,7 @@ public class LeaderboardService {
         );
     }
 
+    /** 정렬 전 회원별 계산 결과. 정렬이 끝나면 {@link #toResponse}로 순위를 붙인다. */
     private record LeaderboardEntry(
             long memberId,
             String nickname,

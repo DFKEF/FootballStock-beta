@@ -4,6 +4,8 @@ import java.util.List;
 
 /**
  * 관심 폴더 조회 응답.
+ * <p>
+ * <b>만드는 곳</b> — {@code WatchlistService}(폴더 조회·생성). 담긴 선수는 폴더에 추가한 순서다.
  *
  * @param id 폴더 ID
  * @param name 폴더 이름

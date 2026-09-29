@@ -28,6 +28,11 @@ import lombok.NoArgsConstructor;
  * 매핑 주의(§3.2): {@code BotEngine}이 매 틱 활성 봇을 순회하며 이 행을 읽는다.
  * 순회 루프에서 {@code getPlayer()}·{@code getMember()}를 지연 로딩으로 타면 봇
  * 수만큼 N+1이 된다 — 로딩은 fetch join 또는 명시적 리포지토리 조회로 한다.
+ * <p>
+ * <b>만드는 곳</b> — {@code BotProvisioningService.provision}(선수 상장 때 종목당 41행: 시장조성 1 + 방향성 40).
+ * <b>읽는 곳</b> — {@code BotEngine.tick}(활성 봇 순회), {@code BotContextFactory}(전략 파라미터·담당 종목),
+ * {@code LeaderboardService}(시장조성 봇 제외 판정).
+ * <b>바꾸는 곳</b> — {@code BotEngine}(LOW 종목에서 재고가 빈 봇을 {@link #retire}).
  */
 @Entity
 @Getter
@@ -87,6 +92,8 @@ public class BotConfig {
      * 계좌·잔금·거래 기록은 그대로 둔다 — 회수하려면 매칭 엔진을 거치지 않는 특수 이체가
      * 필요한데 그 경로를 만들지 않기로 했다. 재활성화는 {@code ACTIVE}로 되돌리면 되고
      * 시드를 다시 주지 않는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code BotEngine.tick}(LOW 종목에서 주문을 취소한 뒤 재고가 0일 때).
      *
      * @param statusChangedAt 은퇴 시각 — 주입된 {@code Clock}에서 온 값
      */
@@ -97,6 +104,8 @@ public class BotConfig {
 
     /**
      * 활성 봇 계정의 전략·대상 종목·개성 파라미터를 함께 만든다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code BotProvisioningService.provision}.
      *
      * @param member 봇으로 사용할 회원 계정
      * @param player 이 봇이 담당할 선수 종목

@@ -11,6 +11,9 @@ import org.springframework.transaction.event.TransactionalEventListener;
  *
  * <p>{@link MatchingEngine}은 주문 트랜잭션 안에서 이벤트를 발행한다. 이 리스너는
  * 같은 트랜잭션이 커밋된 뒤에만 호출되므로, 롤백된 체결이 화면용 봉에 남지 않는다.</p>
+ *
+ * <p><b>흐름</b> — {@code MatchingEngine}이 {@code TradeExecutedEvent} 발행 → 주문 트랜잭션 커밋 → {@link #handle}
+ * → {@code LiveCandleAggregator.aggregate} → 1초마다 {@code LiveCandlePublisher}가 바뀐 봉을 전송.</p>
  */
 @Component
 @Slf4j

@@ -23,6 +23,9 @@ import java.util.List;
  * 팀 속성이라 카탈로그로 남긴다. fixture 목록과 시즌 달력을 표로 만드는 것은
  * 호출량이 실제 병목으로 측정된 뒤에 판단한다. 측정 안 된 병목 때문에 배당
  * 생명주기를 가진 {@code fixture} 도메인을 과거 경기 캐시로 겸용하지 않는다.
+ * <p>
+ * <b>구현체</b> — {@code ApiFootballListingDataProvider}(기본), {@code ManualPlayerDataProvider}(개발자 모드 수동 상장).
+ * 상장 메서드가 구현체를 파라미터로 받으므로, 같은 계산 흐름을 외부 API 없이도 돌릴 수 있다.
  */
 public interface ListingDataProvider {
 
@@ -44,8 +47,7 @@ public interface ListingDataProvider {
     /**
      * 팀 하나의 카탈로그 정보를 가져온다 — {@code /teams?id}.
      * <p>
-     * TODO 15단계: 선수 시즌 통계에 등장한 {@code team.id}마다 호출한다. 이미
-     * {@code team} 표에 있으면 호출하지 않는다.
+     * 선수 시즌 통계에 등장한 {@code team.id}마다 호출하되, 이미 {@code team} 표에 있으면 호출하지 않는다({@code ListingService.loadTeam}).
      *
      * @param apiFootballTeamId API-Football {@code team.id}
      * @return 팀 이름과 국가대표팀 여부
@@ -55,7 +57,7 @@ public interface ListingDataProvider {
     /**
      * 선수의 이적 이력 전체를 가져온다 — {@code /transfers?player}.
      * <p>
-     * TODO 15단계: 시즌 필터가 없으므로 전 커리어가 온다. 호출부가 시즌 범위로 자른다.
+     * 시즌 필터가 없으므로 전 커리어가 온다. 호출부가 시즌 범위로 자른다.
      * 응답 순서를 신뢰하지 말고 {@code date} 오름차순으로 정렬해서 쓴다.
      * {@code type}은 이적료·{@code Loan}·{@code N/A}가 섞여 기간 계산에 쓸 수 없다
      * (퍼거슨 임대 복귀 기록이 {@code N/A}로 온다 — 실측).
@@ -68,7 +70,7 @@ public interface ListingDataProvider {
     /**
      * 팀 하나의 한 시즌 경기 목록을 가져온다 — {@code /fixtures?team&season}.
      * <p>
-     * TODO 15단계: {@code status}·{@code from}·{@code to}를 <b>쿼리로 걸지 않는다.</b>
+     * {@code status}·{@code from}·{@code to}를 <b>쿼리로 걸지 않는다.</b>
      * 전부 받아서 호출부가 메모리에서 소속 구간·상태·대회 분류로 거른다.
      * {@code status=FT-AET-PEN} 같은 다중값 문법은 아직 실측되지 않았고
      * (§5.2·§12.4 문서 불일치 기록), 시즌 경계도 API의 {@code season} 배정을
@@ -83,7 +85,7 @@ public interface ListingDataProvider {
     /**
      * 한 시즌의 대회별 시작·종료일을 가져온다 — {@code /leagues?season}.
      * <p>
-     * TODO 15단계: 응답의 {@code seasons[]}에서 <b>{@code year == seasonYear}인 원소를
+     * 응답의 {@code seasons[]}에서 <b>{@code year == seasonYear}인 원소를
      * 직접 골라야 한다.</b> API가 해당 시즌만 주든 전체 시즌 배열을 주든 같게 동작하도록
      * 앱에서 확정한다.
      *

@@ -12,7 +12,12 @@ import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-/** 변경된 메모리 1분봉을 선수별 STOMP 채널로 최대 1초에 한 번 전송한다. */
+/**
+ * 변경된 메모리 1분봉을 선수별 STOMP 채널로 최대 1초에 한 번 전송한다.
+ * <p>
+ * 목적지는 {@code /topic/players/{playerId}/candles}다. 봉마다 마지막으로 보낸 {@code version}을 기억해 바뀐 봉만 보낸다.
+ * {@code publishedVersionMap}은 겹쳐 돌지 않는 {@code fixedDelay} 스케줄 메서드만 만지므로 일반 {@code HashMap}이다.
+ */
 @Service
 @Slf4j
 public class LiveCandlePublisher {

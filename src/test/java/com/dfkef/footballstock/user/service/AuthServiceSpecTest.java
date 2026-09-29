@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -130,6 +131,16 @@ class AuthServiceSpecTest {
                 () -> service.signup(new SignupRequest(EMAIL, RAW_PASSWORD, "gunho")));
         assertEquals(ErrorCode.DUPLICATE_NICKNAME, ex.getErrorCode());
         verify(memberRepository, never()).saveAndFlush(any(Member.class));
+    }
+
+    @Test
+    @DisplayName("닉네임 중복 확인은 저장소 존재 여부를 반대로 반환한다")
+    void checksNicknameAvailability() {
+        when(memberRepository.existsByNickname("available")).thenReturn(false);
+        when(memberRepository.existsByNickname("taken")).thenReturn(true);
+
+        assertTrue(service.isNicknameAvailable("available").available());
+        assertFalse(service.isNicknameAvailable("taken").available());
     }
 
     @Test

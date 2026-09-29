@@ -22,6 +22,10 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>킥오프 30분 전에는 등록된 배당률 조회 구현 중 이 클래스를 먼저 호출한다.<br>
  * 무료 티어는 최근 7일 배당률만 제공하므로 현재 시즌 라이브 경기에서 사용한다.</p>
+ *
+ * <p><strong>호출하는 곳</strong><br>
+ * {@code APIbasedSyncService.fetchAndSnapshotOdds}가 {@code List<FixtureOddsProvider>}를 {@code @Order} 순서로 돌 때 첫 번째로 부른다
+ * (킥오프 30분 전 사전 확인, FT인데 odds가 없을 때).</p>
  */
 @Slf4j
 @Component
@@ -74,6 +78,7 @@ public class ApiFootballFixtureOddsProvider implements FixtureOddsProvider {
             return Optional.empty();
         }
 
+        // HTTP 200이어도 본문 errors.requests가 차 있으면 일일 요청 한도 소진이다. 상위가 다음 UTC 0시까지 멈추도록 전용 예외로 올린다.
         JsonNode requestsError = responseBody.path("errors").path("requests");
         if (!requestsError.isMissingNode()
                 && !requestsError.isNull()
@@ -109,7 +114,11 @@ public class ApiFootballFixtureOddsProvider implements FixtureOddsProvider {
         ));
     }
 
-    // 문자열 decimal odds(예: "1.57")를 × 1,000 정수(1570)로 환산한다. 값이 없으면 실패시킨다.
+    /**
+     * 문자열 decimal odds(예: {@code "1.57"})를 × 1,000 정수({@code 1570})로 환산한다. 값이 없으면 실패시킨다.
+     * <p>
+     * 소수 넷째 자리 이하가 남으면 {@code longValueExact}가 예외를 던진다.
+     */
     private long oddMilli(JsonNode valueList, String valueName) {
         String odd = valueList.valueStream()
                 .filter(item -> valueName.equals(item.path("value").asString()))

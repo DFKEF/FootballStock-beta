@@ -6,12 +6,15 @@ import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 
+/** {@link Wallet} 저장소. 단순 조회는 기본 메서드({@code findById} 등)를, 잔액을 바꿀 때는 잠금 조회를 쓴다. */
 public interface WalletRepository extends JpaRepository<Wallet, Long> {
 
     /**
      * 잔액을 갱신하는 경로는 항상 이 메서드를 거친다 — {@code SELECT ... FOR UPDATE} (§6.1).
      * 여러 지갑을 동시에 잠글 때는 {@code member_id} 오름차순 잠금 규칙을 지켜야
      * 데드락을 피할 수 있다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code OrderService}(예약·해제), {@code TradeSettler}(체결 정산), {@code DividendService}(배당 입금).
      *
      * @param memberId 잠글 지갑의 소유자 ID
      * @return 잠긴 지갑, 없으면 빈 값

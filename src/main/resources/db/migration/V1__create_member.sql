@@ -1,3 +1,6 @@
+-- 특별한 말 없으면 V1에서 모든 변경 사항을 적용할 것.
+-- 만약 V2 이딴거 쳐 만들면 다라이에 펀치 날린다
+
 -- 계정. 봇도 같은 테이블에 role=BOT으로 들어간다 (D9).
 CREATE TABLE member
 (
@@ -64,6 +67,7 @@ CREATE TABLE player
     total_shares       BIGINT       NOT NULL,
     es0_baseline_milli BIGINT       NOT NULL,
     dividend_unit      BIGINT       NOT NULL,
+    participation_baseline_ppm BIGINT NULL,
     bot_intensity      VARCHAR(10)  NOT NULL,
     status             VARCHAR(20)  NOT NULL,
     listed_at          DATETIME(6) NOT NULL,
@@ -103,6 +107,68 @@ CREATE TABLE watchlist_folder_item
     FOREIGN KEY (player_id) REFERENCES player (id)
 );
 
+-- 수량 기반 MM 종목 상태. N(net_sold_quantity)은 실제 MM 체결로만 바뀐다.
+CREATE TABLE mm_ladder_state
+(
+    player_id         BIGINT      NOT NULL,
+    market_maker_id   BIGINT      NOT NULL,
+    listing_price_pt  BIGINT      NOT NULL,
+    step_quantity     BIGINT      NOT NULL,
+    half_spread_pt    BIGINT      NOT NULL,
+    step_pt           BIGINT      NOT NULL,
+    net_sold_quantity BIGINT      NOT NULL,
+    sell_reason       VARCHAR(30),
+    buy_reason        VARCHAR(30),
+    quote_reason_updated_at DATETIME(6),
+    created_at        DATETIME(6) NOT NULL,
+    PRIMARY KEY (player_id),
+    FOREIGN KEY (player_id) REFERENCES player (id),
+    FOREIGN KEY (market_maker_id) REFERENCES member (id)
+);
+
+-- Value 봇별로 마지막으로 반영한 전망과 BUY 잠금.
+CREATE TABLE value_bot_state
+(
+    bot_id                         BIGINT      NOT NULL,
+    player_id                      BIGINT      NOT NULL,
+    observed_fixture_count         INT         NOT NULL,
+    last_fixture_id                BIGINT,
+    participation_ppm              BIGINT      NOT NULL,
+    playing_dividend_unit          BIGINT      NOT NULL,
+    expected_dividend_unit         BIGINT      NOT NULL,
+    fair_value_pt                  BIGINT      NOT NULL,
+    previous_fixture_fair_value_pt BIGINT      NOT NULL,
+    buy_locked                     BOOLEAN     NOT NULL,
+    hold_reason                    VARCHAR(40),
+    updated_at                     DATETIME(6) NOT NULL,
+    PRIMARY KEY (bot_id),
+    FOREIGN KEY (bot_id) REFERENCES member (id),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+-- Value 매매 회차. 체결 수량·금액만 사용량으로 누적한다.
+CREATE TABLE value_trading_cycle
+(
+    id                     BIGINT      NOT NULL AUTO_INCREMENT,
+    bot_id                 BIGINT      NOT NULL,
+    player_id              BIGINT      NOT NULL,
+    cycle_type             VARCHAR(20) NOT NULL,
+    status                 VARCHAR(20) NOT NULL,
+    observed_fixture_count INT         NOT NULL,
+    start_fair_value_pt    BIGINT      NOT NULL,
+    budget_unit            BIGINT      NOT NULL,
+    spent_unit             BIGINT      NOT NULL,
+    target_quantity        BIGINT      NOT NULL,
+    filled_quantity        BIGINT      NOT NULL,
+    started_at             DATETIME(6) NOT NULL,
+    closed_at              DATETIME(6),
+    close_reason           VARCHAR(30),
+    PRIMARY KEY (id),
+    KEY idx_value_trading_cycle_bot (bot_id, player_id, status),
+    FOREIGN KEY (bot_id) REFERENCES member (id),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
 CREATE TABLE orders
 (
     id                   BIGINT      NOT NULL AUTO_INCREMENT,
@@ -122,6 +188,17 @@ CREATE TABLE orders
     KEY idx_orders_matching (player_id, side, is_open, price, created_at, id),
     FOREIGN KEY (member_id) REFERENCES member (id),
     FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+-- Value 회차 주문과 그 주문이 속한 회차를 잇는다. 주문 하나는 회차 하나에만 속한다.
+CREATE TABLE value_trading_cycle_order
+(
+    order_id BIGINT NOT NULL,
+    cycle_id BIGINT NOT NULL,
+    PRIMARY KEY (order_id),
+    KEY idx_value_trading_cycle_order_cycle (cycle_id),
+    FOREIGN KEY (order_id) REFERENCES orders (id),
+    FOREIGN KEY (cycle_id) REFERENCES value_trading_cycle (id)
 );
 
 
@@ -273,6 +350,7 @@ CREATE TABLE team
 (
     api_football_team_id BIGINT       NOT NULL,
     name                 VARCHAR(100) NOT NULL,
+    logo_img_url         VARCHAR(255),
     national             BOOLEAN      NOT NULL,
     PRIMARY KEY (api_football_team_id)
 );
@@ -282,6 +360,8 @@ CREATE TABLE competition
     api_football_league_id BIGINT       NOT NULL,
     country_name           VARCHAR(60)  NOT NULL,
     name                   VARCHAR(100) NOT NULL,
+    listing_supported      BOOLEAN      NOT NULL,
+    fixture_supported      BOOLEAN      NOT NULL,
     PRIMARY KEY (api_football_league_id)
 );
 
@@ -315,11 +395,24 @@ CREATE TABLE es0_season_input
     season_year                INT         NOT NULL,
     adjusted_score_sum_milli   BIGINT      NOT NULL,
     team_games                 INT         NOT NULL,
+    -- p₀ 입력의 근거인 포함 대회 출전 수.
+    appearances                INT         NULL,
     stats_provider             VARCHAR(30) NOT NULL,
     strength_source            VARCHAR(30) NOT NULL,
     strength_source_as_of_date DATE        NOT NULL,
     PRIMARY KEY (player_id, season_year),
     FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+-- 시즌 점수 합(adjusted_score_sum_milli)에 넣은 대회. 한 행에 대회 하나다.
+CREATE TABLE es0_season_competition
+(
+    player_id   BIGINT NOT NULL,
+    season_year INT    NOT NULL,
+    league_id   BIGINT NOT NULL,
+    PRIMARY KEY (player_id, season_year, league_id),
+    FOREIGN KEY (player_id, season_year) REFERENCES es0_season_input (player_id, season_year),
+    FOREIGN KEY (league_id) REFERENCES competition (api_football_league_id)
 );
 
 CREATE TABLE player_match_stat

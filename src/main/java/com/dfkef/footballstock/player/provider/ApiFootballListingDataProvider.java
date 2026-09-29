@@ -29,6 +29,10 @@ import tools.jackson.databind.JsonNode;
  *   <li>{@code /leagues?season}이 해당 시즌만 주는지, 전체 {@code seasons[]}를 주는지
  *   <li>무료 티어의 시즌 창이 {@code /players}와 같은지 — {@code /fixtures} 단독 실측이 없다
  * </ul>
+ * <p>
+ * <b>{@code @Primary}인 이유</b> — 같은 인터페이스를 구현한 {@code ManualPlayerDataProvider}(개발자 모드 수동 상장용)가 있어,
+ * 인터페이스 타입으로 주입받을 때 이 클래스가 기본으로 선택되게 한다.
+ * <br><b>호출하는 곳</b> — {@code AdminPlayerController}가 이 구현체를 {@code ListingService}의 상장·확인 메서드에 넘긴다.
  */
 @Primary
 @Component
@@ -43,6 +47,12 @@ public class ApiFootballListingDataProvider implements ListingDataProvider {
         return "API_FOOTBALL";
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * <b>흐름</b> — {@code /players/seasons}로 스탯이 있는 시즌 목록을 받아 가장 최근 시즌을 고르고,
+     * {@code /players?id&season} 응답의 첫 선수·첫 통계 조각에서 이름·사진·팀·포지션을 뽑는다. API 호출 2번.
+     */
     @Override
     public PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId) {
         int latestSeason = fetch("/players/seasons?player={player}", externalPlayerId)
@@ -76,7 +86,7 @@ public class ApiFootballListingDataProvider implements ListingDataProvider {
      * {@inheritDoc}
      * <p>
      * {@code GET /teams?id={id}} → {@code response[0].team}에서 {@code id}·{@code name}·
-     * {@code national}만 뽑는다. 나머지 필드(로고·창단연도·경기장)는 소비자가 없어 담지 않는다.
+     * {@code logo}·{@code national}을 뽑는다. 창단연도·경기장은 사용하지 않는다.
      * <p>
      * 빈 응답을 그냥 매핑하면 {@code national=false}인 유령 팀이 카탈로그에 저장되므로 실패시킨다.
      */
@@ -93,6 +103,7 @@ public class ApiFootballListingDataProvider implements ListingDataProvider {
         return new TeamInfo(
                 team.path("id").asLong(),
                 team.path("name").asString(),
+                team.path("logo").asString(),
                 team.path("national").asBoolean());
     }
 
@@ -165,7 +176,12 @@ public class ApiFootballListingDataProvider implements ListingDataProvider {
                 .toList();
     }
 
-    /** 호출과 응답 봉투 검사 — 네 조회가 같은 방식으로 실패하게 한 곳에 모았다. */
+    /**
+     * 호출과 응답 봉투 검사 — 조회들이 같은 방식으로 실패하게 한 곳에 모았다.
+     * <p>
+     * 2xx가 아니거나, 본문이 비었거나, {@code errors}에 무엇이 들어 있으면(일일 한도 초과 등) 예외를 던진다.
+     * 재시도는 하지 않는다 — 상장은 관리자가 결과를 보고 다시 요청하는 흐름이다.
+     */
     private JsonNode fetch(String uri, Object... uriVariables) {
         JsonNode responseBody = apiFootballRestClient.get()
                 .uri(uri, uriVariables)

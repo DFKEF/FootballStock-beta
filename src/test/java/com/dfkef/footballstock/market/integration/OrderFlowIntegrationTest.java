@@ -96,15 +96,21 @@ class OrderFlowIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        // 이전 테스트의 실제 커밋 결과를 지운 뒤 동일한 초기 자산을 준비한다.
+        jdbcTemplate.execute("TRUNCATE TABLE account_transaction");
+        jdbcTemplate.execute("DELETE FROM trade");
+        jdbcTemplate.execute("DELETE FROM orders");
+        jdbcTemplate.execute("DELETE FROM holding");
+        jdbcTemplate.execute("DELETE FROM wallet");
+        jdbcTemplate.execute("DELETE FROM player");
+        jdbcTemplate.execute("DELETE FROM member");
+
         insertMember(BUYER_ID, "buyer");
         insertMember(SELLER_ID, "seller");
         insertWallet(BUYER_ID, BUYER_INITIAL_BALANCE);
         insertWallet(SELLER_ID, SELLER_INITIAL_BALANCE);
         insertPlayer();
         insertHolding(SELLER_ID, 10L, SELLER_INITIAL_COST);
-        jdbcTemplate.update(
-                "INSERT INTO market_config (config_key, config_value) VALUES ('fee_rate_bp', '25')"
-        );
     }
 
     @Test
@@ -142,6 +148,7 @@ class OrderFlowIntegrationTest {
         assertEquals(4L, trade.getQuantity());
         assertEquals(buyOrder.getId(), trade.getBuyOrderId());
         assertEquals(sellOrder.getId(), trade.getSellOrderId());
+        TradeInvariantAssertions.assertTrade(trade, buyOrder, sellOrder, sellOrder, 4L, 4L);
 
         Wallet buyerWallet = walletRepository.findById(BUYER_ID).orElseThrow();
         Wallet sellerWallet = walletRepository.findById(SELLER_ID).orElseThrow();
@@ -169,6 +176,70 @@ class OrderFlowIntegrationTest {
         assertEquals(0L, transactions.stream().mapToLong(AccountTransaction::getShareDelta).sum());
         assertEquals(1L, transactions.stream().map(AccountTransaction::getGroupId).distinct().count());
         assertTrue(transactions.stream().allMatch(row -> trade.getId().equals(row.getRefId())));
+    }
+
+    @Test
+    @DisplayName("MM 매도는 교차·동일 가격을 전량 보류하고 대기 후 들어온 매수에 체결된다")
+    void postOnlySellWaitsForIncomingBuy() {
+        orderService.placeOrder(BUYER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.BUY, 5_200L, 2L));
+
+        for (long price : List.of(5_100L, 5_200L)) {
+            assertTrue(orderService.placePostOnlyOrder(SELLER_ID,
+                    new OrderRequest(PLAYER_ID, OrderSide.SELL, price, 4L)).isEmpty());
+        }
+
+        assertEquals(1L, orderRepository.count());
+        assertEquals(0L, tradeRepository.count());
+        assertEquals(0L, accountTransactionRepository.count());
+        assertEquals(SELLER_INITIAL_BALANCE, walletRepository.findById(SELLER_ID).orElseThrow().getBalance());
+        Holding sellerHolding = holdingRepository.findById(new HoldingId(SELLER_ID, PLAYER_ID)).orElseThrow();
+        assertEquals(10L, sellerHolding.getQuantity());
+        assertEquals(0L, sellerHolding.getLockedQuantity());
+
+        OrderResponse resting = orderService.placePostOnlyOrder(SELLER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.SELL, 5_250L, 4L)).orElseThrow();
+        assertEquals(OrderStatus.NEW.name(), resting.status());
+        assertEquals(4L, holdingRepository.findById(new HoldingId(SELLER_ID, PLAYER_ID))
+                .orElseThrow().getLockedQuantity());
+
+        orderService.placeOrder(BUYER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.BUY, 5_300L, 1L));
+
+        assertEquals(5_250L, tradeRepository.findAll().getFirst().getPrice());
+        assertEquals(1L, tradeRepository.count());
+        assertEquals(3L, orderRepository.findById(resting.orderId()).orElseThrow().getRemainingQuantity());
+    }
+
+    @Test
+    @DisplayName("MM 매수는 교차·동일 가격을 전량 보류하고 대기 후 들어온 매도에 체결된다")
+    void postOnlyBuyWaitsForIncomingSell() {
+        orderService.placeOrder(SELLER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.SELL, 4_900L, 2L));
+
+        for (long price : List.of(5_000L, 4_900L)) {
+            assertTrue(orderService.placePostOnlyOrder(BUYER_ID,
+                    new OrderRequest(PLAYER_ID, OrderSide.BUY, price, 4L)).isEmpty());
+        }
+
+        assertEquals(1L, orderRepository.count());
+        assertEquals(0L, tradeRepository.count());
+        assertEquals(0L, accountTransactionRepository.count());
+        Wallet buyerWallet = walletRepository.findById(BUYER_ID).orElseThrow();
+        assertEquals(BUYER_INITIAL_BALANCE, buyerWallet.getBalance());
+        assertEquals(0L, buyerWallet.getLockedBalance());
+
+        OrderResponse resting = orderService.placePostOnlyOrder(BUYER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.BUY, 4_800L, 4L)).orElseThrow();
+        assertEquals(OrderStatus.NEW.name(), resting.status());
+        assertTrue(walletRepository.findById(BUYER_ID).orElseThrow().getLockedBalance() > 0L);
+
+        orderService.placeOrder(SELLER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.SELL, 4_750L, 1L));
+
+        assertEquals(4_800L, tradeRepository.findAll().getFirst().getPrice());
+        assertEquals(1L, tradeRepository.count());
+        assertEquals(3L, orderRepository.findById(resting.orderId()).orElseThrow().getRemainingQuantity());
     }
 
     private void insertMember(long memberId, String name) {

@@ -6,6 +6,7 @@ import com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.TeamCand
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,12 +32,21 @@ import tools.jackson.databind.JsonNode;
  * <p><strong>호출 책임</strong><br>
  * 외부 호출과 재시도는 이 클래스에서 처리한다.<br>
  * 이벤트·스탯 변환기는 전달받은 JSON만 변환하며 같은 경기를 다시 요청하지 않는다.</p>
+ *
+ * <p><strong>호출하는 곳</strong></p>
+ * <ul>
+ *     <li>{@code fetchCandidateTeams}·{@code fetchUpcomingByTeam}: {@code APIbasedSyncService.synchronize}(자정·기동·30분 재시도·30분 전 사전 확인)</li>
+ *     <li>{@code fetchByIds}: {@code LiveEventPollingScheduler.pollLiveFixtures}, {@code FixtureSettlementService.finalCheck},
+ *         {@code APIbasedSyncService.registerFixture}(관리자 API 경기 등록)</li>
+ *     <li>{@code isRetryable}: {@code ApiFootballFixtureOddsProvider}(odds 조회 오류 분류)</li>
+ * </ul>
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class ApiFootballFixtureProvider {
 
+    private static final int UPCOMING_FIXTURE_LIMIT = 20;
     private static final int MAX_FIXTURE_IDS_PER_REQUEST = 20;
     private static final int MAX_REQUEST_ATTEMPTS = 3;
     private static final Duration FIRST_RETRY_DELAY = Duration.ofSeconds(1);
@@ -93,6 +103,8 @@ public class ApiFootballFixtureProvider {
 
     /**
      * 팀 하나의 지정 UTC 날짜 구간 경기를 조회한다.
+     * API-Football의 {@code next} 조건으로 시즌 경계를 API에 맡기고,
+     * 반환된 예정 경기에서 호출자가 요청한 날짜 범위만 남긴다.
      *
      * @param externalTeamId API-Football 팀 번호
      * @param from 조회 시작 UTC 날짜
@@ -105,12 +117,18 @@ public class ApiFootballFixtureProvider {
             LocalDate to
     ) {
         JsonNode responseBody = fetchWithRetry(
-                "/fixtures?team={team}&from={from}&to={to}",
+                "/fixtures?team={team}&next={next}",
                 externalTeamId,
-                from,
-                to
+                UPCOMING_FIXTURE_LIMIT
         );
-        return normalizeFixtureList(responseBody.path("response"));
+        return normalizeFixtureList(responseBody.path("response")).stream()
+                .filter(snapshot -> {
+                    LocalDate kickoffDate = snapshot.kickoffAt()
+                            .atZone(ZoneOffset.UTC)
+                            .toLocalDate();
+                    return !kickoffDate.isBefore(from) && !kickoffDate.isAfter(to);
+                })
+                .toList();
     }
 
     /**
@@ -147,6 +165,7 @@ public class ApiFootballFixtureProvider {
             int toIndex = Math.min(
                     fromIndex + MAX_FIXTURE_IDS_PER_REQUEST,
                     distinctFixtureIdList.size());
+            // 최대 20개 경기 번호 묶음. 요청에는 1-2-3처럼 하이픈으로 이어 붙여 보낸다.
             List<String> batchFixtureIdList = distinctFixtureIdList.subList(fromIndex, toIndex);
 
             try {
@@ -220,6 +239,9 @@ public class ApiFootballFixtureProvider {
      * <p>모르는 코드는 임의 상태로 저장하지 않는다.<br>
      * 잘못된 정산으로 이어지지 않도록 즉시 예외를 발생시킨다.</p>
      *
+     * <p>{@code SUSP}(중단)·{@code INT}(일시 중단)는 재개될 수 있어 {@code LIVE}로 계속 추적하고,
+     * {@code AET}·{@code PEN}(연장·승부차기 뒤 종료)은 {@code FINISHED}로 본다.</p>
+     *
      * @param statusShort API-Football {@code fixture.status.short}
      * @return 기존 경기 도메인 상태
      */
@@ -243,6 +265,8 @@ public class ApiFootballFixtureProvider {
      *
      * <p><strong>즉시 실패 대상</strong><br>
      * 그 밖의 HTTP 오류는 재시도하지 않고 호출부로 전달한다.</p>
+     *
+     * <p>응답 본문 검증({@code validateResponse}) 실패는 재시도하지 않고 바로 호출부로 전달한다.</p>
      *
      * @param uri RestClient URI 템플릿
      * @param uriVariables URI 템플릿에 채울 값
@@ -280,11 +304,15 @@ public class ApiFootballFixtureProvider {
 
             }
         }
+        // 위 반복은 마지막 시도에서 반환하거나 예외를 던지므로 정상 흐름에서는 여기까지 오지 않는다.
         throw new IllegalStateException("API-Football request failed: " + uri, lastException);
     }
 
     /**
      * HTTP 상태만으로 다시 시도해 볼 수 있는 일시적 실패인지 판단한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #fetchWithRetry}, {@code ApiFootballFixtureOddsProvider.fetchPreKickoff}
+     * (재시도 대상 오류는 호출부로 올리고, 나머지 4xx는 odds 없음으로 처리).
      *
      * @param exception API가 HTTP 오류로 응답한 예외
      * @return 408·429·499 또는 5xx 응답이면 {@code true}

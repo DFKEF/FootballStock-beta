@@ -18,6 +18,12 @@ import lombok.NoArgsConstructor;
  * 우선순위 키는 {@code (price, created_at, id)}로, 동시각 tie-break까지 명시한다 (D21).
  * {@code is_open}은 DB 생성 컬럼이며(§5, Flyway에서 정의), 인덱스는
  * {@code (player_id, side, is_open, price, created_at, id)}로 잡는다.
+ * <p>
+ * <b>수명주기</b> — {@code NEW → [PARTIALLY_FILLED]* → FILLED | CANCELLED}. 상태는 {@link #fill}과 {@link #cancel}만 바꾼다.
+ * 예약한 돈·주식은 이 엔티티가 아니라 {@code Wallet}·{@code Holding}에 있고, 풀어 주는 일은 {@code OrderService}·{@code TradeSettler}가 한다.
+ * <p>
+ * <b>만드는 곳</b> — {@code OrderService.placeOrder}(사용자·봇 공통).
+ * <b>바꾸는 곳</b> — {@code MatchingEngine.match}(새 주문과 상대 주문 양쪽 체결), {@code OrderService}(취소·수정).
  */
 @Entity
 @Table(name = "orders")
@@ -45,9 +51,11 @@ public class Order {
     @Column(nullable = false)
     private long price;
 
+    /** 처음 주문한 수량. 체결돼도 바뀌지 않는다. */
     @Column(nullable = false)
     private long quantity;
 
+    /** 아직 체결되지 않은 잔량. 체결마다 줄고 0이면 {@code FILLED}다. 누적 체결량 = quantity − remainingQuantity. */
     @Column(nullable = false)
     private long remainingQuantity;
 
@@ -59,6 +67,7 @@ public class Order {
     @Column(nullable = false)
     private int feeRateSnapshotBp;
 
+    /** 접수 시각(주입된 Clock). 같은 가격이면 먼저 낸 주문이 먼저 체결되는 기준이다(D21). */
     @Column(nullable = false)
     private Instant createdAt;
 
@@ -93,6 +102,8 @@ public class Order {
      * <p>
      * 활성 주문({@code NEW}·{@code PARTIALLY_FILLED})만 체결할 수 있다.
      * 체결 수량은 양수이면서 잔량 이하여야 한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code MatchingEngine.match}(새 주문과 상대 주문에 같은 수량으로 두 번).
      *
      * @param quantity  이번에 체결된 수량
      * @param updatedAt 갱신 시각 — 호출부가 주입된 {@code Clock}에서 얻어 넘긴다
@@ -120,6 +131,8 @@ public class Order {
      * 지갑·보유는 이 엔티티가 모르는 다른 애그리거트다.
      * <p>
      * 이미 종료 상태({@code FILLED}·{@code CANCELLED})면 거절한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code OrderService}(단건 취소·수정·봇 주문 일괄 취소).
      *
      * @param updatedAt 갱신 시각 — 호출부가 주입된 {@code Clock}에서 얻어 넘긴다 (§3.5)
      */

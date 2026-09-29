@@ -15,7 +15,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 상장 선수 목록·상세 정보와 경기별 배당 이력을 조회하는 API. */
+/**
+ * 상장 선수 목록·상세 정보와 경기별 배당 이력을 조회하는 API({@code /api/players}).
+ * <p>
+ * 로그인 없이 부를 수 있다({@code SecurityConfig}의 {@code /api/players/**} 공개 규칙). 계산은 {@code PlayerService}가 한다.
+ */
 @RestController
 @RequestMapping("/api/players")
 @RequiredArgsConstructor
@@ -24,7 +28,7 @@ public class PlayerController {
 
     private final PlayerService playerService;
 
-    /**
+        /**
      * 상장 선수 목록을 포지션·대회·팀으로 필터링하고 화면 지표로 정렬해 조회한다.
      * <p>
      * 정렬 속성은 {@code id}, {@code marketCap}, {@code changeRate}, {@code price}를
@@ -61,6 +65,13 @@ public class PlayerController {
     public PlayerResponse getPlayer(@PathVariable long id) {
         // 선수 상세 화면에 필요한 고정 정보와 시장 지표를 함께 조회한다.
         return playerService.getPlayer(id);
+    }
+
+    /** 선수의 현재 시각 이후 가장 가까운 예정 경기를 조회한다. */
+    @GetMapping("/{id}/next-fixture")
+    @Operation(summary = "선수 다음 경기 조회", description = "대회, 홈·원정 구분, 상대 팀과 킥오프 시각을 반환합니다.")
+    public PlayerResponse.NextFixture getNextFixture(@PathVariable long id) {
+        return playerService.getNextFixture(id);
     }
 
     /**

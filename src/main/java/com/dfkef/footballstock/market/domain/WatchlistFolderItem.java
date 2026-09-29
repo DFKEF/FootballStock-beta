@@ -10,7 +10,12 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
-/** 관심 폴더에 들어간 종목. 같은 종목은 서로 다른 폴더에 각각 들어갈 수 있다. */
+/**
+ * 관심 폴더에 들어간 종목. 같은 종목은 서로 다른 폴더에 각각 들어갈 수 있다.
+ * <p>
+ * 복합키 {@code (folderId, playerId)}라 한 폴더에는 같은 종목이 한 번만 들어간다.
+ * <b>만드는 곳</b> — {@code WatchlistService.addPlayer}. <b>지우는 곳</b> — {@code WatchlistService.removePlayer}·{@code deleteFolder}.
+ */
 @Entity
 @Table(name = "watchlist_folder_item")
 @IdClass(WatchlistFolderItemId.class)
@@ -35,7 +40,7 @@ public class WatchlistFolderItem {
         this.createdAt = createdAt;
     }
 
-    /** 관심 폴더에 종목을 추가한 시각까지 함께 고정한다. */
+    /** 관심 폴더에 종목을 추가한 시각까지 함께 고정한다. 호출: {@code WatchlistService.addPlayer}. */
     public static WatchlistFolderItem create(
             Long folderId,
             Long playerId,

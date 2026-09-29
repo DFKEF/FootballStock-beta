@@ -6,7 +6,13 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-/** 관리자 REST 직접 입력 — 라이브 데모 즉흥 연출(게임마스터 도구). */
+/**
+ * 관리자 REST 직접 입력 — 라이브 데모 즉흥 연출(게임마스터 도구).
+ * <p>
+ * 관리자가 보낸 이벤트·뉴스에서 provider({@code MANUAL})와 경기 번호를 이 클래스가 강제한 뒤 {@code EventIngestService.ingest}로 넘긴다.
+ * <b>호출하는 곳</b> — {@code AdminManualFeedController}({@code POST /api/admin/manual/fixtures/{fixtureId}/events},
+ * {@code POST /api/admin/manual/players/{externalPlayerId}/news}).
+ */
 @Slf4j
 @Component
 @RequiredArgsConstructor

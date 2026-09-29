@@ -4,6 +4,7 @@ import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.dto.RosterEntry;
+import com.dfkef.footballstock.feed.dto.AdminFixtureResponse;
 import com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.global.error.BusinessException;
@@ -26,6 +27,14 @@ import org.springframework.transaction.annotation.Transactional;
  * {@link StatIngestService}가 스탯의 깔때기인 것과 같은 자리다. 소스마다 명단을 얻는
  * 시점만 다르고(API 경기는 현재 소속 팀과 일정을 대조할 때, 리플레이는 픽스처 JSON의
  * {@code stats} 명단, 수기는 관리자 입력), 저장 모양과 상장 종목 조회는 여기서 공통으로 처리한다.
+ * <p>
+ * <b>호출하는 곳</b>
+ * <ul>
+ *   <li>{@code registerManual}: {@code AdminManualFeedController.registerFixtureRoster}, {@code APIbasedSyncService.registerFixture}(관리자 API 경기 등록)</li>
+ *   <li>{@code register}: {@code ReplayBasedSyncService.prepareFromFixtureFile}</li>
+ *   <li>{@code replaceRoster}: {@code APIbasedSyncService}(일정 동기화 {@code upsertFixture}, 예정 경기 명단 재정리)</li>
+ *   <li>{@code findRoster}: {@code StatIngestService}, {@code EventIngestService.onFullTime}, {@code APIbasedSyncService}</li>
+ * </ul>
  */
 @Slf4j
 @Service
@@ -42,6 +51,9 @@ public class FixtureRosterService {
      * <p>경기 행을 먼저 잠근 뒤 검증·삭제·저장·확정을 같은 트랜잭션에서 처리한다.
      * 요청의 {@link RosterEntry#externalTeamId()} 값은 사용하지 않고 홈·원정 선택에
      * 대응하는 경기의 팀 번호를 저장한다.</p>
+     *
+     * <p>미상장 선수가 한 명이라도 있으면 전체를 거절한다({@code PLAYER_NOT_FOUND}).
+     * 빈 목록이면 기존 명단을 모두 지우고 확정만 한다.</p>
      *
      * @param fixtureId 내부 경기 ID
      * @param entryList 관리자가 선택한 선수 외부 번호와 홈·원정 구분
@@ -61,6 +73,7 @@ public class FixtureRosterService {
 
         // 요청 전체를 먼저 검증해 일부 선수만 저장되는 상황을 막는다.
         List<Long> externalPlayerIdList = validateManualEntryList(entryList);
+        // 외부 선수 번호 → 내부 선수 ID. 개수가 요청과 다르면 미상장 선수가 섞인 것이다.
         Map<Long, Long> playerIdMap = playerRepository.findByExternalPlayerIdIn(externalPlayerIdList)
                 .stream()
                 .collect(Collectors.toMap(Player::getExternalPlayerId, Player::getId));
@@ -80,6 +93,7 @@ public class FixtureRosterService {
 
         // 요청에서 제외된 기존 선수를 먼저 지운 뒤 선택된 명단만 저장한다.
         fixtureListedPlayerRepository.deleteByFixtureId(fixtureId);
+        // 같은 (fixtureId, playerId) 행을 새로 저장하기 전에 삭제를 DB에 먼저 반영한다.
         fixtureListedPlayerRepository.flush();
         fixtureListedPlayerRepository.saveAll(listedPlayerList);
 
@@ -107,6 +121,7 @@ public class FixtureRosterService {
                 .distinct()
                 .toList();
 
+        // 외부 선수 번호 → 내부 선수 ID. 미상장 선수는 이 Map에 없어 아래 filter에서 빠진다.
         Map<Long, Long> playerIdMap = playerRepository.findByExternalPlayerIdIn(externalPlayerIdList)
                 .stream()
                 .collect(Collectors.toMap(Player::getExternalPlayerId, Player::getId));
@@ -159,11 +174,43 @@ public class FixtureRosterService {
         return fixtureListedPlayerRepository.findByFixtureIdOrderByPlayerIdAsc(fixtureId);
     }
 
+    /** 관리자 화면에 경기 명단의 선수 이름과 외부 번호를 함께 제공한다. */
+    @Transactional(readOnly = true)
+    public List<AdminFixtureResponse.RosterPlayer> findRosterDetails(long fixtureId) {
+        if (!fixtureRepository.existsById(fixtureId)) {
+            throw new BusinessException(ErrorCode.FIXTURE_NOT_FOUND);
+        }
+
+        // 명단과 선수 표시 정보를 각각 한 번에 읽는다.
+        List<FixtureListedPlayer> roster = findRoster(fixtureId);
+        List<Long> playerIds = roster.stream().map(FixtureListedPlayer::getPlayerId).toList();
+        Map<Long, Player> players = playerRepository.findAllById(playerIds).stream()
+                .collect(Collectors.toMap(Player::getId, player -> player));
+
+        // 명단에서 확정한 홈·원정과 당시 팀 번호를 유지한다.
+        return roster.stream().map(entry -> {
+            Player player = players.get(entry.getPlayerId());
+            if (player == null) {
+                throw new BusinessException(ErrorCode.PLAYER_NOT_FOUND);
+            }
+            return new AdminFixtureResponse.RosterPlayer(
+                    player.getId(), player.getExternalPlayerId(), player.getName(),
+                    entry.getTeamSide(), entry.getExternalTeamId());
+        }).toList();
+    }
+
     /*
         PRIVATE
      */
 
-    /** 수동 명단의 빈 항목·홈원정 누락·선수 중복을 검사한다. */
+    /**
+     * 수동 명단의 빈 항목·홈원정 누락·선수 중복을 검사한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #registerManual}(삭제·저장 전에 요청 전체를 먼저 검사).
+     *
+     * @param entryList 관리자가 보낸 명단
+     * @return 요청 순서 그대로의 외부 선수 번호 목록
+     */
     private List<Long> validateManualEntryList(List<RosterEntry> entryList) {
         if (entryList == null) {
             throw new BusinessException(ErrorCode.INVALID_FIXTURE);
@@ -183,7 +230,11 @@ public class FixtureRosterService {
                 .toList();
     }
 
-    /** 홈·원정 선택에 대응하는 경기의 외부 팀 번호를 반환한다. */
+    /**
+     * 홈·원정 선택에 대응하는 경기의 외부 팀 번호를 반환한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #registerManual}. 경기에 그 쪽 팀 번호가 비어 있으면 {@code INVALID_FIXTURE}로 거절한다.
+     */
     private long resolveExternalTeamId(Fixture fixture, RosterEntry entry) {
         Long externalTeamId = switch (entry.teamSide()) {
             case HOME -> fixture.getHomeExternalTeamId();

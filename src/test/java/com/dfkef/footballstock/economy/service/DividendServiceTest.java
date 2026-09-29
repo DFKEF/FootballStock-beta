@@ -45,7 +45,7 @@ import org.mockito.ArgumentCaptor;
 /**
  * {@link DividendService} — 5단계 배당 스냅샷·정산의 TDD 명세.
  * <p>
- * 구현에 필요한 저장소와 원장 기록 서비스는 생성자에 준비되어 있다. 아래 핵심 규칙은
+ * 구현에 필요한 저장소와 거래 기록 기록 서비스는 생성자에 준비되어 있다. 아래 핵심 규칙은
  * {@link DividendService} 구현과 함께 테스트로 고정한다.
  * <p>
  * <b>추가할 케이스 (시그니처 확정 후 — 오라클 손계산까지 준비된 상태):</b>
@@ -251,7 +251,7 @@ class DividendServiceTest {
     }
 
     @Test
-    @DisplayName("정산은 FT 권리 수량과 선수 쪽 난이도로 배당을 계산해 균형 원장을 기록한다")
+    @DisplayName("정산은 FT 권리 수량과 선수 쪽 난이도로 배당을 계산해 균형 거래 기록을 기록한다")
     void settlesFromEntitlementUsingThePlayersMatchSide() {
         Member member = mock(Member.class);
         Wallet wallet = mock(Wallet.class);

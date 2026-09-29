@@ -4,6 +4,10 @@ import java.time.Instant;
 
 /**
  * 메모리에서 집계한 1분봉 한 개를 조회·전송 계층에 전달하는 출력값.
+ * <p>
+ * <b>만드는 곳</b> — {@code LiveCandleAggregator}.
+ * <b>쓰는 곳</b> — {@code ChartQueryService}(차트 최초 조회의 {@code liveCandles}), {@code LiveCandlePublisher}({@code /topic/players/{playerId}/candles}로 전송).
+ * 같은 봉이면 {@code version}이 큰 쪽이 최신이다.
  *
  * @param playerId 대상 선수 종목 ID
  * @param bucketStart 봉이 담당하는 1분 구간의 UTC 시작 시각

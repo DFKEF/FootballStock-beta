@@ -1,11 +1,19 @@
 package com.dfkef.footballstock.bot.strategy;
 
+import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.dto.BotContext;
 import com.dfkef.footballstock.bot.dto.OrderIntent;
+import com.dfkef.footballstock.bot.service.MarketMakerReconciler;
+import com.dfkef.footballstock.bot.dto.ValueForecastData.Forecast;
 import com.dfkef.footballstock.global.common.Money;
 import com.dfkef.footballstock.market.domain.OrderSide;
+import com.dfkef.footballstock.market.service.OrderService;
+import com.dfkef.footballstock.player.domain.Player;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
@@ -16,9 +24,9 @@ import tools.jackson.databind.JsonNode;
  * <b>유동성을 "보증"하지 않고 "보완"한다</b> (D44). 보유 자산을 넘는 호가는 낼 수
  * 없다 — 5,030pt에 30주를 팔아 현금을 쥐어도 가격이 8,000pt로 오르면 같은 수량을
  * 되사기에 모자라므로, 그럴 땐 낼 수 있는 만큼만 낸다. 상장 직후에는 재고가
- * {@code maxInventory}에 꽉 차 있고 팔 유저도 없어 매도 전용으로 시작한다.
+ * {@code targetInventory}와 같고 {@code maxInventory}보다 작아 양방향 호가를 낼 여지가 있다.
  * <p>
- * 초기 국고 물량 30%와 {@code LIQUIDITY_POOL}에서 발행된 운영 현금을 배정받는다
+ * 초기 국고 물량은 30% 기준량의 절반이며 운영 현금은 {@code LIQUIDITY_POOL}에서 받는다
  * (§3.2). 그 자산과 거기서 나온 수익·배당은 개인 성과가 아니라 유동성 공급을
  * 위한 운영자산이므로 리더보드에서 제외된다 (D44).
  * <p>
@@ -29,6 +37,54 @@ import tools.jackson.databind.JsonNode;
  */
 @Component
 public class MarketMakerStrategy implements BotStrategy {
+
+    // OrderService가 이 전략을 주입받으므로, 순환 주입을 피하려고 필요할 때 꺼낸다.
+    private final ObjectProvider<OrderService> orderServiceProvider;
+    private final MarketMakerReconciler marketMakerReconciler;
+
+    /** 스프링이 쓰는 생성자. 수량 기반 MM 정합화에 필요한 의존성을 받는다. */
+    @Autowired
+    public MarketMakerStrategy(ObjectProvider<OrderService> orderServiceProvider,
+                               MarketMakerReconciler marketMakerReconciler) {
+        this.orderServiceProvider = orderServiceProvider;
+        this.marketMakerReconciler = marketMakerReconciler;
+    }
+
+    /** 의존성 없이 {@code evaluate(ctx)} 순수 계산만 쓰는 생성자. 지속 주문 메서드를 부르면 NPE가 난다. */
+    public MarketMakerStrategy() {
+        this(null, null);
+    }
+
+    /** 종목에 수량 기반 MM 상태가 있으면 지속 호가 흐름을 쓴다. 없으면 기존 {@code evaluate(ctx)} 흐름이다. */
+    @Override
+    public boolean managesOrders(boolean hasLadderState, Forecast forecast) {
+        return hasLadderState;
+    }
+
+    /**
+     * MM 차례의 한 틱 — 선수 락을 잡는 {@code OrderService.reconcileMarketMaker}로 정합화만 한다.
+     * 외부 주문이 없어도 상장 직후·재시작·강도 전환·배당으로 바뀐 자산이 이 틱에 호가로 반영된다.
+     */
+    @Override
+    public void manageOrders(BotConfig bot, Forecast forecast, long quantityPercent) {
+        orderServiceProvider.getObject().reconcileMarketMaker(bot.getPlayer().getId());
+    }
+
+    /**
+     * 선수 락을 이미 잡은 호출부에서 MM 호가를 정합화한다. {@link MarketMakerReconciler#reconcile}로 넘긴다.
+     * <b>호출하는 곳</b> — {@code OrderService}(명령 전·후), {@code ValueTradingCycleService}(판단 전·후).
+     */
+    public void reconcile(Player player) {
+        marketMakerReconciler.reconcile(player);
+    }
+
+    /**
+     * 종목의 수량 기반 MM 회원 ID. 없으면 빈 값.
+     * <b>호출하는 곳</b> — {@code OrderService.cancelActiveBotOrders}(강도 변경 때 MM 지속 호가를 일괄 취소에서 뺀다).
+     */
+    public Optional<Long> ladderMarketMakerId(long playerId) {
+        return marketMakerReconciler.ladderMarketMakerId(playerId);
+    }
 
     /**
      * 기준가 ±halfSpread로 양방향 호가를 내되, 재고 치우침을 skew로 보정하고
@@ -126,6 +182,7 @@ public class MarketMakerStrategy implements BotStrategy {
             5단계: 수량을 클램프한다.
                   가진 현금과 재고로 감당할 수 있는 만큼만 낸다.
          */
+        // 수수료까지 낼 수 있는 최대 수량 = 가용 현금 × 10,000 ÷ (매수가(unit) × (10,000 + 수수료bp)).
         long affordableBuyQuantity = Math.floorDiv(
                 Math.multiplyExact(ctx.availableBalanceUnit(), BotStrategy.BP_DENOMINATOR),
                 Math.multiplyExact(Money.ptToUnit(buyPricePt), BotStrategy.BP_DENOMINATOR + ctx.feeRateBp()));
@@ -134,7 +191,7 @@ public class MarketMakerStrategy implements BotStrategy {
 
         /*
             6단계: 수량이 0인 방향은 그 호가만 생략한다.
-                  상장 직후처럼 한쪽이 막히면 자연히 단방향 호가가 된다.
+                  한쪽이 막히면 자연히 단방향 호가가 된다.
          */
         List<OrderIntent> orderIntents = new ArrayList<>();
         if (buyQuantity > 0L) {

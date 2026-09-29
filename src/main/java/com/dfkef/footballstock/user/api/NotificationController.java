@@ -19,7 +19,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 내 알림 조회·읽음·삭제 API (D47). */
+/**
+ * 내 알림 조회·읽음·삭제 API({@code /api/notifications}, D47). 알림을 만드는 API는 없다.
+ * <p>
+ * 모든 요청은 로그인이 필요하다. 회원 ID는 요청 값이 아니라 토큰에서 꺼내므로 다른 회원의 알림에는 접근할 수 없다.
+ */
 @RestController
 @RequestMapping("/api/notifications")
 @RequiredArgsConstructor
@@ -43,6 +47,8 @@ public class NotificationController {
     }
 
     /**
+     * 읽지 않은 내 알림 수를 조회한다(헤더 알림 표시용).
+     *
      * @param memberId JWT에서 확인한 회원 ID
      * @return 읽지 않은 내 알림 수
      */

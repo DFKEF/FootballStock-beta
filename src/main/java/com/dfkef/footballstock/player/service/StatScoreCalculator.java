@@ -40,6 +40,9 @@ import org.springframework.stereotype.Component;
  * <b>이 클래스는 대회 이름도 리그 강도 계수 {@code c}도 모른다.</b> 경기 하나의
  * 원시 스탯을 점수로 바꾸는 것이 전부이며, {@code c} 적용은 상장 전용인
  * {@link HistoricalScoreNormalizer}의 책임이다 (D41).
+ * <p>
+ * <b>호출하는 곳</b> — {@link #calculateMilli}: {@code DividendService.settle}(경기 배당).
+ * {@link #seasonAggregateMilli}: {@code ListingService}(상장 E[S]₀ 백필).
  */
 @Component
 public class StatScoreCalculator {
@@ -61,11 +64,13 @@ public class StatScoreCalculator {
      * @return S의 성분 분해 (× 1,000)
      */
     public StatScore calculateMilli(Stat stat) {
+        // 출전 기본점 ×1,000: 60분 이상 1.0, 1~59분 0.5, 결장 0
         long appearanceScore =
                 stat.minutes() >= 60 ? 1_000L
                         : stat.minutes() > 0 ? 500L
                         : 0L;
 
+        // 생산 항 ×1,000: 골 8, 도움 5, 평점 (R − 6.5) × 2 — ratingMilli가 이미 ×1,000이라 (ratingMilli − 6,500) × 2가 곧 milli 값이다
         long productionScore =
                 stat.goals() * 8_000L
                 + stat.assists() * 5_000L
@@ -95,6 +100,7 @@ public class StatScoreCalculator {
      * @return 시즌 합산된 S 성분 (× 1,000)
      */
     public StatScore seasonAggregateMilli(SeasonCompetitionStats seasonStats) {
+        // 출전수×0.5 + 선발×0.5 = 선발×1.0 + 교체출전×0.5 (선발은 출전수에도 포함되므로)
         long appearanceScore = seasonStats.appearances() * 500L + seasonStats.lineups() * 500L;
 
         long productionScore = seasonStats.goals() * 8_000L

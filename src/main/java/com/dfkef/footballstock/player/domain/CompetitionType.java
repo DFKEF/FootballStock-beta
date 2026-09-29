@@ -15,6 +15,9 @@ package com.dfkef.footballstock.player.domain;
  * </ul>
  * 잉글랜드 매핑: {@code DOMESTIC_SUPER_CUP} = Community Shield,
  * {@code DOMESTIC_CUP_PRIMARY} = FA Cup, {@code DOMESTIC_CUP_SECONDARY} = EFL Cup.
+ * <p>
+ * <b>쓰는 곳</b> — {@code ListingService}가 분류 행에서 이 값을 읽고, {@code HistoricalScoreNormalizer.coefficientFor}가 분기한다.
+ * 대회 factor는 {@code market_config}에서 이 상수 이름({@code name()})을 키로 읽는다.
  */
 public enum CompetitionType {
 

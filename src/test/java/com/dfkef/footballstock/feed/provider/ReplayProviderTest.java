@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.feed.provider;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
@@ -84,6 +86,35 @@ class ReplayProviderTest {
         order.verify(fixture).markLive();
         order.verify(fixtureRepository).save(fixture);
         verifyNoInteractions(botContextFactory);
+    }
+
+    @Test
+    @DisplayName("재생 상태는 배속과 경과 경기 분, 처리한 이벤트 수를 반환한다")
+    void reportsRunningReplayStatus() {
+        when(fixtureFileReader.read("1208037.json"))
+                .thenReturn(replayFixture("""
+                        {
+                          "externalEventId": "1208037|0|GOAL",
+                          "eventType": "GOAL",
+                          "minute": 0
+                        },
+                        {
+                          "externalEventId": "1208037|12|ASSIST",
+                          "eventType": "ASSIST",
+                          "minute": 12
+                        }
+                        """));
+
+        provider.start(1L, 30);
+        provider.tick();
+
+        var status = provider.getStatus(1L);
+        assertTrue(status.running());
+        assertEquals(30, status.speed());
+        assertEquals(NOW, status.startedAt());
+        assertEquals(0L, status.elapsedMatchMinute());
+        assertEquals(1, status.processedEventCount());
+        assertEquals(2, status.totalEventCount());
     }
 
     @Test

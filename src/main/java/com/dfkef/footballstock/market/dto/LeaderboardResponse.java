@@ -2,6 +2,9 @@ package com.dfkef.footballstock.market.dto;
 
 /**
  * 일일 수익률·배당 리더보드의 회원 한 명을 나타낸다 (D18).
+ * <p>
+ * <b>만드는 곳</b> — {@code LeaderboardService}. <b>쓰는 곳</b> — {@code LeaderboardController}({@code /api/leaderboard/returns}·{@code /dividends}·{@code /me}).
+ * {@code dailyReturnBp}는 오늘 들어온 {@code SEED}·{@code DAILY_BONUS} 입금을 뺀 현재 총자산으로 계산한다.
  *
  * @param rank 요청한 정렬 기준의 순위
  * @param memberId 회원 ID

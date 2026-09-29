@@ -4,8 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.dfkef.footballstock.feed.domain.EventType;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.dto.ApiFootballFixtureRegisterRequest;
 import com.dfkef.footballstock.feed.dto.ApiFootballFixtureRegisterRequest.PlayerSelection;
 import com.dfkef.footballstock.feed.provider.ManualFixtureOddsProvider;
@@ -21,9 +26,13 @@ import com.dfkef.footballstock.feed.service.FixtureSaveService;
 import com.dfkef.footballstock.feed.dto.RosterEntry;
 import com.dfkef.footballstock.feed.service.FixtureSettlementService;
 import com.dfkef.footballstock.feed.service.ManualSyncService;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.player.domain.MatchSide;
+import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.Sort;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 /** 관리자 경기·수기 피드 Controller가 기존 Provider·Service로 위임하는지 검증한다. */
 class AdminFixtureControllerTest {
@@ -39,10 +48,13 @@ class AdminFixtureControllerTest {
     private final FixtureRosterService fixtureRosterService = mock(FixtureRosterService.class);
     private final APIbasedSyncService apiBasedSyncService = mock(APIbasedSyncService.class);
     private final FixtureSettlementService fixtureSettlementService = mock(FixtureSettlementService.class);
+    private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
     private final AdminFixtureController controller = new AdminFixtureController(
             manualSyncService,
             apiBasedSyncService,
-            fixtureSettlementService
+            fixtureSettlementService,
+            fixtureRosterService,
+            fixtureRepository
     );
     private final AdminManualFeedController manualFeedController = new AdminManualFeedController(
             manualProvider,
@@ -121,6 +133,56 @@ class AdminFixtureControllerTest {
         controller.releaseSettlementHold(FIXTURE_ID);
 
         verify(fixtureSettlementService).releaseSettlementHold(FIXTURE_ID);
+    }
+
+    @Test
+    void delegatesRosterLookup() {
+        List<com.dfkef.footballstock.feed.dto.AdminFixtureResponse.RosterPlayer> roster = List.of();
+        when(fixtureRosterService.findRosterDetails(FIXTURE_ID)).thenReturn(roster);
+
+        assertEquals(roster, controller.getRoster(FIXTURE_ID));
+        verify(fixtureRosterService).findRosterDetails(FIXTURE_ID);
+    }
+
+    @Test
+    void listsAdminFixturesWithRequestedFieldsInKickoffOrder() throws Exception {
+        Fixture fixture = mock(Fixture.class);
+        Instant kickoffAt = Instant.parse("2026-09-24T12:00:00Z");
+        when(fixture.getId()).thenReturn(10L);
+        when(fixture.getProvider()).thenReturn("REPLAY");
+        when(fixture.getExternalFixtureId()).thenReturn("1224064");
+        when(fixture.getCompetition()).thenReturn("Bundesliga");
+        when(fixture.getHomeTeam()).thenReturn("FC St. Pauli");
+        when(fixture.getAwayTeam()).thenReturn("Bayern München");
+        when(fixture.getKickoffAt()).thenReturn(kickoffAt);
+        when(fixture.getStatus()).thenReturn(FixtureStatus.SCHEDULED);
+        when(fixture.getHomeWinOddsMilli()).thenReturn(13_000L);
+        when(fixture.getDrawOddsMilli()).thenReturn(7_000L);
+        when(fixture.getAwayWinOddsMilli()).thenReturn(1_200L);
+        when(fixtureRepository.findAll(Sort.by("kickoffAt", "id"))).thenReturn(List.of(fixture));
+
+        MockMvcBuilders.standaloneSetup(controller).build()
+                .perform(get("/api/admin/fixtures"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(10))
+                .andExpect(jsonPath("$[0].provider").value("REPLAY"))
+                .andExpect(jsonPath("$[0].externalFixtureId").value("1224064"))
+                .andExpect(jsonPath("$[0].competition").value("Bundesliga"))
+                .andExpect(jsonPath("$[0].homeTeam").value("FC St. Pauli"))
+                .andExpect(jsonPath("$[0].awayTeam").value("Bayern München"))
+                .andExpect(jsonPath("$[0].kickoffAt").exists())
+                .andExpect(jsonPath("$[0].status").value("SCHEDULED"))
+                .andExpect(jsonPath("$[0].homeWinOddsMilli").value(13_000))
+                .andExpect(jsonPath("$[0].drawOddsMilli").value(7_000))
+                .andExpect(jsonPath("$[0].awayWinOddsMilli").value(1_200));
+        verify(fixtureRepository).findAll(Sort.by("kickoffAt", "id"));
+    }
+
+    @Test
+    void delegatesSettlementCancel() {
+        controller.cancelSettlement(FIXTURE_ID);
+
+        verify(fixtureSettlementService).cancelSettlement(FIXTURE_ID);
     }
 
     private NormalizedEvent event(EventType eventType) {

@@ -16,8 +16,13 @@ import java.util.Optional;
  *
  * <p><strong>저장 규칙</strong><br>
  * 사용한 공급자 키는 {@code Fixture.oddsSource}에 기록한다.<br>
- * 수기·리플레이 배당률은 킥오프 전에만 저장한다.<br>
- * API-Football은 프리매치 배당률을 FT에도 제공하므로 종료 복구 시점의 저장을 허용한다.</p>
+ * 리플레이 등 일반 배당률은 킥오프 전에만 저장한다.<br>
+ * API-Football은 프리매치 배당률을 FT에도 제공하므로 종료 복구 시점의 저장을 허용한다.<br>
+ * 관리자가 확인해 넣는 수기 배당률도 킥오프 뒤 저장을 허용한다({@code Fixture.snapshotOdds}).</p>
+ *
+ * <p><strong>쓰는 곳</strong><br>
+ * {@code APIbasedSyncService}가 모든 구현을 {@code List}로 받아 {@code @Order} 순서대로 {@code fetchPreKickoff}를 부른다.<br>
+ * 실제 값을 돌려주는 구현은 현재 {@code ApiFootballFixtureOddsProvider}뿐이다.</p>
  */
 public interface FixtureOddsProvider {
 

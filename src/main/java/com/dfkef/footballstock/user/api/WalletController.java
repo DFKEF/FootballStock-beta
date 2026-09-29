@@ -22,11 +22,16 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.LocalDate;
 import java.util.List;
 
-/** 내 지갑·계좌 원장·총자산 추이와 저자산 충전 보너스 API. */
+/**
+ * 내 지갑 잔액·계좌 거래 기록·총자산 추이와 저자산 충전 보너스 API({@code /api/wallet}).
+ * <p>
+ * 잔액·추이·보너스는 {@code WalletService}, 거래 기록은 {@code AccountTransactionService},
+ * 보너스 기준선은 {@code MarketConfigService}에 그대로 위임한다. 모든 요청은 로그인이 필요하다.
+ */
 @RestController
 @RequestMapping("/api/wallet")
 @RequiredArgsConstructor
-@Tag(name = "지갑", description = "내 잔고·계좌 원장·자산 추이와 저자산 보너스")
+@Tag(name = "지갑", description = "내 잔고·계좌 거래 기록·자산 추이와 저자산 보너스")
 @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)
 public class WalletController {
 
@@ -49,7 +54,7 @@ public class WalletController {
     }
 
     /**
-     * 내 계좌 원장을 조회한다.
+     * 내 계좌 거래 기록을 조회한다.
      * <p>
      * {@code from}과 {@code to}는 UTC 날짜이며 양 끝 날짜를 모두 포함한다.
      * 둘 다 생략하면 최근 1개월을 조회하고, 둘 중 하나만 전달하면 요청을 거부한다.
@@ -58,7 +63,7 @@ public class WalletController {
      * @param filter 전체·입금·출금·배당 필터
      * @param from 조회 시작일(포함)
      * @param to 조회 종료일(포함)
-     * @return 조건에 맞는 최신순 계좌 원장
+     * @return 조건에 맞는 최신순 계좌 거래 기록
      */
     @GetMapping("/transactions")
     @Operation(summary = "내 계좌 기록 조회", description = "전체·입금·출금·배당 필터와 UTC 날짜 범위를 지원하며 기간 생략 시 최근 1개월을 조회합니다.")

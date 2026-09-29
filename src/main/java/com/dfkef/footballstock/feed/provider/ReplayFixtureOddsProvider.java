@@ -11,6 +11,10 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>리플레이 경기는 이벤트와 실제 킥오프 전 배당률을 함께 보관한다.<br>
  * 같은 파일을 다시 재생해도 동일한 {@code w}가 나오므로 테스트와 밸런싱 결과를 재현할 수 있다.</p>
+ *
+ * <p><strong>호출하는 곳</strong><br>
+ * {@code ReplayBasedSyncService.prepareFromFixtureFile}(경기 등록 전 odds 확인).<br>
+ * {@code fetchPreKickoff}는 구현하지 않아 {@code APIbasedSyncService}의 자동 조회에서는 빈 값이다.</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -37,7 +41,7 @@ public class ReplayFixtureOddsProvider implements FixtureOddsProvider {
         JsonNode root = fixtureFileReader.read(fixtureFileName);
         JsonNode odds = root.path("odds");
 
-        // odds가 없는 리플레이는 호출부가 수기 입력이나 폴백으로 이어갈 수 있게 비워 둔다.
+        // odds 블록이 없으면 빈 값을 돌려준다. 현재 호출부(ReplayBasedSyncService)는 이 경우 경기 등록을 거부한다.
         if (odds.isMissingNode() || odds.isNull()) {
             return Optional.empty();
         }

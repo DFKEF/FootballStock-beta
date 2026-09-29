@@ -21,6 +21,9 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>
  * {@link EventIngestService}의 스탯판이다. 이벤트는 타임라인·봇 반응용이고,
  * 이 표가 배당 계산 {@code S}의 유일한 입력이다 (D45).
+ * <p>
+ * <b>호출하는 곳</b> — {@code LiveEventPollingScheduler.pollFixture}(API FT), {@code FixtureSettlementService.finalCheckFixture}(정산 직전 최종본),
+ * {@code ReplayProvider.tick}(재생 끝), {@code ManualMatchStatProvider.submitStats}(관리자 입력).
  */
 @Slf4j
 @Service

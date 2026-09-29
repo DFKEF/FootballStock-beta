@@ -8,6 +8,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
@@ -82,6 +83,21 @@ class ApiFootballFixtureProviderTest {
 
         // Then: 두 응답의 경기 21개가 빠짐없이 합쳐진다.
         assertEquals(21, snapshotMap.size());
+    }
+
+    @Test
+    @DisplayName("팀의 다음 경기를 조회하고 요청한 UTC 날짜 범위만 반환한다")
+    void fetchesUpcomingFixturesWithoutGuessingSeason() {
+        server.expect(once(), requestTo("/fixtures?team=50&next=20"))
+                .andExpect(method(GET))
+                .andRespond(withSuccess(response("NS"), MediaType.APPLICATION_JSON));
+
+        var snapshotList = provider.fetchUpcomingByTeam(
+                50L,
+                LocalDate.of(2026, 9, 9),
+                LocalDate.of(2026, 9, 14));
+
+        assertEquals(List.of(), snapshotList);
     }
 
     private String response(String status) {

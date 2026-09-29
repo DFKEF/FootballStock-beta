@@ -12,6 +12,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.data.domain.PageRequest;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
@@ -32,6 +34,9 @@ class FixtureRepositoryTest {
 
     @Autowired
     private FixtureRepository fixtureRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Test
     @DisplayName("시작 임박·지난 SCHEDULED 경기와 LIVE 경기를 API 폴링 후보에 포함한다")
@@ -87,13 +92,55 @@ class FixtureRepositoryTest {
                 afterFinishedAt.stream().map(Fixture::getExternalFixtureId).toList());
     }
 
-    private void saveFixture(
+    @Test
+    @DisplayName("선수 명단의 현재 이후 SCHEDULED 경기 중 가장 가까운 상대를 조회한다")
+    void findsNextFixtureForPlayer() {
+        jdbcTemplate.update(
+                """
+                INSERT INTO player
+                    (id, name, team, position, market_value_eur_m, listing_price,
+                     total_shares, es0_baseline_milli, dividend_unit,
+                     bot_intensity, status, listed_at)
+                VALUES (1, 'Player', 'Home', 'FW', 100, 1000,
+                        10000, 1000, 10, 'HIGH', 'LISTED', ?)
+                """,
+                NOW.minusSeconds(86_400));
+        Fixture later = saveFixture(
+                "later", "API_FOOTBALL", FixtureStatus.SCHEDULED, NOW.plusSeconds(7_200));
+        Fixture next = saveFixture(
+                "next", "API_FOOTBALL", FixtureStatus.SCHEDULED, NOW.plusSeconds(3_600));
+        Fixture live = saveFixture(
+                "live-player", "API_FOOTBALL", FixtureStatus.LIVE, NOW.plusSeconds(1_800));
+        for (Fixture fixture : List.of(later, next, live)) {
+            jdbcTemplate.update(
+                    """
+                    INSERT INTO fixture_listed_player
+                        (fixture_id, player_id, team_side, external_team_id)
+                    VALUES (?, 1, 'HOME', 50)
+                    """,
+                    fixture.getId());
+        }
+
+        FixtureRepository.NextFixtureRow result = fixtureRepository
+                .findNextFixtures(
+                        1L,
+                        FixtureStatus.SCHEDULED,
+                        NOW,
+                        PageRequest.of(0, 1))
+                .getFirst();
+
+        assertEquals("HOME", result.getSide().name());
+        assertEquals("Away", result.getFixture().getAwayTeam());
+        assertEquals(NOW.plusSeconds(3_600), result.getFixture().getKickoffAt());
+    }
+
+    private Fixture saveFixture(
             String externalFixtureId,
             String provider,
             FixtureStatus status,
             Instant kickoffAt
     ) {
-        fixtureRepository.save(Fixture.builder()
+        return fixtureRepository.save(Fixture.builder()
                 .provider(provider)
                 .externalFixtureId(externalFixtureId)
                 .competition("Premier League")

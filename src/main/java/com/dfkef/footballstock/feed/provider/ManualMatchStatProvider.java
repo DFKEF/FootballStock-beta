@@ -16,6 +16,8 @@ import org.springframework.stereotype.Component;
  * <p>
  * 다른 두 구현과 달리 pull이 없다 — 스탯이 REST로 <b>밀려들어오기</b> 때문이다.
  * 라이브 데모에서 API 없이 경기 결과를 꾸며 배당까지 돌려볼 때 쓰는 게임마스터 도구다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code AdminManualFeedController}({@code POST /api/admin/manual/fixtures/{fixtureId}/stats}·{@code /full-time}).
  */
 @Slf4j
 @Component
@@ -33,6 +35,13 @@ public class ManualMatchStatProvider implements MatchStatProvider {
 
     /**
      * 관리자가 입력한 경기 하나의 스탯·평점 스냅샷을 수신한다.
+     * <p>
+     * <b>흐름</b>
+     * <ol>
+     *   <li>평점 자연키와 스탯 목록이 비었는지 검사한다.</li>
+     *   <li>{@code StatIngestService.ingest}로 배당 입력({@code player_match_stat})을 저장한다.</li>
+     *   <li>같은 스탯의 팀·평점을 {@code BotContextFactory.updateRating}으로 봇 메모리에 넣는다. 같은 자연키가 다시 오면 처음 값만 유지된다.</li>
+     * </ol>
      *
      * @param fixtureId 대상 경기 ID (내부 ID)
      * @param snapshot  명시적 평점 자연키와 결장자를 포함한 선수별 스탯
@@ -64,7 +73,13 @@ public class ManualMatchStatProvider implements MatchStatProvider {
                 fixtureId, snapshot.ratingSnapshotId(), statLineList.size());
     }
 
-    /** 수기 FT 선언 뒤에도 마지막 스냅샷은 지연 노출될 수 있으므로 공통 Factory의 5분 보존 정책을 따른다. */
+    /**
+     * 수기 FT 선언 뒤에도 마지막 스냅샷은 지연 노출될 수 있으므로 공통 Factory의 5분 보존 정책을 따른다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminManualFeedController.finishFixture}({@code EventIngestService.onFullTime} 직후).
+     *
+     * @param fixtureId 종료를 선언한 내부 경기 ID
+     */
     public void markFixtureClosing(long fixtureId) {
         botContextFactory.markFixtureClosing(fixtureId, clock.instant());
         log.info("Manual fixture marked closing: fixtureId={}", fixtureId);

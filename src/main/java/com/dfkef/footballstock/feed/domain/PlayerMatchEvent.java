@@ -17,6 +17,10 @@ import lombok.NoArgsConstructor;
  * 유효 이벤트다 — 그 유효 집합은 <b>타임라인 표시와 봇 반응(D31)에만</b> 쓴다.
  * <b>배당은 이 표를 읽지 않는다</b> (D45): 배당 입력은 {@code player_match_stat}이다.
  * 뉴스 이벤트(D17)는 {@link #fixture}·{@link #minute}가 없다.
+ * <p>
+ * <b>만드는 곳</b> — {@code EventIngestService.ingest}만 INSERT한다(API-Football·리플레이·수기 provider 공통 입구).
+ * <b>읽는 곳</b> — {@code ApiFootballEventProvider}(이전 활성 이벤트와 새 응답 비교), {@code EventIngestService}(중복·정정 대상 조회),
+ * {@code BotContextFactory}(정정된 원본을 뺀 이벤트를 봇 노출 이벤트로, 부상·출전 정지·복귀 뉴스를 기대치 보정으로).
  */
 @Entity
 @Table(uniqueConstraints = @UniqueConstraint(columnNames = {"provider", "externalEventId"}))
@@ -31,12 +35,14 @@ public class PlayerMatchEvent {
     @Column(nullable = false)
     private String provider;
 
+    /** provider 안에서 재수신해도 변하지 않는 이벤트 키(만드는 규칙은 {@code NormalizedEvent} 설명). {@code provider}와 묶어 UNIQUE다. */
     @Column(nullable = false)
     private String externalEventId;
 
 //    @Column
 //    private Long fixtureId;
 
+    /** 이벤트가 속한 경기. 경기와 무관한 뉴스(D17)면 {@code null}. */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "fixture_id")
     private Fixture fixture;
@@ -55,6 +61,7 @@ public class PlayerMatchEvent {
     @Column
     private String playerName;
 
+    /** 연결된 상장 종목. provider 선수 번호로 찾지 못한 미상장 선수면 {@code null}로 저장한다(D48). */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "player_id")
     private Player player;
@@ -63,15 +70,22 @@ public class PlayerMatchEvent {
     @Column(nullable = false)
     private EventType eventType;
 
+    /** 경기 분. 뉴스면 {@code null}. 추가시간은 별도 컬럼에 저장하지 않는다. */
     @Column
     private Integer minute;
 
+    /** 정정 체인에서의 순번. 원본은 1이고, 정정 이벤트는 대체한 이벤트의 버전 + 1이다. */
     @Column(nullable = false)
     private int version;
 
 //    @Column
 //    private Long supersedesEventId;
 
+    /**
+     * 이 이벤트가 대체(카드 정정·VAR 취소)하는 이전 이벤트. 원본이면 {@code null}.
+     * <p>
+     * UNIQUE라 한 이벤트는 한 번만 대체된다. 이 행을 가리키는 이벤트가 없으면 체인 말단 = 유효 이벤트다.
+     */
     @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(
             name = "supersedes_event_id",

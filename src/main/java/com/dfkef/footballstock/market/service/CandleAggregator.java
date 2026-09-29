@@ -25,6 +25,9 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>
  * 체결 경로와는 완전히 분리된 배치다. 체결마다 봉을 갱신하면 1분짜리 봉 행이
  * hot row가 되어, 종목별로 직렬화된 체결 경로에 락을 하나 더 얹게 된다.
+ * <p>
+ * <b>두 겹 구조</b> — 진행 중인 1분봉과 최근 닫힌 1분봉은 {@code LiveCandleAggregator}(메모리)가,
+ * 확정 봉은 이 클래스가 DB에 만든다. 차트 조회({@code ChartQueryService})가 둘을 함께 돌려준다.
  */
 @Service
 @RequiredArgsConstructor
@@ -33,10 +36,10 @@ public class CandleAggregator {
 
     /** 늦게 커밋된 체결을 다음 실행에서 반영하기 위해 다시 계산할 닫힌 봉 개수. */
     private static final int MINUTE_RECALCULATION_BUCKETS = 3;
-    private static final int FIFTEEN_MINUTE_RECALCULATION_BUCKETS = 2;
-    private static final int HOUR_RECALCULATION_BUCKETS = 2;
-    private static final int DAY_RECALCULATION_BUCKETS = 7;
-    private static final int WEEK_RECALCULATION_BUCKETS = 2;
+    private static final int FIFTEEN_MINUTE_RECALCULATION_BUCKETS = 2;  // 매분 다시 계산할 닫힌 15분봉 수
+    private static final int HOUR_RECALCULATION_BUCKETS = 2;  // 매분 다시 계산할 닫힌 1시간봉 수
+    private static final int DAY_RECALCULATION_BUCKETS = 7;  // 매분 다시 계산할 닫힌 일봉 수
+    private static final int WEEK_RECALCULATION_BUCKETS = 2;  // 매분 다시 계산할 닫힌 주봉 수
 
     private final TradeRepository tradeRepository;
     private final PriceCandleRepository priceCandleRepository;
@@ -62,6 +65,9 @@ public class CandleAggregator {
      *   <li>구간 배정 기준은 {@code executedAt}, 경계는 전부 UTC 고정
      *       (일봉 = UTC 자정, 주봉 = ISO 월요일 UTC 자정)</li>
      * </ol>
+     * <p>
+     * <b>흐름</b> — 굵기별 재집계 시작 시각 계산 → (봉 테이블이 비었으면 {@code backfillRecentBuckets}로 끝) →
+     * 체결로 1분봉 → 1분봉으로 15분봉 → 15분봉으로 1시간봉 → 1시간봉으로 일봉 → 일봉으로 주봉.
      */
     @Scheduled(cron = "0 * * * * *", zone = "UTC")
     @Transactional
@@ -380,14 +386,14 @@ public class CandleAggregator {
         private long closePrice;
         private long volume;
 
-        /** 첫 체결 가격으로 시가와 초기 고가·저가를 고정한다. */
+        /** 첫 체결 가격으로 시가와 초기 고가·저가를 고정한다. 종가·거래량은 호출부가 곧바로 {@link #add(Trade)}로 채운다. */
         private CandleValues(Trade firstTrade) {
             this.openPrice = firstTrade.getPrice();
             this.highPrice = firstTrade.getPrice();
             this.lowPrice = firstTrade.getPrice();
         }
 
-        /** 첫 하위 봉의 시가와 초기 고가·저가로 상위 봉 계산을 시작한다. */
+        /** 첫 하위 봉의 시가와 초기 고가·저가로 상위 봉 계산을 시작한다. 종가·거래량은 호출부가 곧바로 {@link #add(PriceCandle)}로 채운다. */
         private CandleValues(PriceCandle firstCandle) {
             this.openPrice = firstCandle.getOpenPrice();
             this.highPrice = firstCandle.getHighPrice();

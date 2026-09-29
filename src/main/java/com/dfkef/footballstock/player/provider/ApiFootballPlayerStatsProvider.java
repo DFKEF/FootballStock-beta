@@ -28,6 +28,10 @@ import tools.jackson.databind.JsonNode;
  * 자세한 내용은 {@code Markdown/Project/FootballStock/API-FOOTBALL-NOTES.md} 참조.
  * <p>
  * API 키는 환경변수로만 주입한다 — 소스·문서 어디에도 평문 커밋 금지.
+ * <p>
+ * <b>호출하는 곳</b> — {@code AdminPlayerController}가 이 구현체를 {@code ListingService.listPlayer}에 넘기고,
+ * 상장 계산이 {@link #fetchSeasons}로 시즌을 고른 뒤 {@link #fetchSeasonStats}를 시즌마다 부른다.
+ * 같은 인터페이스를 구현한 수동 상장용 provider가 있어 {@code @Primary}로 기본 구현을 정한다.
  */
 @Primary
 @Component
@@ -80,20 +84,21 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
     }
 
     /**
-     * {@code RestClient}로 호출해 API 응답의 대회별 집계를 {@link SeasonCompetitionStats}로 매핑한다.
+     * {@code /players?id&season}을 호출해 응답의 대회별 집계를 {@link SeasonCompetitionStats}로 매핑한다.
      * <p>
      * Provider는 다음 원시 정보만 보존한다.
      * <ol>
      *   <li>{@code team.id}와 {@code league.id}를 결과에 그대로 보존
-     *   <li>{@code games.rating}(문자열 실수)을 × 1,000 정수로 환산
-     *       — 출전 0이면 조각 제외, 출전 기록이 있는데 없으면 상장 실패
-     *   <li>{@code cards.red} → {@code redCards}, {@code games.lineups} → {@code lineups}
+     *   <li>출전 수({@code games.appearences}, API 원문 철자)가 0인 조각은 뺀다
+     *   <li>{@code games.rating}(문자열 실수)을 × 1,000 정수로 환산 — 없으면 {@code null}을 그대로 담는다
+     *   <li>퇴장 수 = {@code cards.red + cards.yellowred}, 선발 수 = {@code games.lineups}
      * </ol>
-     * {@code league.id}의 유형 판정은 이 Provider가 아니라 상장 경로가
-     * {@code competition_classification}에서 처리한다.
-     * 시즌 윈도우 밖 요청은 호출 전에 거부해 쿼터를 아낀다.
-     * 최종 경로에서는 분류되지 않은 대회를 조용히 제외하거나 1.0으로 넘기지 않고
-     * 상장을 실패시킨다.
+     * {@code league.id}의 유형 판정과 "출전했는데 평점이 없음" 실패 판정은 이 Provider가 아니라 상장 경로({@code ListingService})가 한다.
+     * 분류되지 않은 대회를 조용히 제외하거나 1.0으로 넘기지 않고 상장을 실패시키는 것도 상장 경로다.
+     *
+     * @param externalPlayerId API-Football {@code player.id}
+     * @param season 시즌 시작 연도
+     * @return 출전이 있는 대회별 시즌 집계 목록
      */
     @Override
     public List<SeasonCompetitionStats> fetchSeasonStats(long externalPlayerId, int season) {
@@ -127,6 +132,7 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
         return statistics.valueStream()
                 .filter(jsonNode -> jsonNode.path("games").path("appearences").asInt() > 0)
                 .map(jsonNode -> {
+                    // 한 시즌에 이적했다면 같은 대회라도 팀별로 조각이 따로 온다.
                     long teamId = jsonNode.path("team").path("id").asLong();
                     long leagueId = jsonNode.path("league").path("id").asLong();
                     int appearances = jsonNode.path("games").path("appearences").asInt();

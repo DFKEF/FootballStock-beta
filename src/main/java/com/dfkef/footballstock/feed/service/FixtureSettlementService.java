@@ -42,6 +42,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 마지막 확인은 API-Football 경기만 하며, 수기·리플레이 경기는 DB에 있는 스탯 그대로 지급한다.
  * {@code SETTLEMENT_HELD} 경기는 조회 대상에서 빠지므로 관리자가 검토를 마칠 때까지
  * 자동 지급되지 않는다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code FixtureSettlementScheduler.tick}({@code findDueFixtureIds}·{@code finalCheck}·{@code settleFixture}),
+ * {@code AdminFixtureController}({@code holdSettlement}·{@code releaseSettlementHold}·{@code supplementPlayer}).
+ * {@code cancelSettlement}는 관리자 경기 API에서 호출한다.
  */
 @Slf4j
 @Service
@@ -183,6 +187,8 @@ public class FixtureSettlementService {
 
     /**
      * 종료된 경기의 자동 배당 정산을 관리자 검토가 끝날 때까지 보류한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminFixtureController.holdSettlement}.
      *
      * @param fixtureId 보류할 내부 경기 ID
      */
@@ -199,6 +205,8 @@ public class FixtureSettlementService {
      * <p>
      * 기존 {@code finishedAt}을 유지하므로 이미 유예가 지났다면 다음 정산 회차에서
      * 바로 처리될 수 있다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminFixtureController.releaseSettlementHold}.
      *
      * @param fixtureId 보류를 해제할 내부 경기 ID
      */
@@ -214,6 +222,8 @@ public class FixtureSettlementService {
      * 보류 중인 경기의 배당을 영구히 취소한다.
      * <p>
      * 취소한 경기는 보류 해제·자동 정산 어느 경로로도 다시 정산 대상이 되지 않는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminFixtureController.cancelSettlement}.
      *
      * @param fixtureId 배당을 취소할 내부 경기 ID
      */
@@ -232,6 +242,8 @@ public class FixtureSettlementService {
      * 추가하고 기존 저장 스탯을 확인한 뒤, 기존 배당 대상 수량이 없을 때만 준비한다.
      * {@code FINISHED}와 {@code SETTLEMENT_HELD}는 이후 기존 경기 정산을 기다리고,
      * {@code SETTLED}는 이 선수만 즉시 지급한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminFixtureController.supplementPlayer}({@code POST /api/admin/fixtures/{fixtureId}/players/{playerId}/supplement}).
      *
      * @param fixtureId 보완할 내부 경기 ID
      * @param playerId 보완할 내부 선수 ID
@@ -308,6 +320,8 @@ public class FixtureSettlementService {
      * 상태가 {@code FINISHED}로 남아 다음 틱에 다시 시도된다. 이미 지급된 선수는
      * {@code dividend_payout}의 {@code UNIQUE(fixture_id, player_id)}가 막으므로
      * 재시도해도 이중 지급이 되지 않는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code FixtureSettlementScheduler.tick}({@code finalCheck}를 통과한 경기만).
      *
      * @param fixtureId 정산할 경기 ID
      */
@@ -354,6 +368,8 @@ public class FixtureSettlementService {
 
     /**
      * 경기 하나를 잠근 뒤 상태를 다시 확인하고 최종 스탯·이벤트를 저장한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #finalCheck} 4단계(경기마다 {@code transactionTemplate} 트랜잭션 하나).
      *
      * @param fixtureId 확인할 내부 경기 ID
      * @param snapshot {@code /fixtures?ids=} 응답 한 건
@@ -389,6 +405,8 @@ public class FixtureSettlementService {
 
     /**
      * odds 없이 유예가 끝난 경기를 잠근 뒤 보류하고 관리자에게 알린다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #finalCheck} 1단계.
      *
      * @param fixtureId 보류할 내부 경기 ID
      */
@@ -407,6 +425,8 @@ public class FixtureSettlementService {
 
     /**
      * 관리자가 고른 홈·원정을 경기의 외부 팀 번호로 바꾼다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #supplementPlayer} 3단계.
      *
      * @param fixture 홈·원정 외부 팀 번호를 가진 경기
      * @param teamSide 관리자가 지정한 선수의 홈·원정 구분

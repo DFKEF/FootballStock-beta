@@ -15,6 +15,8 @@ import static org.mockito.Mockito.when;
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.domain.BotLifecycleStatus;
 import com.dfkef.footballstock.bot.repository.BotConfigRepository;
+import com.dfkef.footballstock.bot.repository.MarketMakerStateRepository;
+import com.dfkef.footballstock.bot.service.ValueTradingCycleService;
 import com.dfkef.footballstock.bot.strategy.FairValueCalculator;
 import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
 import com.dfkef.footballstock.bot.strategy.MomentumStrategy;
@@ -62,6 +64,8 @@ class BotEngineTest {
             new MomentumStrategy(),
             new PanicStrategy(),
             new MarketMakerStrategy(),
+            mock(MarketMakerStateRepository.class),
+            mock(ValueTradingCycleService.class),
             Clock.fixed(NOW, ZoneOffset.UTC)
     );
 
@@ -134,6 +138,31 @@ class BotEngineTest {
         engine.tick();
 
         verify(orderService).placeOrder(42L, request);
+    }
+
+    @Test
+    @DisplayName("MM 양쪽 호가는 post-only로 각각 제출하고 보류되어도 다른 쪽을 시도한다")
+    void submitsBothMarketMakerSidesPostOnly() {
+        BotConfig bot = bot(60L);
+        when(bot.getStrategy()).thenReturn("MM");
+        TickSnapshot snapshot = snapshot();
+        BotContext context = new BotContext(
+                60L, PLAYER_ID, 10_000L, List.of(10_000L), 10_000L, null,
+                408_000_000L, 1_500L, 25,
+                new ObjectMapper().readTree("{\"halfSpread\":0.006,\"quoteSize\":30,\"targetInventory\":1500,\"maxInventory\":3000,\"skewFactor\":0.02,\"maxAbsSkew\":0.02}"),
+                276L, 50L, null, 7_500, 6_000, List.of());
+        when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
+                .thenReturn(List.of(bot));
+        when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
+        when(botContextFactory.create(bot, snapshot)).thenReturn(context);
+
+        engine.tick();
+
+        verify(orderService).placePostOnlyOrder(60L,
+                new OrderRequest(PLAYER_ID, OrderSide.BUY, 9_940L, 30L));
+        verify(orderService).placePostOnlyOrder(60L,
+                new OrderRequest(PLAYER_ID, OrderSide.SELL, 10_060L, 30L));
+        verify(orderService, never()).placeOrder(anyLong(), any());
     }
 
     @Test

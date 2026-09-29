@@ -26,7 +26,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 로그인 회원의 보유 종목과 종목별 평가 결과를 조회 응답으로 조립한다. */
+/**
+ * 로그인 회원의 보유 종목과 종목별 평가 결과를 조회 응답으로 조립한다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code HoldingController}. 평단·평가금액·손익은 저장하지 않고 조회할 때마다 계산한다.
+ */
 @Service
 @RequiredArgsConstructor
 public class HoldingQueryService {
@@ -51,6 +55,8 @@ public class HoldingQueryService {
      *       평가손익과 총수익을 계산해 {@link HoldingQueryResponse.Holding}으로 변환한다.</li>
      * </ol>
      * 원가·평단가·평가금액·손익·누적 배당은 unit 단위이며, 가격은 pt 단위다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #getMyPortfolio}, {@link #getMyHolding}.
      *
      * @param memberId 조회할 회원 ID
      * @return 선수 정보와 평가 결과를 포함한 보유 종목 목록
@@ -75,7 +81,7 @@ public class HoldingQueryService {
         tradeRepository.findLatestByPlayerIdIn(playerIdList)
                 .forEach(trade -> latestPricePtMap.put(trade.getPlayerId(), trade.getPrice()));
 
-        // 배당 지급 원장에서 회원이 선수별로 실제 받은 금액을 합산한다.
+        // 배당 지급 거래 기록에서 회원이 선수별로 실제 받은 금액을 합산한다.
         Map<Long, Long> cumulativeDividendUnitMap = accountTransactionRepository
                 .findCumulativeDividendByMemberIdAndPlayerIdIn(memberId, playerIdList)
                 .stream()
@@ -163,6 +169,11 @@ public class HoldingQueryService {
                 .toList();
     }
 
+    /**
+     * 보유 행 하나를 평가 결과가 담긴 응답으로 계산해 바꾼다. 가격은 pt, 금액은 unit이다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #getMyHoldings}.
+     */
     private HoldingQueryResponse.Holding toHoldingResponse(
             Holding holding,
             Map<Long, Player> playerMap,
@@ -175,9 +186,11 @@ public class HoldingQueryService {
         }
 
         long ownedQuantity = Math.addExact(holding.getQuantity(), holding.getLockedQuantity());
+        // 체결이 한 번도 없는 종목은 상장가를 현재가로 쓴다.
         long lastPricePt = latestPricePtMap.getOrDefault(
                 holding.getPlayerId(), player.getListingPrice());
         long totalCostUnit = holding.getTotalCost();
+        // 1주당 평균 원가(unit, 내림). ownedQuantity는 getMyHoldings의 필터로 0보다 크다.
         long averagePriceUnit = totalCostUnit / ownedQuantity;
         long marketValueUnit = Math.multiplyExact(Money.ptToUnit(lastPricePt), ownedQuantity);
         long unrealizedPnlUnit = Math.subtractExact(marketValueUnit, totalCostUnit);
@@ -202,6 +215,7 @@ public class HoldingQueryService {
         );
     }
 
+    /** 같은 경기의 평탄 행들을 경기 카드 하나로 접는다. 경기 정보는 첫 행에서 읽는다. 호출: {@link #getTodayHoldingFixtures}. */
     private HoldingQueryResponse.TodayFixture toTodayHoldingFixtureResponse(
             List<FixtureRepository.TodayHoldingFixtureRow> fixtureRowList
     ) {

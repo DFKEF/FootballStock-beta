@@ -7,6 +7,10 @@ import com.dfkef.footballstock.feed.provider.ReplayFixtureFileReader;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
 import com.dfkef.footballstock.feed.provider.ReplayMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.player.domain.CompetitionType;
+import com.dfkef.footballstock.player.repository.CompetitionClassificationRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -36,6 +40,7 @@ public class ReplayBasedSyncService implements FixtureSyncService {
     private final ReplayMatchStatProvider replayMatchStatProvider;
     private final FixtureRosterService fixtureRosterService;
     private final ReplayFixtureFileReader fixtureFileReader;
+    private final CompetitionClassificationRepository competitionClassificationRepository;
     private final Clock clock;
 
     @Override
@@ -48,6 +53,8 @@ public class ReplayBasedSyncService implements FixtureSyncService {
      * <p>
      * 리플레이는 과거 실경기라 "킥오프가 미래" 검증 대신 재생용 가상 킥오프
      * 시각을 쓴다(주입된 Clock 기준) — 재생 시작 시점이 곧 킥오프.
+     * <p>
+     * odds와 명단 없이 경기만 저장한다. 운영 코드에서 부르는 곳은 없고, REST 경로는 {@link #prepareFromFixtureFile}을 쓴다.
      */
     @Override
     @Transactional
@@ -66,6 +73,9 @@ public class ReplayBasedSyncService implements FixtureSyncService {
      * JSON의 경기 메타와 필수 odds 블록을 확인한 뒤 홈·원정 {@code w}까지 스냅샷한다.
      * odds가 없으면 경기 행을 만들기 전에 거부한다.
      * 마지막으로 {@code stats} 블록의 선수들을 그 경기의 배당 대상 명단으로 등록한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminReplayController.prepare}({@code POST /api/admin/replay/prepare}).
+     * 한 트랜잭션이라 명단 저장까지 실패하면 경기 등록도 되돌린다.
      *
      * @param fixtureFileName 업로드로 보관한 파일 이름
      * @return 등록된 fixture ID
@@ -74,19 +84,43 @@ public class ReplayBasedSyncService implements FixtureSyncService {
     public long prepareFromFixtureFile(String fixtureFileName) {
         // 픽스처 JSON의 경기 메타를 공통 등록 계약으로 변환한다.
         JsonNode root = fixtureFileReader.read(fixtureFileName);
+        JsonNode competitionIdNode = root.path("externalCompetitionId");
+        Long externalCompetitionId = competitionIdNode.isNumber()
+                ? competitionIdNode.asLong() : null;
+        JsonNode homeTeamIdNode = root.path("homeExternalTeamId");
+        Long homeExternalTeamId = homeTeamIdNode.isNumber()
+                ? homeTeamIdNode.asLong() : null;
+        JsonNode awayTeamIdNode = root.path("awayExternalTeamId");
+        Long awayExternalTeamId = awayTeamIdNode.isNumber()
+                ? awayTeamIdNode.asLong() : null;
+        // kickoffAt은 검증용으로만 채우고(저장은 아래 가상 킥오프), 원본의 대회·홈·원정 번호를 유지한다.
         FixtureDraft draft = new FixtureDraft(
                 requiredText(root, "externalFixtureId"),
                 requiredText(root, "competition"),
                 requiredText(root, "homeTeam"),
                 requiredText(root, "awayTeam"),
                 Instant.parse(requiredText(root, "kickoffAt")),
-                null,
-                null,
-                null
+                externalCompetitionId,
+                homeExternalTeamId,
+                awayExternalTeamId
         );
 
-        // 수기·API 등록 경로와 같은 공식 클럽 경기 계약을 적용한다.
-        validateDraft(draft);
+        // API 원본의 외부 번호를 확인하고, 옛 내부 파일만 이름 계약을 따른다.
+        if (externalCompetitionId == null) {
+            validateDraft(draft);
+        } else {
+            validateDraftFields(draft);
+            if (homeExternalTeamId == null || homeExternalTeamId <= 0
+                    || awayExternalTeamId == null || awayExternalTeamId <= 0) {
+                throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+            }
+            if (competitionClassificationRepository.findById(externalCompetitionId)
+                    .filter(classification -> classification.getCompetitionType()
+                            != CompetitionType.EXCLUDED_FROM_ES0)
+                    .isEmpty()) {
+                throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+            }
+        }
 
         // odds 없는 리플레이가 경기만 먼저 남기지 않도록 등록 전에 필수 블록을 확인한다.
         Optional<OddsQuote> odds =
@@ -122,6 +156,7 @@ public class ReplayBasedSyncService implements FixtureSyncService {
         return fixture.getId();
     }
 
+    /** 경기 메타의 필수 문자열 필드를 읽고, 없거나 비어 있으면 등록 전에 실패시킨다. */
     private String requiredText(JsonNode root, String fieldName) {
         String value = root.path(fieldName).asString();
         if (value.isBlank()) {

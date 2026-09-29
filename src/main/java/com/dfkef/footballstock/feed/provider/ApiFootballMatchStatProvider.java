@@ -10,7 +10,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
-/** API-Football {@code /fixtures} 응답의 선수 스탯 변환기. */
+/**
+ * API-Football {@code /fixtures} 응답의 선수 스탯 변환기.
+ * <p>
+ * 외부 API를 직접 부르지 않고, {@code ApiFootballFixtureProvider}가 받아 둔 {@code players} 배열만 {@link StatLine}으로 바꾼다.
+ * <b>호출하는 곳</b> — {@code LiveEventPollingScheduler.pollStats}(LIVE는 봇 평점, FT는 배당 입력 저장까지),
+ * {@code FixtureSettlementService.finalCheckFixture}(정산 직전 최종 스탯).
+ */
 @Component
 @Slf4j
 public class ApiFootballMatchStatProvider implements MatchStatProvider {

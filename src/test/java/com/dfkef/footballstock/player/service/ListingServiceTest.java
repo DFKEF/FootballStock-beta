@@ -9,7 +9,6 @@ import static com.dfkef.footballstock.player.domain.CompetitionType.DOMESTIC_LEA
 import static com.dfkef.footballstock.player.domain.CompetitionType.EXCLUDED_FROM_ES0;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -17,6 +16,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
@@ -70,10 +70,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpStatus;
 
 /**
@@ -83,6 +86,7 @@ import org.springframework.http.HttpStatus;
  * {@code FORMULAS.md} §1·§2, {@code System Structure.md} §5.2,
  * {@code SCENARIOS.md} S1.
  */
+@ExtendWith(OutputCaptureExtension.class)
 class ListingServiceTest {
 
     private static final long EXTERNAL_PLAYER_ID = 276L;
@@ -146,7 +150,49 @@ class ListingServiceTest {
     class AutomaticListing {
 
         @Test
-        @DisplayName("이미 상장된 외부 선수 ID면 외부 조회와 저장·원장·봇 생성을 하지 않고 중복 상장을 거부한다")
+        @DisplayName("상장이 성공하면 각 progress의 완료 결과를 순서대로 로그에 남긴다")
+        void logsCompletedListingProgress(CapturedOutput output) {
+            givenStandardListing(2023, 2024);
+
+            service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider);
+
+            assertAll(
+                    () -> assertTrue(output.getOut().contains("progress=DUPLICATE_CHECK")),
+                    () -> assertTrue(output.getOut().contains("progress=SEASON_SELECTION")),
+                    () -> assertTrue(output.getOut().contains("progress=SEASON_STATS_FETCH")),
+                    () -> assertTrue(output.getOut().contains("progress=STRENGTH_SNAPSHOT")),
+                    () -> assertTrue(output.getOut().contains("progress=SEASON_SCORE_CALCULATION")),
+                    () -> assertTrue(output.getOut().contains("progress=LISTING_VALUE_CALCULATION")),
+                    () -> assertTrue(output.getOut().contains("progress=PLAYER_SAVE")),
+                    () -> assertTrue(output.getOut().contains("progress=SHARE_ISSUE")),
+                    () -> assertTrue(output.getOut().contains("progress=BOT_PROVISIONING")),
+                    () -> assertTrue(output.getOut().contains("progress=SEASON_INPUT_SAVE")),
+                    () -> assertTrue(output.getOut().contains("progress=LISTING_COMPLETED")),
+                    () -> assertTrue(output.getOut().contains("status=COMPLETED"))
+            );
+        }
+
+        @Test
+        @DisplayName("상장이 실패하면 실패한 progress와 원인 및 예외 스택을 로그에 남긴다")
+        void logsFailedListingProgressAndCause(CapturedOutput output) {
+            when(seasonStatsProvider.fetchSeasons(EXTERNAL_PLAYER_ID))
+                    .thenThrow(new IllegalStateException("provider unavailable"));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider)
+            );
+
+            assertAll(
+                    () -> assertTrue(output.getOut().contains("Player listing failed.")),
+                    () -> assertTrue(output.getOut().contains("progress=SEASON_SELECTION")),
+                    () -> assertTrue(output.getOut().contains("reason=provider unavailable")),
+                    () -> assertTrue(output.getOut().contains("java.lang.IllegalStateException: provider unavailable"))
+            );
+        }
+
+        @Test
+        @DisplayName("이미 상장된 외부 선수 ID면 외부 조회와 저장·거래 기록·봇 생성을 하지 않고 중복 상장을 거부한다")
         void rejectsDuplicateListingBeforeAnySideEffect() {
             when(playerRepository.existsByExternalPlayerId(EXTERNAL_PLAYER_ID)).thenReturn(true);
 
@@ -160,7 +206,7 @@ class ListingServiceTest {
             verifyNoInteractions(seasonStatsProvider, listingDataProvider);
             verify(playerRepository, never()).save(any(Player.class));
             verify(accountTransactionService, never()).record(any(), any());
-            verify(botProvisioningService, never()).provision(any(Player.class));
+            verify(botProvisioningService, never()).provision(any(Player.class), any());
         }
 
         @Test
@@ -176,7 +222,7 @@ class ListingServiceTest {
                     argThat(lines -> lines.size() == 2
                             && lines.stream().allMatch(line -> line.reason() == SHARE_ISSUE))
             );
-            inOrder.verify(botProvisioningService).provision(persistedPlayer);
+            inOrder.verify(botProvisioningService).provision(eq(persistedPlayer), any());
         }
 
         @Test
@@ -516,6 +562,67 @@ class ListingServiceTest {
         }
     }
 
+    @Test
+    void previewsListingValuesWithoutWriting() {
+        givenStandardListing(2023, 2024);
+
+        var preview = service.previewListing(haalandRequest(), seasonStatsProvider, listingDataProvider);
+
+        assertTrue(preview.valid());
+        assertEquals(10_000L, preview.es0BaselineMilli());
+        assertEquals(4_000L, preview.dividendUnit());
+        verify(playerRepository, never()).save(any(Player.class));
+        verifyNoInteractions(accountTransactionService, botProvisioningService, seasonInputRepository);
+    }
+
+    @Test
+    void previewsIndependentFailuresTogether() {
+        givenStandardListing(2023, 2024);
+        when(playerRepository.existsByExternalPlayerId(EXTERNAL_PLAYER_ID)).thenReturn(true);
+        when(strengthRepository.findLatestSourceAsOfDate("OPTA")).thenReturn(Optional.empty());
+
+        var preview = service.previewListing(haalandRequest(), seasonStatsProvider, listingDataProvider);
+
+        assertTrue(!preview.valid());
+        assertTrue(preview.checks().stream().anyMatch(check ->
+                check.code().equals("DUPLICATE_LISTING") && check.status().equals("FAILED")));
+        assertTrue(preview.checks().stream().anyMatch(check ->
+                check.code().equals("STRENGTH_SNAPSHOT") && check.status().equals("FAILED")));
+        assertTrue(preview.checks().stream().anyMatch(check ->
+                check.code().equals("TEAM_GAMES_2024") && check.status().equals("PASSED")));
+        verify(playerRepository, never()).save(any(Player.class));
+    }
+
+    @Test
+    void previewDoesNotSaveMissingTeam() {
+        givenStandardListing(2023, 2024);
+        when(teamRepository.findById(CLUB_TEAM_ID)).thenReturn(Optional.empty());
+        when(listingDataProvider.fetchTeam(CLUB_TEAM_ID)).thenReturn(
+                new com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo(
+                        CLUB_TEAM_ID, "Manchester City", false));
+
+        var preview = service.previewListing(haalandRequest(), seasonStatsProvider, listingDataProvider);
+
+        assertTrue(preview.valid());
+        verify(teamRepository, never()).save(any(Team.class));
+    }
+
+    @Test
+    void previewStillChecksTeamGamesWhenRatingIsMissing() {
+        givenStandardListing(2023, 2024);
+        when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
+                .thenReturn(List.of(new SeasonCompetitionStats(
+                        CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, 1, 1, 0, 0, null, 0, 90)));
+
+        var preview = service.previewListing(haalandRequest(), seasonStatsProvider, listingDataProvider);
+
+        assertTrue(!preview.valid());
+        assertTrue(preview.checks().stream().anyMatch(check ->
+                check.code().equals("TEAM_GAMES_2024") && check.status().equals("PASSED")));
+        assertTrue(preview.checks().stream().anyMatch(check ->
+                check.code().startsWith("RATING_2024") && check.status().equals("FAILED")));
+    }
+
     @Nested
     @DisplayName("봇 강도 변경")
     class ChangeBotIntensity {
@@ -583,6 +690,26 @@ class ListingServiceTest {
             verify(player).changeBotIntensity(BotIntensity.HIGH);
             verify(orderService, never()).cancelActiveBotOrders(anyLong());
         }
+    }
+
+    @Test
+    void changesTradingStatusUnderPlayerLock() {
+        Player player = mock(Player.class);
+        when(playerRepository.findWithLockById(PLAYER_ID)).thenReturn(Optional.of(player));
+
+        service.changeTradingStatus(PLAYER_ID, "SUSPENDED");
+
+        verify(player).changeTradingStatus(PlayerStatus.SUSPENDED);
+        verifyNoInteractions(orderService);
+    }
+
+    @Test
+    void rejectsUnknownTradingStatusBeforeLocking() {
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> service.changeTradingStatus(PLAYER_ID, "PAUSED"));
+
+        assertEquals(ErrorCode.INVALID_TRADING_STATUS, exception.getErrorCode());
+        verify(playerRepository, never()).findWithLockById(anyLong());
     }
 
     private void givenStandardListing(int olderSeason, int newerSeason) {

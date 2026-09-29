@@ -3,9 +3,12 @@ package com.dfkef.footballstock.feed.api;
 import com.dfkef.footballstock.feed.dto.ApiFootballFixtureRegisterRequest;
 import com.dfkef.footballstock.feed.dto.FixtureDraft;
 import com.dfkef.footballstock.feed.dto.ManualFixtureRegisterRequest;
+import com.dfkef.footballstock.feed.dto.AdminFixtureResponse;
 import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.feed.service.APIbasedSyncService;
 import com.dfkef.footballstock.feed.service.FixtureSettlementService;
+import com.dfkef.footballstock.feed.service.FixtureRosterService;
 import com.dfkef.footballstock.feed.service.ManualSyncService;
 import com.dfkef.footballstock.global.config.OpenApiConfig;
 import com.dfkef.footballstock.player.domain.MatchSide;
@@ -13,15 +16,22 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Sort;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import java.util.List;
 
-/** 관리자가 경기를 등록하고 정산 상태를 관리하는 API. */
+/**
+ * 관리자가 경기를 등록하고 정산 상태를 관리하는 API({@code /api/admin/fixtures}).
+ * <p>
+ * 등록·정산 로직은 서비스로 위임하고, 목록은 {@code FixtureRepository}에서 조회한다.
+ */
 @RestController
 @RequestMapping("/api/admin/fixtures")
 @RequiredArgsConstructor
@@ -32,6 +42,43 @@ public class AdminFixtureController {
     private final ManualSyncService manualSyncService;
     private final APIbasedSyncService apiBasedSyncService;
     private final FixtureSettlementService fixtureSettlementService;
+    private final FixtureRosterService fixtureRosterService;
+    private final FixtureRepository fixtureRepository;
+
+    /** 모든 경기를 킥오프 시각과 내부 ID 순으로 조회한다. */
+    @GetMapping
+    @Operation(summary = "관리자 경기 목록 조회")
+    public List<AdminFixtureResponse.FixtureRow> getFixtures() {
+        // DB가 킥오프와 ID 순서를 정한 뒤, 조회한 경기의 표시 필드만 응답으로 옮긴다.
+        return fixtureRepository.findAll(Sort.by("kickoffAt", "id")).stream()
+                .map(fixture -> new AdminFixtureResponse.FixtureRow(
+                        fixture.getId(),
+                        fixture.getProvider(),
+                        fixture.getExternalFixtureId(),
+                        fixture.getCompetition(),
+                        fixture.getHomeTeam(),
+                        fixture.getAwayTeam(),
+                        fixture.getKickoffAt(),
+                        fixture.getStatus(),
+                        fixture.getHomeWinOddsMilli(),
+                        fixture.getDrawOddsMilli(),
+                        fixture.getAwayWinOddsMilli()))
+                .toList();
+    }
+
+    /** 경기의 배당 대상 명단을 선수 ID 순서로 반환한다. */
+    @GetMapping("/{fixtureId}/roster")
+    @Operation(summary = "경기 배당 대상 명단 조회")
+    public List<AdminFixtureResponse.RosterPlayer> getRoster(@PathVariable long fixtureId) {
+        return fixtureRosterService.findRosterDetails(fixtureId);
+    }
+
+    /** 보류 중인 경기의 배당을 취소한다. */
+    @PostMapping("/{fixtureId}/settlement-cancel")
+    @Operation(summary = "배당 정산 취소")
+    public void cancelSettlement(@PathVariable long fixtureId) {
+        fixtureSettlementService.cancelSettlement(fixtureId);
+    }
 
     /**
      * 수기 운영할 경기를 등록한다 — {@code ManualSyncService}의 REST 입구.
@@ -68,6 +115,8 @@ public class AdminFixtureController {
 
     /**
      * 피드 검토가 필요한 종료 경기의 배당 정산을 보류한다.
+     * <p>
+     * 위임: {@code FixtureSettlementService.holdSettlement} → {@code Fixture.holdSettlement}({@code FINISHED}에서만 가능).
      *
      * @param fixtureId 정산을 보류할 경기 ID
      */
@@ -79,6 +128,8 @@ public class AdminFixtureController {
 
     /**
      * 피드 검토가 끝난 경기의 배당 정산 보류를 해제한다.
+     * <p>
+     * 위임: {@code FixtureSettlementService.releaseSettlementHold} → {@code Fixture.releaseSettlementHold}({@code SETTLEMENT_HELD}에서만 가능).
      *
      * @param fixtureId 정산 보류를 해제할 경기 ID
      */
@@ -93,6 +144,8 @@ public class AdminFixtureController {
      * <p>
      * 경기 전체를 다시 종료 처리하지 않는다. 이미 지급된 선수는 기존 결과를 유지하고,
      * 아직 지급되지 않은 선수만 기존 스탯과 경기 종료 시점의 지급 대상 수량을 사용한다.
+     * <p>
+     * 위임: {@code FixtureSettlementService.supplementPlayer}.
      *
      * @param fixtureId 보완할 내부 경기 ID
      * @param playerId 보완할 내부 선수 ID

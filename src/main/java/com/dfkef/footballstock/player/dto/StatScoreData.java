@@ -3,13 +3,15 @@ package com.dfkef.footballstock.player.dto;
 import com.dfkef.footballstock.player.service.HistoricalScoreNormalizer;
 import com.dfkef.footballstock.player.service.StatScoreCalculator;
 
-/** StatScoreCalculator에서 사용하는 관련 데이터 묶음. */
+/** {@link StatScoreCalculator}의 입력({@link Stat})과 출력({@link StatScore}) record를 모아 두는 틀. 인스턴스는 만들지 않는다. */
 public final class StatScoreData {
     private StatScoreData() {
     }
 
     /**
      * 경기 하나의 원시 스탯 — 호출부가 {@code player_match_stat} 행을 읽어 넘긴다 (D45).
+     * <p>
+     * <b>만드는 곳</b> — {@code DividendService.settle}이 {@code PlayerMatchStat} 행의 다섯 값을 옮겨 만든다.
      *
      * @param minutes     출전 시간(분). 0이면 결장
      * @param goals       골 수

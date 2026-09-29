@@ -15,7 +15,12 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 회원별 예약 포함 총자산을 UTC 하루 마감 값으로 적재한다. */
+/**
+ * 회원별 예약 포함 총자산을 UTC 하루 마감 값으로 적재한다.
+ * <p>
+ * <b>왜 있나</b> — 리더보드 일일 수익률의 기준값(전날 마감 총자산)과 자산 추이 화면의 재료를 남기기 위해서다(D18).
+ * <b>읽는 곳</b> — {@code LeaderboardService}, {@code WalletService}.
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -33,6 +38,7 @@ public class DailyAssetSnapshotService {
     @Scheduled(cron = "0 0 0 * * *", zone = "UTC")
     @Transactional
     public void snapshotPreviousDay() {
+        // 자정 직후 실행되므로 지금 총자산을 방금 끝난 전날의 마감 값으로 기록한다.
         LocalDate snapshotDate = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC)
                 .minusDays(1);
 

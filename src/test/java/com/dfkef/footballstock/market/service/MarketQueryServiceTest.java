@@ -10,7 +10,10 @@ import com.dfkef.footballstock.market.dto.TradeResponse;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import java.time.Instant;
+import java.time.Clock;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -23,12 +26,26 @@ import org.junit.jupiter.api.Test;
  */
 class MarketQueryServiceTest {
 
+    @Test
+    void todayVolumeUsesUtcDayBounds() {
+        MarketQueryService fixedService = new MarketQueryService(orderRepository, tradeRepository,
+                marketConfigService, Clock.fixed(Instant.parse("2026-07-22T23:30:00Z"), ZoneOffset.UTC));
+        TradeRepository.PlayerVolume row = mock(TradeRepository.PlayerVolume.class);
+        when(row.getPlayerId()).thenReturn(PLAYER_ID);
+        when(row.getVolume()).thenReturn(17L);
+        when(tradeRepository.findVolumeByPlayerIdInAndExecutedAtBetween(
+                List.of(PLAYER_ID), Instant.parse("2026-07-22T00:00:00Z"),
+                Instant.parse("2026-07-23T00:00:00Z"))).thenReturn(List.of(row));
+
+        assertEquals(Map.of(PLAYER_ID, 17L), fixedService.getTodayVolumes(List.of(PLAYER_ID)));
+    }
+
     private static final long PLAYER_ID = 1L;
     private final OrderRepository orderRepository = mock(OrderRepository.class);
     private final TradeRepository tradeRepository = mock(TradeRepository.class);
     private final MarketConfigService marketConfigService = mock(MarketConfigService.class);
     private final MarketQueryService service =
-            new MarketQueryService(orderRepository, tradeRepository, marketConfigService);
+            new MarketQueryService(orderRepository, tradeRepository, marketConfigService, java.time.Clock.systemUTC());
 
     private Trade tradeOf(long price, long quantity, Instant executedAt) {
         Trade trade = mock(Trade.class);

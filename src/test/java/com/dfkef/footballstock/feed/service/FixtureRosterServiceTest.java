@@ -110,6 +110,27 @@ class FixtureRosterServiceTest {
     }
 
     @Test
+    void findRosterDetailsIncludesPlayerIdentityAndMatchSide() {
+        FixtureListedPlayer entry = FixtureListedPlayer.builder()
+                .fixtureId(FIXTURE_ID).playerId(PLAYER_ID)
+                .teamSide(MatchSide.HOME).externalTeamId(HOME_TEAM_ID).build();
+        Player player = listedPlayerList.getFirst();
+        when(player.getName()).thenReturn("Player");
+        when(fixtureRepository.existsById(FIXTURE_ID)).thenReturn(true);
+        when(fixtureListedPlayerRepository.findByFixtureIdOrderByPlayerIdAsc(FIXTURE_ID))
+                .thenReturn(List.of(entry));
+        when(playerRepository.findAllById(List.of(PLAYER_ID))).thenReturn(List.of(player));
+
+        var detail = service.findRosterDetails(FIXTURE_ID).getFirst();
+
+        assertEquals(PLAYER_ID, detail.playerId());
+        assertEquals(LISTED_EXTERNAL_PLAYER_ID, detail.externalPlayerId());
+        assertEquals("Player", detail.playerName());
+        assertEquals(MatchSide.HOME, detail.teamSide());
+        assertEquals(HOME_TEAM_ID, detail.externalTeamId());
+    }
+
+    @Test
     @DisplayName("수동 명단은 제외 선수를 지우고 선택 선수만 경기의 실제 홈·원정 팀으로 저장한다")
     void manualRosterReplacesExistingPlayersAndConfirmsFixture() {
         Fixture fixture = mock(Fixture.class);

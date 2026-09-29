@@ -15,10 +15,18 @@ import java.util.Set;
  * <p>
  * 등록 자체(검증 → INSERT)와 odds 동결은 구현체끼리 같으므로 {@code FixtureSaveService}
  * 한 곳에서 한다. 구현체마다 다른 것은 odds를 어디서 얻느냐뿐이다 (§5.5).
+ * <p>
+ * <b>구현</b> — {@code ManualSyncService}({@code MANUAL}), {@code ReplayBasedSyncService}({@code REPLAY}), {@code APIbasedSyncService}({@code API_FOOTBALL}).
+ * 이 인터페이스 타입으로 구현을 골라 쓰는 곳은 없고, 호출부는 각 구현을 직접 주입받는다.
  */
 public interface FixtureSyncService {
 
-    /** 자동 일정 등록과 관리자 등록에서 허용하는 MVP 공식 클럽 대회 이름. */
+    /**
+     * {@link #validateDraft}가 허용하는 MVP 공식 클럽 대회 이름.
+     * <p>
+     * 수기·기존 내부 형식 리플레이가 이 이름으로 검사한다. API-Football 자동 일정 동기화와 원본 리플레이는 이 Set이 아니라
+     * {@code competition_classification} 표의 대회 번호로 거른다({@code APIbasedSyncService.synchronize} 2단계).
+     */
     Set<String> SUPPORTED_COMPETITIONS = Set.of(
             "Premier League",
             "FA Cup",
@@ -43,6 +51,10 @@ public interface FixtureSyncService {
      * 대상 대회가 공식 클럽 경기인지(D36 — 친선전·국가대표 제외).
      * 수기·리플레이는 등록과 함께 odds를 동결하고, API는 킥오프 30분 전
      * {@code recheckFixture}에서 받는다 ({@code Fixture}의 odds 필드가 nullable인 이유).
+     * <p>
+     * 현재 구현에서 킥오프 미래 검사는 {@code ManualSyncService}·{@code APIbasedSyncService}가 직접 하고({@code validateDraft}에는 없다),
+     * 리플레이는 검사 대신 현재 시각 + 1초의 가상 킥오프로 등록한다.
+     * 이 단일 인자 메서드를 부르는 운영 코드는 없고, REST 경로는 구현별 메서드를 쓴다.
      *
      * @param draft 정규화된 경기 정보
      * @return 생성된 fixture ID
@@ -51,13 +63,24 @@ public interface FixtureSyncService {
 
     /**
      * 등록 경로가 공통으로 지키는 필수값과 MVP 공식 대회 범위를 검증한다.
+     * <p>
+     * {@code SYN-}으로 시작하지 않는 경기 번호는 양의 정수여야 한다(API-Football 번호 체계).
+     * <b>호출하는 곳</b> — {@code ManualSyncService}·{@code ReplayBasedSyncService}의 등록 메서드, {@code APIbasedSyncService.registerFixture(FixtureDraft)}.
      *
      * @param draft 검증할 정규화 경기 정보
      */
     default void validateDraft(FixtureDraft draft) {
+        validateDraftFields(draft);
+        if (!SUPPORTED_COMPETITIONS.contains(draft.competition())) {
+            throw new BusinessException(ErrorCode.INVALID_FIXTURE);
+        }
+    }
+
+    /** 대회 식별 방식과 무관한 경기 필수값과 정본 번호를 검증한다. */
+    default void validateDraftFields(FixtureDraft draft) {
         if (draft == null
                 || draft.externalFixtureId() == null || draft.externalFixtureId().isBlank()
-                || draft.competition() == null || !SUPPORTED_COMPETITIONS.contains(draft.competition())
+                || draft.competition() == null || draft.competition().isBlank()
                 || draft.homeTeam() == null || draft.homeTeam().isBlank()
                 || draft.awayTeam() == null || draft.awayTeam().isBlank()
                 || draft.kickoffAt() == null) {

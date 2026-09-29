@@ -25,6 +25,8 @@ import org.springframework.stereotype.Component;
  * <p>
  * 대회 factor는 캘리브레이션 없는 고정 공개 상수다 (D41 정밀도 경계 가드 —
  * 오차 상한 2~3%로 허용 범위).
+ * <p>
+ * <b>호출하는 곳</b> — {@code ListingService.adjustedScoreSumMilli}가 대회 조각마다 {@link #coefficientFor} → {@link #adjustedTotalMilli} 순으로 부른다.
  */
 @Component
 public class HistoricalScoreNormalizer {

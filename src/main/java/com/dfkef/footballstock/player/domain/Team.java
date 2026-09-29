@@ -20,6 +20,8 @@ import lombok.NoArgsConstructor;
  * 행은 전체 팀을 미리 임포트하지 않고 <b>선수 통계에 등장한 팀만</b> 필요할 때
  * {@code /teams?id} 조회로 채운다. 여러 선수가 같은 팀을 공유하므로 한 번 채우면 재사용된다.
  * 경기 상대 팀은 담지 않는다 — 상대 팀의 {@code national}은 아무도 묻지 않는다.
+ * <p>
+ * <b>만드는 곳·읽는 곳</b> — {@code ListingService}의 조각 필터(카탈로그에 없으면 {@code fetchTeam}으로 받아 저장한 뒤 {@code national}을 본다).
  */
 @Entity
 @Table(name = "team")
@@ -35,6 +37,10 @@ public class Team {
     @Column(nullable = false, length = 100)
     private String name;
 
+    /** 팀 로고 이미지 URL. 공급자가 주지 않으면 {@code null}이다. */
+    @Column(name = "logo_img_url", length = 255)
+    private String logoImgUrl;
+
     /**
      * 국가대표팀 여부. {@code true}면 그 팀의 시즌 조각은 E[S]₀ 산정에서 통째로 제외한다.
      * <p>
@@ -45,9 +51,10 @@ public class Team {
     private boolean national;
 
     @Builder
-    private Team(Long apiFootballTeamId, String name, boolean national) {
+    private Team(Long apiFootballTeamId, String name, String logoImgUrl, boolean national) {
         this.apiFootballTeamId = apiFootballTeamId;
         this.name = name;
+        this.logoImgUrl = logoImgUrl;
         this.national = national;
     }
 }

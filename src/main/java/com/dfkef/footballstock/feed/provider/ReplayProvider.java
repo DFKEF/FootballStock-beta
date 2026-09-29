@@ -3,6 +3,7 @@ package com.dfkef.footballstock.feed.provider;
 import com.dfkef.footballstock.bot.engine.BotContextFactory;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.dto.AdminReplayResponse;
 import com.dfkef.footballstock.feed.provider.dto.NormalizedEvent;
 import com.dfkef.footballstock.feed.provider.dto.ReplayRatingSnapshot;
 import com.dfkef.footballstock.feed.provider.dto.StatLine;
@@ -17,6 +18,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -108,6 +110,8 @@ public class ReplayProvider implements MatchEventProvider {
      * 첫 틱에 ingest된다. 발사 순서는 픽스처 순서 그대로라 같은 픽스처는 같은 재생이 된다 (D31).
      * <p>
      * 파일 읽기와 검증이 모두 끝난 뒤에 경기 상태를 바꾸므로, 그 전에 실패하면 경기는 그대로 남는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminReplayController.start}({@code POST /api/admin/replay/{fixtureId}/start}, 기본 30배속).
      *
      * @param fixtureId      재생할 경기 ID ({@code ReplayBasedSyncService}로 준비한 경기)
      * @param speedMultiplier 배속 (예: {@code 30}이면 30배속)
@@ -182,7 +186,9 @@ public class ReplayProvider implements MatchEventProvider {
                 new ArrayDeque<>(ratingSnapshotList),
                 finalStatLineList,
                 clock.instant(),
-                speedMultiplier));
+                speedMultiplier,
+                replayEventList.size(),
+                new AtomicInteger()));
 
         log.info("Replay started. fixtureId={}, events={}, speed={}, startedAt={}",
                 fixtureId, replayEventList.size(), speedMultiplier, clock.instant());
@@ -196,6 +202,8 @@ public class ReplayProvider implements MatchEventProvider {
      * <p>
      * 경기는 LIVE로 남고 최종 스탯 저장과 FT 처리도 하지 않는다. 같은 경기를 다시 {@link #start}하면
      * 처음부터 재생하며, 이미 저장된 이벤트와 이미 공급된 평점 스냅샷은 중복으로 걸러진다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminReplayController.stop}({@code POST /api/admin/replay/{fixtureId}/stop}).
      *
      * @param fixtureId 정지할 경기 ID
      */
@@ -207,6 +215,32 @@ public class ReplayProvider implements MatchEventProvider {
         }
 
         log.info("Replay stopped. fixtureId={}", fixtureId);
+    }
+
+    /**
+     * 경기 하나의 현재 리플레이 재생 상태를 반환한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code AdminReplayController.getStatus}. 재생 중인 세션이 없으면 멈춤 상태를 돌려준다.
+     */
+    public AdminReplayResponse.Status getStatus(long fixtureId) {
+        ReplaySession session = runningReplayMap.get(fixtureId);
+        if (session == null) {
+            return new AdminReplayResponse.Status(fixtureId, false, null, null, 0L, 0, 0);
+        }
+
+        // 재생 틱과 같은 환산 — 시작 뒤 흐른 실제 밀리초 × 배속 ÷ 60,000 = 경기 분(내림).
+        long elapsedMatchMinute =
+                Duration.between(session.startedAt(), clock.instant()).toMillis()
+                        * session.speedMultiplier() / 60_000L;
+        return new AdminReplayResponse.Status(
+                fixtureId,
+                true,
+                session.speedMultiplier(),
+                session.startedAt(),
+                elapsedMatchMinute,
+                session.processedEventCount().get(),
+                session.totalEventCount()
+        );
     }
 
     /**
@@ -270,6 +304,7 @@ public class ReplayProvider implements MatchEventProvider {
                 try {
                     eventIngestService.ingest(event);
                     session.pendingEventList().poll();
+                    session.processedEventCount().incrementAndGet();
                 } catch (RuntimeException exception) {
                     log.warn("Replay ingest failed. externalEventId={}", event.externalEventId(), exception);
                     break;
@@ -323,13 +358,17 @@ public class ReplayProvider implements MatchEventProvider {
      * @param finalStatLineList         두 큐가 끝나면 저장할 최종 스탯 (stats 블록이 없으면 빈 목록)
      * @param startedAt                 재생 시작 시각 — 경과 경기 분을 환산하는 기준
      * @param speedMultiplier           배속
+     * @param totalEventCount            재생 시작 때 파일에 들어 있던 전체 이벤트 수
+     * @param processedEventCount        ingest를 마친 이벤트 수
      */
     private record ReplaySession(
             Deque<NormalizedEvent> pendingEventList,
             Deque<ReplayRatingSnapshot> pendingRatingSnapshotList,
             List<StatLine> finalStatLineList,
             Instant startedAt,
-            int speedMultiplier
+            int speedMultiplier,
+            int totalEventCount,
+            AtomicInteger processedEventCount
     ) {
     }
 

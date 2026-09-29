@@ -21,6 +21,9 @@ import tools.jackson.databind.JsonNode;
  *    "ratingMilli": 9300, "redCards": 0, "teamSide": "HOME"}
  * ]
  * </pre>
+ * <p>
+ * <b>호출하는 곳</b> — {@code ReplayBasedSyncService.prepareFromFixtureFile}({@code stats} → 배당 대상 명단),
+ * {@code ReplayProvider.start}({@code stats} → 재생 끝 최종 스탯, {@code ratingSnapshots} → 봇 평점 큐).
  */
 @Component
 @RequiredArgsConstructor
@@ -47,7 +50,15 @@ public class ReplayMatchStatProvider implements MatchStatProvider {
         return readStatLineList(fixtureFileReader.read(fixtureFileName).path("stats"));
     }
 
-    /** JSON에 명시한 평점 스냅샷을 재생 시각 순으로 읽는다. */
+    /**
+     * JSON에 명시한 평점 스냅샷({@code ratingSnapshots})을 파일에 적힌 순서대로 읽는다.
+     * <p>
+     * 분 순서로 다시 정렬하지 않는다. {@code ReplayProvider}가 이 순서를 그대로 큐로 쓰므로 파일에 분 순서로 적어 둔다.
+     * 블록이 없으면 빈 목록이다.
+     *
+     * @param fixtureFileName 업로드로 보관한 파일 이름
+     * @return 파일 순서 그대로의 평점 스냅샷 목록
+     */
     public List<ReplayRatingSnapshot> readRatingSnapshotList(String fixtureFileName) {
         JsonNode root = fixtureFileReader.read(fixtureFileName);
         return root.path("ratingSnapshots").valueStream()
@@ -58,6 +69,12 @@ public class ReplayMatchStatProvider implements MatchStatProvider {
                 .toList();
     }
 
+    /**
+     * {@code stats} 형태의 배열을 {@link StatLine} 목록으로 바꾼다. {@code ratingMilli}가 숫자가 아니면 {@code null}로 보존한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@link #readFromFixtureFile}(최종 스탯), {@link #readRatingSnapshotList}(스냅샷별 스탯).
+     * {@code teamSide}가 {@code HOME}·{@code AWAY}가 아니면 {@code MatchSide.valueOf}가 예외를 던진다.
+     */
     private List<StatLine> readStatLineList(JsonNode statsNode) {
         // stats 블록의 선수 행을 배당·봇 경로가 공유하는 StatLine으로 변환한다.
         return statsNode.valueStream()

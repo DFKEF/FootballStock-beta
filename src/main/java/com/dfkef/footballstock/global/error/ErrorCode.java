@@ -5,8 +5,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 
 /**
- * 클라이언트 계약: 분기·표시는 code(상수 이름) 기준 — message는 개발자용, 표시 보장 없음.
- * message는 영어 고정 (공개 API 전환 대비 — Stripe식 "영어 + 안정된 code" 패턴).
+ * 클라이언트에 돌려줄 비즈니스 오류 목록 — 상수마다 HTTP 상태와 영어 메시지를 가진다.
+ * <p>
+ * <b>계약</b> — 클라이언트는 {@code code}(상수 이름)로 분기·표시한다. {@code message}는 개발자용이고 표시를 보장하지 않으며,
+ * 공개 API 전환에 대비해 영어로 고정한다("영어 메시지 + 안정된 code" 방식).
+ * <p>
+ * <b>쓰는 곳</b> — 서비스·도메인이 {@code new BusinessException(ErrorCode.X)}로 던지고 {@link GlobalExceptionHandler}가 응답으로 바꾼다.
  */
 @Getter
 @RequiredArgsConstructor
@@ -21,8 +25,10 @@ public enum ErrorCode {
     MEMBER_NOT_FOUND(HttpStatus.NOT_FOUND, "Member not found"),
     INVALID_PROFILE_IMAGE(HttpStatus.BAD_REQUEST, "Profile image must be a JPEG or PNG up to 5 MB"),
 
+    // 상장·봇 강도·거래 상태
     DUPLICATE_LISTING(HttpStatus.CONFLICT, "Player is already listed"),
     INVALID_BOT_INTENSITY(HttpStatus.BAD_REQUEST, "Bot intensity must be exactly HIGH, LOW, or OFF"),
+    INVALID_TRADING_STATUS(HttpStatus.BAD_REQUEST, "Trading status must be exactly LISTED or SUSPENDED"),
     PLAYER_NOT_LISTED(HttpStatus.CONFLICT, "Player is not listed for trading"),
 
     // 주문 접수 검증 (§4.1)
@@ -34,6 +40,7 @@ public enum ErrorCode {
     ORDER_NOT_CANCELABLE(HttpStatus.CONFLICT, "Order is not cancelable (already FILLED or CANCELLED)"),
     BOT_TRADING_DISABLED(HttpStatus.CONFLICT, "Bot trading is disabled for this player"),
 
+    // 조회 대상 없음·경기 데이터 입력 오류·보너스 자격
     PLAYER_NOT_FOUND(HttpStatus.NOT_FOUND, "Player not found"),
     HOLDING_NOT_FOUND(HttpStatus.NOT_FOUND, "Holding not found"),
     WATCHLIST_FOLDER_NOT_FOUND(HttpStatus.NOT_FOUND, "Watchlist folder not found"),
@@ -41,10 +48,12 @@ public enum ErrorCode {
     NOTIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "Notification not found"),
     FIXTURE_NOT_FOUND(HttpStatus.NOT_FOUND, "Fixture not found"),
     INVALID_FIXTURE(HttpStatus.BAD_REQUEST, "Fixture data is invalid or unsupported"),
-    INVALID_REPLAY_FIXTURE_FILE(HttpStatus.BAD_REQUEST, "Replay fixture file must be a JSON object with externalFixtureId"),
+    INVALID_REPLAY_FIXTURE_FILE(HttpStatus.BAD_REQUEST, "Replay fixture file must contain a supported JSON fixture object"),
     REPLAY_FIXTURE_FILE_CONFLICT(HttpStatus.CONFLICT, "Replay fixture file already exists with different content"),
     BONUS_NOT_ELIGIBLE(HttpStatus.CONFLICT, "Not eligible for daily bonus (total assets above threshold or already claimed, D25)");
 
+    /** 응답 HTTP 상태. */
     private final HttpStatus status;
+    /** 개발자용 영어 메시지. 응답의 {@code detail}로 나간다. */
     private final String message;
 }

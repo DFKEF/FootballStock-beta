@@ -4,7 +4,11 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
-/** 관심 폴더 생성·수정 요청. */
+/**
+ * 관심 폴더 생성·수정 요청 record 묶음. 인스턴스를 만들지 않는 이름공간 클래스다.
+ * <p>
+ * <b>쓰는 곳</b> — {@code WatchlistController}({@code POST /api/watchlist-folders}는 {@code Create}, {@code PATCH /api/watchlist-folders/{folderId}}는 {@code Update}).
+ */
 public final class WatchlistFolderRequest {
 
     private WatchlistFolderRequest() {

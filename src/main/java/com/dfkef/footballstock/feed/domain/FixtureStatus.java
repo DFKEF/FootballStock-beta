@@ -5,6 +5,9 @@ package com.dfkef.footballstock.feed.domain;
  * <p>
  * 선수 거래 상태와는 별개다. 특히 {@code SETTLEMENT_HELD}는 배당만 멈추며,
  * 선수 주문·체결 가능 여부를 바꾸지 않는다.
+ * <p>
+ * <b>전이</b> — 상태를 바꾸는 규칙은 {@link Fixture}의 상태 메서드에 있다.
+ * API-Football {@code status.short}를 이 값으로 옮기는 곳은 {@code ApiFootballFixtureProvider.normalizeStatus}다.
  */
 public enum FixtureStatus {
     /** 일정과 추적 명단이 등록되어 킥오프 전 폴링을 기다리는 경기. */

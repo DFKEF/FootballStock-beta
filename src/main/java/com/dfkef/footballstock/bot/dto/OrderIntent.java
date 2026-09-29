@@ -4,6 +4,9 @@ import com.dfkef.footballstock.market.domain.OrderSide;
 
 /**
  * 전략이 계산하고 BotEngine이 일반 주문 접수 경로로 전달하는 주문 의도 (D9).
+ * <p>
+ * <b>만드는 곳</b> — 각 {@code BotStrategy.evaluate}.
+ * <b>쓰는 곳</b> — {@code BotEngine.tick}이 LOW 수량 배율을 적용해 {@code OrderRequest}로 바꾸고 {@code OrderService.placeOrder}로 제출한다.
  *
  * @param playerId 주문할 내부 선수 ID
  * @param side 매수 또는 매도 방향

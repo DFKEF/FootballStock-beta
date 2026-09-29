@@ -1,33 +1,29 @@
 package com.dfkef.footballstock.market.service;
 
-import com.dfkef.footballstock.global.common.MarketConfigService;
-import com.dfkef.footballstock.global.common.Money;
+import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
+import com.dfkef.footballstock.bot.domain.ValueTradingCycleOrder;
+import com.dfkef.footballstock.bot.repository.ValueTradingCycleOrderRepository;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.Order;
 import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.domain.OrderStatus;
-import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.dto.OrderRequest;
 import com.dfkef.footballstock.market.dto.OrderModifyRequest;
 import com.dfkef.footballstock.market.dto.OrderResponse;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.OrderRepository;
-import com.dfkef.footballstock.market.repository.TradeRepository;
-import com.dfkef.footballstock.player.domain.BotIntensity;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerStatus;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
-import com.dfkef.footballstock.user.domain.Member;
-import com.dfkef.footballstock.user.domain.Role;
 import com.dfkef.footballstock.user.domain.Wallet;
-import com.dfkef.footballstock.user.repository.MemberRepository;
 import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import lombok.RequiredArgsConstructor;
@@ -40,6 +36,15 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>
  * 접수와 매칭은 하나의 트랜잭션이다 (D21) — 분리하면 가격-시간 우선이 깨진다.
  * 봇({@code BotEngine})도 정확히 이 서비스를 호출한다 — 봇 전용 경로는 만들지 않는다 (D9).
+ * <p>
+ * 외부 명령은 선수 락을 잡은 뒤 검증·예약·매칭·취소를 공유 코어 {@link OrderExecutor}에 맡기고,
+ * 같은 락 안에서 {@link MarketMakerStrategy}로 수량 기반 MM 호가를 맞춘다(주문은 명령 전·후, 취소는 후).
+ * 새 MM 상태가 없는 종목에서는 정합화가 아무것도 하지 않는다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code OrderController}(사용자), {@code BotEngine}(틱마다 취소 후 주문),
+ * {@code BotOrderTtlSweeper}(오래된 봇 주문 취소), {@code ListingService.changeBotIntensity}(종목 봇 주문 일괄 취소).
+ * <p>
+ * <b>락 순서</b> — 선수 행 → 주문 행 → 지갑·보유 행(여러 회원이면 회원 ID 오름차순). 체결과 취소가 같은 순서를 지켜 교착을 피한다(D21).
  */
 @Service
 @RequiredArgsConstructor
@@ -48,15 +53,12 @@ public class OrderService {
 
     private final PlayerRepository playerRepository;
     private final OrderRepository orderRepository;
-    private final TradeRepository tradeRepository;
-    private final MemberRepository memberRepository;
     private final WalletRepository walletRepository;
     private final HoldingRepository holdingRepository;
 
-    private final MarketConfigService marketConfigService;
-
-    private final MatchingEngine matchingEngine;
-    private final OrderValidator orderValidator;
+    private final OrderExecutor orderExecutor;
+    private final ValueTradingCycleOrderRepository valueTradingCycleOrderRepository;
+    private final MarketMakerStrategy marketMakerStrategy;
     private final Clock clock;
 
     /**
@@ -76,6 +78,10 @@ public class OrderService {
      *   <li>잔량이 남으면 그대로 호가장에 대기
      * </ol>
      * 커밋 후 WebSocket 발행은 {@code afterCommit}(트랜잭션 밖, Week 4)에서 처리한다.
+     * <p>
+     * 목록에 없는 검사: 봇 회원이면 종목 봇 강도가 {@code OFF}일 때 {@code BOT_TRADING_DISABLED}로 거절한다.
+     * 매수 예약액은 주문가 × 수량(unit)에 올림 수수료를 더한 값이다.
+     * <b>호출하는 곳</b> — {@code OrderController.placeOrder}, {@code BotEngine.tick}, {@link #modifyOrder}(취소 뒤 재접수).
      *
      * @param memberId 주문자 회원 ID
      * @param request  종목·방향·가격·수량
@@ -83,79 +89,93 @@ public class OrderService {
      */
     @Transactional
     public OrderResponse placeOrder(long memberId, OrderRequest request) {
+        return placeOrder(memberId, request, false, null, true);
+    }
+
+    /**
+     * 봇 전략이 관리하는 호가를 접수한다. 전략 내부 정합화를 다시 호출하지 않는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code MarketMakerReconciler.submitLevels}(정합화 안에서 MM 주문 제출). 여기서 정합화를 또 부르면 재귀가 된다.
+     */
+    @Transactional
+    public OrderResponse placeBotOrder(long memberId, OrderRequest request) {
+        return placeOrder(memberId, request, false, null, false);
+    }
+
+    /**
+     * Value 회차 관계를 매칭 전에 저장해 즉시 체결도 같은 회차에 반영한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code ValueTradingCycleService.submit}. 앞뒤 MM 정합화는 그 서비스가 직접 하므로 여기서는 하지 않는다.
+     */
+    @Transactional
+    public OrderResponse placeCycleOrder(long memberId, OrderRequest request, long cycleId) {
+        return placeOrder(memberId, request, false, cycleId, false);
+    }
+
+    /**
+     * MM 주문은 선수 락 안에서 체결 가능한 상대 주문이 있으면 접수 전에 전량 보류한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code BotEngine.tick}(가격표 상태가 없는 종목의 기존 MM {@code evaluate(ctx)} 주문).
+     * 수량 기반 MM은 post-only를 쓰지 않는다(BOT-DESIGN §7.2).
+     *
+     * @return 접수된 주문. 보류했으면 빈 값
+     */
+    @Transactional
+    public Optional<OrderResponse> placePostOnlyOrder(long memberId, OrderRequest request) {
+        return Optional.ofNullable(placeOrder(memberId, request, true, null, true));
+    }
+
+    /**
+     * 공개 접수 메서드 넷과 {@link #modifyOrder}가 모이는 실제 접수 경로. 선수 락 → (사전 정합화) → 공유 코어 접수·매칭 → (사후 정합화).
+     *
+     * @param postOnly 참이면 체결 가능한 상대가 있을 때 접수하지 않는다
+     * @param cycleId Value 회차 ID. 있으면 주문 저장 직후 매칭 전에 회차 연결을 남긴다
+     * @param reconcile 참이면 명령 전·후에 MM 호가를 정합화한다. 정합화 안에서 부를 때는 거짓
+     * @return 접수된 주문 응답. post-only로 보류했으면 {@code null}
+     */
+    private OrderResponse placeOrder(long memberId, OrderRequest request, boolean postOnly,
+                                     Long cycleId, boolean reconcile) {
         Player player = playerRepository.findWithLockById(request.playerId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
         if (player.getStatus() != PlayerStatus.LISTED) {
             throw new BusinessException(ErrorCode.PLAYER_NOT_LISTED);
         }
 
-        Member member = memberRepository.getReferenceById(memberId);
-        if (member.getRole() == Role.BOT && player.getBotIntensity() == BotIntensity.OFF) {
-            throw new BusinessException(ErrorCode.BOT_TRADING_DISABLED);
+        // 명령 전 MM 정합화 — 상장 직후·재시작·직전 자원 변화로 비어 있는 MM 호가를 먼저 맞춘다.
+        if (reconcile) {
+            marketMakerStrategy.reconcile(player);
         }
 
-        long referencePrice = tradeRepository.findTopByPlayerIdOrderByIdDesc(request.playerId())
-                .map(Trade::getPrice)
-                .orElse(player.getListingPrice());
-        orderValidator.validatePriceBand(request.price(), referencePrice);
-
-        OrderSide counterSide = request.side() == OrderSide.BUY
-                ? OrderSide.SELL
-                : OrderSide.BUY;
-        Long bestOwnOppositePrice = orderRepository.findBestOwnOppositePrice(
-                memberId,
-                request.playerId(),
-                counterSide.name()
-        ).orElse(null);
-        orderValidator.validateSelfCross(request.side(), request.price(), bestOwnOppositePrice);
-
-        int feeRateSnapshotBp = Math.toIntExact(marketConfigService.getLong("fee_rate_bp"));
-
-        if (request.side() == OrderSide.BUY) {
-            Wallet wallet = walletRepository.findWithLockByMemberId(memberId)
-                    .orElseThrow(() -> new IllegalStateException(
-                            "wallet not found. memberId=" + memberId
-                    ));
-
-            long orderAmountUnit = Money.ptToUnit(
-                    Math.multiplyExact(request.price(), request.quantity())
-            );
-            long feeUnit = Money.feeCeilUnit(orderAmountUnit, feeRateSnapshotBp);
-            wallet.reserve(Math.addExact(orderAmountUnit, feeUnit));
-        } else {
-            Holding holding = holdingRepository.findWithLockByMemberIdAndPlayerId(
-                            memberId,
-                            request.playerId()
-                    )
-                    .orElseThrow(() -> new BusinessException(ErrorCode.INSUFFICIENT_HOLDING));
-            holding.reserve(request.quantity());
+        // 검증 → 예약 → 저장 → 매칭은 공유 코어가 한다.
+        Order order = orderExecutor.submit(player, memberId, request, postOnly, savedOrder -> {
+            if (cycleId != null) {
+                valueTradingCycleOrderRepository.save(new ValueTradingCycleOrder(savedOrder.getId(), cycleId));
+            }
+        });
+        if (order == null) {
+            return null;
         }
 
-        Instant now = clock.instant();
-        Order order = orderRepository.save(Order.builder()
-                .member(member)
-                .player(player)
-                .orderSide(request.side())
-                .price(request.price())
-                .quantity(request.quantity())
-                .remainingQuantity(request.quantity())
-                .status(OrderStatus.NEW)
-                .feeRateSnapshotBp(feeRateSnapshotBp)
-                .createdAt(now)
-                .updatedAt(now)
-                .build());
-
-        matchingEngine.match(order);
-
-        if (member.getRole() == Role.BOT) {
-            log.debug("Bot order processed. orderId={}, playerId={}, status={}",
-                    order.getId(), request.playerId(), order.getStatus());
-        } else {
-            log.info("Member order processed. memberId={}, orderId={}, playerId={}, side={}, status={}",
-                    memberId, order.getId(), request.playerId(), request.side(), order.getStatus());
+        // 체결로 바뀐 N·자산을 같은 선수 락 안에서 MM 호가에 반영한다.
+        if (reconcile) {
+            marketMakerStrategy.reconcile(player);
         }
 
         return toOrderResponse(order);
+    }
+
+    /**
+     * 수량 기반 MM 종목의 MM 호가를 선수 락 아래에서 정합화한다. 새 MM 상태가 없는 종목이면 아무것도 하지 않는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code BotEngine.tick}(새 MM 봇 차례. 시작·복구·설정 전환·배당으로 바뀐 자산 반영).
+     *
+     * @param playerId 종목 ID
+     */
+    @Transactional
+    public void reconcileMarketMaker(long playerId) {
+        Player player = playerRepository.findWithLockById(playerId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
+        marketMakerStrategy.reconcile(player);
     }
 
     /**
@@ -164,6 +184,9 @@ public class OrderService {
      * 가격·수량을 제자리에서 바꾸면 기존 주문의 가격-시간 우선순위를 유지하게 되므로
      * 수정은 취소 후 재접수로 처리한다. 두 작업은 한 트랜잭션에서 실행되어 새 주문 접수가
      * 실패하면 기존 주문 취소와 예약 해제도 함께 롤백된다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code OrderController.modifyOrder}({@code PATCH /api/orders/{id}}).
+     * 선수 락을 잡은 상태로 {@link #placeOrder}를 부르며, 같은 트랜잭션이라 이미 잡은 선수 락을 그대로 쓴다.
      *
      * @param memberId 수정을 요청한 회원 ID
      * @param orderId 취소할 기존 주문 ID
@@ -188,8 +211,8 @@ public class OrderService {
                 request.quantity()
         );
 
-        cancelOrderAndRelease(previousOrder, memberId, playerId);
-        return placeOrder(memberId, replacementRequest);
+        orderExecutor.cancel(previousOrder);
+        return placeOrder(memberId, replacementRequest, false, null, true);
     }
 
     /**
@@ -197,57 +220,55 @@ public class OrderService {
      * <p>
      * 체결과 같은 player 락을 잡는다 (D21 — 매칭 중인 주문의 취소 경합을 차단).
      * 순서: player 락 → 주문 조회(본인 것·활성 상태 검증) → 잔량을 CANCELLED로 → 예약 해제.
+     * <p>
+     * <b>호출하는 곳</b> — {@code OrderController.cancelOrder}({@code DELETE /api/orders/{id}}).
      *
      * @param memberId 취소를 요청한 회원 ID (본인 주문인지 검증에 사용)
      * @param orderId  취소할 주문 ID
      */
     @Transactional
     public void cancelOrder(long memberId, long orderId) {
+        cancelOrder(memberId, orderId, true);
+    }
+
+    /**
+     * 봇 전략의 취소 명령. 취소 도중 같은 전략을 재호출하지 않는다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code MarketMakerReconciler}(계획에 없는 MM 주문·OFF 정지), {@code ValueTradingCycleService}(회차 주문 정리).
+     */
+    @Transactional
+    public void cancelBotOrder(long memberId, long orderId) {
+        cancelOrder(memberId, orderId, false);
+    }
+
+    /**
+     * 두 공개 취소 메서드가 모이는 실제 취소 경로. 선수 락 → 주문 락·소유자 확인 → 예약 해제 → (사후 정합화).
+     *
+     * @param reconcile 참이면 취소 뒤 MM 호가를 정합화한다. 정합화·회차 판단 안에서 부를 때는 거짓
+     */
+    private void cancelOrder(long memberId, long orderId, boolean reconcile) {
         long playerId = orderRepository.findPlayerIdByOrderId(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
 
-        playerRepository.findWithLockById(playerId)
+        Player player = playerRepository.findWithLockById(playerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
 
         Order order = orderRepository.findWithLockById(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
         verifyOrderOwner(order, memberId);
-        cancelOrderAndRelease(order, memberId, playerId);
+        orderExecutor.cancel(order);
         log.info("Member order cancelled. memberId={}, orderId={}, playerId={}", memberId, orderId, playerId);
-    }
 
-    private void verifyOrderOwner(Order order, long memberId) {
-        if (order.getMember().getId() != memberId) {
-            throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
+        // 취소로 바뀐 호가창을 같은 선수 락 안에서 MM 호가에 반영한다.
+        if (reconcile) {
+            marketMakerStrategy.reconcile(player);
         }
     }
 
-    private void cancelOrderAndRelease(Order order, long memberId, long playerId) {
-        order.cancel(clock.instant());
-
-        if (order.getSide() == OrderSide.BUY) {
-            Wallet wallet = walletRepository.findWithLockByMemberId(memberId)
-                    .orElseThrow(() -> new IllegalStateException(
-                            "wallet not found. memberId=" + memberId
-                    ));
-
-            long remainingAmountUnit = Money.ptToUnit(
-                    Math.multiplyExact(order.getPrice(), order.getRemainingQuantity())
-            );
-            long remainingFeeUnit = Money.feeCeilUnit(
-                    remainingAmountUnit,
-                    order.getFeeRateSnapshotBp()
-            );
-            wallet.releaseReserved(Math.addExact(remainingAmountUnit, remainingFeeUnit));
-        } else {
-            Holding holding = holdingRepository.findWithLockByMemberIdAndPlayerId(
-                            memberId,
-                            playerId
-                    )
-                    .orElseThrow(() -> new IllegalStateException(
-                            "holding not found. memberId=" + memberId + " playerId=" + playerId
-                    ));
-            holding.releaseReserved(order.getRemainingQuantity());
+    /** 다른 회원의 주문이면 존재를 드러내지 않도록 {@code ORDER_NOT_FOUND}로 거절한다. 호출: {@link #cancelOrder}, {@link #modifyOrder}. */
+    private void verifyOrderOwner(Order order, long memberId) {
+        if (order.getMember().getId() != memberId) {
+            throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
         }
     }
 
@@ -263,6 +284,8 @@ public class OrderService {
      * <p>
      * 단건 취소와 같은 player 락을 먼저 잡되, 지갑·보유 행은 방향별 합계를 계산한 뒤
      * 한 번씩만 잠근다. {@code BotEngine}은 이 메서드가 끝난 뒤 새 스냅샷을 만든다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code BotEngine.tick}(봇마다 평가 전), {@code BotOrderTtlSweeper.tick}(TTL이 지난 조합).
      *
      * @param memberId 봇 회원 ID
      * @param playerId 담당 선수 ID
@@ -270,7 +293,7 @@ public class OrderService {
     @Transactional
     public void cancelActiveOrders(long memberId, long playerId) {
         // 체결·신규 주문과 같은 선수 락으로 취소 대상을 고정한다.
-        playerRepository.findWithLockById(playerId)
+        Player player = playerRepository.findWithLockById(playerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
 
         List<Order> activeOrderList = orderRepository
@@ -293,16 +316,9 @@ public class OrderService {
             order.cancel(now);
 
             if (order.getSide() == OrderSide.BUY) {
-                long remainingAmountUnit = Money.ptToUnit(
-                        Math.multiplyExact(order.getPrice(), order.getRemainingQuantity())
-                );
-                long remainingFeeUnit = Money.feeCeilUnit(
-                        remainingAmountUnit,
-                        order.getFeeRateSnapshotBp()
-                );
                 buyReservationUnit = Math.addExact(
                         buyReservationUnit,
-                        Math.addExact(remainingAmountUnit, remainingFeeUnit)
+                        orderExecutor.remainingBuyReservationUnit(order)
                 );
             } else {
                 sellReservationQuantity = Math.addExact(
@@ -333,20 +349,35 @@ public class OrderService {
         }
         log.debug("Active orders cancelled. memberId={}, playerId={}, orderCount={}",
                 memberId, playerId, activeOrderList.size());
+
+        // 취소로 바뀐 호가창을 같은 선수 락 안에서 MM 호가에 반영한다.
+        marketMakerStrategy.reconcile(player);
     }
 
-    /** 종목의 모든 봇 활성 주문을 취소하고 회원별 예약 자산을 해제한다. */
+    /**
+     * 종목의 모든 봇 활성 주문을 취소하고 회원별 예약 자산을 해제한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code ListingService.changeBotIntensity}(관리자가 종목 봇 강도를 바꿀 때).
+     * 주문은 회원 ID 순으로 잠겨 오고, 지갑·보유 행도 회원 ID 오름차순({@code TreeMap}·{@code TreeSet})으로 잠가 체결 경로와 교착하지 않는다.
+     *
+     * @param playerId 봇 주문을 정리할 선수 ID
+     */
     @Transactional
     public void cancelActiveBotOrders(long playerId) {
         // 체결·신규 주문과 같은 선수 락으로 취소 대상을 고정한다.
-        playerRepository.findWithLockById(playerId)
+        Player player = playerRepository.findWithLockById(playerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
 
+        // 수량 기반 MM의 지속 호가는 여기서 지우지 않는다. OFF면 아래 정합화가 정상 취소하고, LOW면 그대로 유지한다.
+        Long ladderMarketMakerId = marketMakerStrategy.ladderMarketMakerId(playerId).orElse(null);
         List<Order> activeOrderList = orderRepository
                 .findWithLockByPlayerIdAndBotRoleAndStatusInOrderByMemberIdAscCreatedAtAscIdAsc(
                         playerId,
                         List.of(OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
-                );
+                )
+                .stream()
+                .filter(order -> !order.getMember().getId().equals(ladderMarketMakerId))
+                .toList();
 
         // 모든 주문에 같은 시각으로 취소를 반영하고, 회원별 예약 해제량을 합산한다.
         Instant now = clock.instant();
@@ -358,16 +389,9 @@ public class OrderService {
             order.cancel(now);
 
             if (order.getSide() == OrderSide.BUY) {
-                long remainingAmountUnit = Money.ptToUnit(
-                        Math.multiplyExact(order.getPrice(), order.getRemainingQuantity())
-                );
-                long remainingFeeUnit = Money.feeCeilUnit(
-                        remainingAmountUnit,
-                        order.getFeeRateSnapshotBp()
-                );
                 buyReservationByMemberId.merge(
                         memberId,
-                        Math.addExact(remainingAmountUnit, remainingFeeUnit),
+                        orderExecutor.remainingBuyReservationUnit(order),
                         Math::addExact
                 );
             } else {
@@ -405,10 +429,15 @@ public class OrderService {
         }
         log.info("Active bot orders cancelled. playerId={}, orderCount={}, memberCount={}",
                 playerId, activeOrderList.size(), memberIdSet.size());
+
+        // 강도 전환을 MM 호가에 반영한다. OFF면 MM 주문을 정상 취소하고, LOW면 자산이 허용하는 호가를 유지한다.
+        marketMakerStrategy.reconcile(player);
     }
 
     /**
      * 내 주문 목록을 조회한다. 조회 전용이라 락이 불필요하다.
+     * <p>
+     * 현재 운영 코드에서 부르는 곳은 없다(테스트만). API는 상태 조건을 받는 {@link #getMyOrders(long, List)}를 쓴다.
      *
      * @param memberId 조회할 회원 ID
      * @return 해당 회원의 주문 목록
@@ -423,6 +452,8 @@ public class OrderService {
      * <p>
      * 상태 목록이 비어 있으면 모든 주문을 조회한다. 미체결 주문은
      * {@code NEW}와 {@code PARTIALLY_FILLED}를 함께 넘겨 조회한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code OrderController.getMyOrders}({@code GET /api/orders/my}).
      *
      * @param memberId 조회할 회원 ID
      * @param statusList 조회할 상태 목록. {@code null} 또는 빈 목록이면 전체 조회
@@ -445,6 +476,8 @@ public class OrderService {
 
     /**
      * 내 주문 한 건을 조회한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code OrderController.getOrder}(관리자가 아닐 때).
      *
      * @param memberId 조회할 회원 ID
      * @param orderId 조회할 주문 ID
@@ -465,6 +498,8 @@ public class OrderService {
 
     /**
      * 관리자가 주문 한 건을 조회한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code OrderController.getOrder}(관리자일 때).
      *
      * @param orderId 조회할 주문 ID
      * @return 체결 수량과 잔량을 포함한 주문 정보
@@ -480,6 +515,8 @@ public class OrderService {
 
     /**
      * 관리자가 모든 주문을 조회한다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code OrderController.getAllOrders}({@code GET /api/orders}, 관리자 전용).
      *
      * @return 전체 주문 목록
      */

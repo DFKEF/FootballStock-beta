@@ -12,6 +12,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.dfkef.footballstock.bot.repository.MarketMakerStateRepository;
+import com.dfkef.footballstock.bot.repository.ValueTradingCycleRepository;
+import com.dfkef.footballstock.bot.repository.ValueTradingCycleOrderRepository;
 import com.dfkef.footballstock.economy.service.AccountTransactionService;
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
@@ -76,7 +79,9 @@ class TradeSettlerTest {
     private final HoldingRepository holdingRepository = mock(HoldingRepository.class);
     private final AccountTransactionService accountTransactionService = mock(AccountTransactionService.class);
     private final TradeSettler settler =
-            new TradeSettler(walletRepository, holdingRepository, accountTransactionService);
+            new TradeSettler(walletRepository, holdingRepository, accountTransactionService,
+                    mock(MarketMakerStateRepository.class), mock(ValueTradingCycleRepository.class),
+                    mock(ValueTradingCycleOrderRepository.class));
 
     private static final long PLAYER_ID = 1L;
 

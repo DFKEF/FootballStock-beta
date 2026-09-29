@@ -24,6 +24,16 @@ import tools.jackson.databind.JsonNode;
  * <p>
  * 현재 시즌 라이브에는 Pro 플랜($19/월)이 필요하다 — 무료 티어는 시즌 2022~2024만
  * 열린다 (실측 2026-07, D29).
+ * <p>
+ * <b>호출하는 곳</b> — {@code LiveEventPollingScheduler.pollFixture}(LIVE·FT 응답마다), {@code FixtureSettlementService.finalCheckFixture}(정산 직전 마지막 확인).
+ * <p>
+ * <b>흐름</b>
+ * <ol>
+ *   <li>응답 이벤트를 {@link NormalizedEvent}로 바꾸고 결정적 키를 붙인다({@code normalizeEvent}).</li>
+ *   <li>DB의 활성 이벤트(정정되지 않은 말단)와 키로 비교해 새 키만 고른다.</li>
+ *   <li>새 카드·VAR 취소가 사라진 이전 이벤트를 가리키도록 정정 대상을 연결한다({@code resolveNewEventList}).</li>
+ *   <li>{@code EventIngestService.ingest}로 한 건씩 저장한다.</li>
+ * </ol>
  */
 @Slf4j
 @Component
@@ -52,6 +62,8 @@ public class ApiFootballEventProvider implements MatchEventProvider {
      *   <li>{@code EventIngestService.ingest()}로 밀어넣는다 — 중복은
      *       {@code UNIQUE(provider, external_event_id)}가 걸러준다
      * </ol>
+     * <p>
+     * 라이브 폴링은 LIVE 응답뿐 아니라 FT 응답을 처리할 때도 이 메서드로 마지막 이벤트를 받는다.
      *
      * @param fixtureId 내부 경기 ID
      * @param eventListNode {@code /fixtures} 응답 한 건의 {@code events} 배열
@@ -69,6 +81,7 @@ public class ApiFootballEventProvider implements MatchEventProvider {
                         NormalizedEvent::externalEventId,
                         event -> event));
 
+        // DB에 있는 이 경기·provider의 활성 이벤트(정정되지 않은 말단)를 같은 모양으로 바꿔 키로 비교한다.
         Map<String, NormalizedEvent> prevEventListMap =
                 playerMatchEventRepository.findActiveEventsByFixtureIdAndProvider(fixtureId, providerKey())
                         .stream().map(
@@ -105,6 +118,9 @@ public class ApiFootballEventProvider implements MatchEventProvider {
      * <p>
      * 골은 득점과 도움으로, 교체는 OUT과 IN으로 나뉠 수 있으므로 단건이 아니라
      * {@link Stream}을 반환한다. 저장하지 않는 외부 이벤트는 빈 Stream으로 표현한다.
+     * <p>
+     * 자책골({@code Own Goal})과 실축 페널티({@code Missed Penalty})는 저장하지 않고 건너뛴다.
+     * 매핑이 없는 종류·detail은 조용히 버리지 않고 {@code IllegalStateException}으로 멈춘다.
      *
      * @param item {@code /fixtures} 응답의 이벤트 한 건
      * @param fixtureId 이벤트가 속한 내부 경기 ID
@@ -128,6 +144,7 @@ public class ApiFootballEventProvider implements MatchEventProvider {
                 ? null : assistNameNode.asString();
         Long externalTeamId = teamId.isNull() || teamId.isMissingNode() ? null : teamId.asLong();
 
+        // 재폴링해도 같은 값이 나오는 키 재료. 마지막 조각(우리 이벤트 종류)은 with(...)가 붙인다.
         EventKey eventKey = new EventKey(
                 fixtureId,
                 minute,
@@ -226,12 +243,14 @@ public class ApiFootballEventProvider implements MatchEventProvider {
                 .filter(event -> !normalizedEventListMap.containsKey(event.externalEventId()))
                 .toList();
 
+        // (선수, 카드 종류, 분) → 이번 응답에서 사라진 카드 이벤트들.
         Map<CardCorrectionKey, List<NormalizedEvent>> missingCardEventMap = missingEventList.stream()
                 .filter(event -> event.eventType() == EventType.YELLOW_CARD
                         || event.eventType() == EventType.RED_CARD)
                 .collect(Collectors.groupingBy(event -> new CardCorrectionKey(
                         event.externalPlayerId(), event.eventType(), event.minute())));
 
+        // 이벤트 종류 → 이번 응답에서 사라진 이벤트들. VAR 취소 대상을 찾을 때 쓴다.
         Map<EventType, List<NormalizedEvent>> missingEventTypeMap = missingEventList.stream()
                 .collect(Collectors.groupingBy(NormalizedEvent::eventType));
 
@@ -253,6 +272,7 @@ public class ApiFootballEventProvider implements MatchEventProvider {
                         return event;
                     }
 
+                    // 새 카드의 앞뒤 1분 안에서 사라진 반대 종류 카드 후보(예: 옐로가 레드로 정정).
                     List<NormalizedEvent> previousEventList = Stream.of(
                             event.minute() - 1, event.minute(), event.minute() + 1)
                             .flatMap(minute -> missingCardEventMap.getOrDefault(
@@ -333,7 +353,10 @@ public class ApiFootballEventProvider implements MatchEventProvider {
                         return Stream.of(cancelEvent);
                     }
 
-                    // 도움도 사라졌다면 도움 선수의 취소 이벤트를 별도로 만든다.
+                    /*
+                        도움도 사라졌다면 도움 선수의 취소 이벤트를 별도로 만든다.
+                        같은 VAR 원본에서 두 행이 나오므로 키 끝에 |ASSIST를 붙여 UNIQUE 충돌을 피한다.
+                     */
                     NormalizedEvent assistCancel = new NormalizedEvent(
                             event.provider(), event.externalEventId() + "|" + EventType.ASSIST,
                             event.fixtureId(), previousAssist.externalPlayerId(), previousAssist.externalTeamId(),
@@ -355,6 +378,7 @@ public class ApiFootballEventProvider implements MatchEventProvider {
     private record EventKey(long fixtureId, int minute, String extra, Long teamId,
                             Long externalPlayerId, String type, String detail, Long externalAssistId) {
 
+        /** {@link #with} 키를 {@code |}로 나눴을 때 {@code detail}이 놓인 자리(0부터). 키 조각 순서를 바꾸면 함께 바꿔야 한다. */
         private static final int DETAIL_INDEX = 6;
 
         /**

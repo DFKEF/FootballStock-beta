@@ -7,6 +7,9 @@ import java.time.Duration;
  * <p>
  * 탭 대응·보관 정책·경계 규칙은 {@link PriceCandle} javadoc과 DOMAIN-MODEL-MAP §2 D 참고.
  * 상위 봉은 틱이 아니라 하위 봉에서 롤업한다.
+ * <p>
+ * <b>쓰는 곳</b> — {@code PriceCandle.interval}, {@code CandleAggregator}(굵기별 집계·보관 기간),
+ * {@code MarketQueryController.getChartInfo}(굵기별 기본 조회 기간), {@code ChartQueryService}.
  */
 public enum CandleInterval {
 

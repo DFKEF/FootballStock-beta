@@ -20,6 +20,8 @@ import org.springframework.stereotype.Component;
  * <p>
  * {@link OrderService}의 트랜잭션 <b>안에서</b> 호출된다 — 이 클래스 자체는
  * {@code @Transactional}을 붙이지 않는다. 트랜잭션의 주인은 항상 {@code OrderService}다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code OrderService.placeOrder}(주문 저장 직후 같은 트랜잭션).
  */
 @Component
 @Slf4j
@@ -57,6 +59,8 @@ public class MatchingEngine {
 
     /**
      * 이벤트 연결이 필요하지 않은 독립 매칭 실행에 사용한다.
+     * <p>
+     * 운영 코드는 위의 {@code @Autowired} 생성자를 쓰고, 이 생성자를 쓰는 운영 코드는 없다.
      *
      * @param orderRepository 매칭할 반대편 주문 조회 저장소
      * @param tradeRepository 체결 저장소
@@ -84,9 +88,13 @@ public class MatchingEngine {
      *   체결 가격 = best(maker)의 가격                    (§4.2 — incoming 가격이 아니다!)
      *   체결 수량 = min(양쪽 remaining)
      *   trade ← TradeRepository.save(...)               // ID 발급
-     *   tradeSettler.settle(trade, ...)                 // 돈·주식·수수료·원장 기록
+     *   tradeSettler.settle(trade, ...)                 // 돈·주식·수수료·거래 기록
      *   양쪽 주문 remaining/status 갱신 (0이면 FILLED)
      * }</pre>
+     * 체결마다 {@code TradeExecutedEvent}를 발행하지만, 실시간 봉 반영은 주문 트랜잭션이 커밋된 뒤에만 일어난다
+     * ({@code AfterCommitTradeEventListener}).
+     * <p>
+     * <b>호출하는 곳</b> — {@code OrderService.placeOrder}(사용자·봇 공통).
      *
      * @param incoming 방금 접수된 주문
      * @return 이번 매칭에서 발생한 체결 목록
@@ -111,10 +119,12 @@ public class MatchingEngine {
                             incoming.getPrice()
                     ).orElse(null);
 
+            // 지정가 안에서 체결할 상대가 없으면 남은 잔량은 호가창에 대기한다.
             if (bestOrder == null) {
                 break;
             }
 
+            // 체결가는 먼저 대기하던 상대 주문(maker)의 가격이다(§4.2).
             long price = bestOrder.getPrice();
             long tradeQuantity = Math.min(bestOrder.getRemainingQuantity(), incoming.getRemainingQuantity());
             Instant now = clock.instant();

@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 내 보유 종목과 평가 결과 조회 API. */
+/** 내 보유 종목과 평가 결과 조회 API. 모든 요청은 {@code HoldingQueryService}로 위임한다. */
 @RestController
 @RequestMapping("/api/holdings")
 @RequiredArgsConstructor

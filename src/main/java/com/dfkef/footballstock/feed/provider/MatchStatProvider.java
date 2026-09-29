@@ -12,10 +12,12 @@ import com.dfkef.footballstock.feed.provider.dto.StatLine;
  * 구현은 3종이다 — API-Football 통합 fixture의 {@code players}, 리플레이 JSON, 관리자 수기.
  * 세 소스 모두 원래 이 모양으로 데이터를 준다. {@code MatchEventProvider}처럼 얇게 유지한다:
  * 공통 계약은 "식별 키 + 표준 데이터 모양"뿐이고, 스탯을 얻는 방식은 구현체마다 다르다.
+ * 이 인터페이스 타입으로 구현을 모아 쓰는 곳은 없다.
  * <p>
  * <b>저장용 스탯</b>은 API-Football의 FT 응답, 리플레이 종료, 관리자 수기 제출에서
- * {@code StatIngestService}로 들어간다. 같은 경기·선수를 다시 제출하면 복합 키 행을
- * 갱신하며, 정정 유예 만료 자체가 외부 스탯을 다시 조회하지는 않는다.
+ * {@code StatIngestService}로 들어간다. 같은 경기·선수를 다시 제출하면 복합 키 행을 갱신한다.
+ * 정정 유예가 끝나면 {@code FixtureSettlementService.finalCheck}가 API-Football 경기의 스탯만 한 번 더 받아
+ * 같은 행을 덮고, 수기·리플레이 경기는 다시 받지 않는다.
  * <p>
  * <b>봇용 라이브 평점</b>은 같은 {@link StatLine}을 사용하지만 DB에 저장하지 않고
  * {@code BotContextFactory}의 메모리 이력으로 흐른다. API-Football은 통합 폴링

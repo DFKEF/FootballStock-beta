@@ -14,6 +14,23 @@ import org.springframework.security.web.authentication.WebAuthenticationDetailsS
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+/**
+ * 요청 헤더의 Access Token을 읽어 "이 요청은 회원 N(역할 R)이 보냈다"를 {@code SecurityContext}에 적는 필터.
+ * <p>
+ * <b>왜 있나</b> — 서버는 로그인 세션을 저장하지 않는다({@code STATELESS}). 그래서 요청마다 토큰에서 회원 ID·역할을
+ * 꺼내야 Controller가 {@code @AuthenticationPrincipal}로 회원 ID를 받고, {@code /api/admin/**}의 ADMIN 검사가 동작한다.
+ * <p>
+ * <b>등록하는 곳</b> — {@link com.dfkef.footballstock.global.config.SecurityConfig#filterChain}이
+ * 기본 로그인 필터({@code UsernamePasswordAuthenticationFilter}) 앞에 끼운다.
+ * <p>
+ * <b>흐름</b>
+ * <ol>
+ *   <li>{@code Authorization} 헤더가 {@code Bearer }로 시작하고 아직 인증 정보가 없을 때만 처리한다.
+ *   <li>{@link JwtTokenProvider#validateAccessToken}으로 서명·만료·토큰 종류를 확인한다. Refresh Token은 여기서 걸러진다.
+ *   <li>회원 ID를 인증 주체로, {@code ROLE_역할}을 권한으로 담아 기록한다.
+ *   <li>토큰이 없거나 틀려도 요청을 막지 않고 다음 필터로 넘긴다 — 막을지는 {@code SecurityConfig}의 URL 규칙이 정한다.
+ * </ol>
+ */
 @Component
 @RequiredArgsConstructor
 public class JwtAuthFilter extends OncePerRequestFilter {
@@ -36,6 +53,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             if (jwtTokenProvider.validateAccessToken(token)) {
                 long memberId = jwtTokenProvider.getMemberId(token);
                 String role = jwtTokenProvider.getRole(token);
+                // 인증 주체 = 회원 ID. hasRole("ADMIN")은 "ROLE_ADMIN" 권한을 찾으므로 역할 앞에 ROLE_를 붙인다.
                 UsernamePasswordAuthenticationToken authentication =
                         new UsernamePasswordAuthenticationToken(
                                 memberId,

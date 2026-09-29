@@ -3,7 +3,12 @@ package com.dfkef.footballstock.feed.service;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-/** 피드 수집 중 사람의 확인이 필요한 문제를 하나의 관리자 로그 형식으로 남긴다. */
+/**
+ * 피드 수집 중 사람의 확인이 필요한 문제를 하나의 관리자 로그 형식으로 남긴다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code APIbasedSyncService}(요청 한도 소진, 30분 전 odds·소속 확인 실패),
+ * {@code LiveEventPollingScheduler}(FT인데 odds 없음), {@code FixtureSettlementService}(마지막 확인에서 FT가 아닌 응답, odds가 없어 보류).
+ */
 @Slf4j
 @Service
 public class FeedAdminAlertService {

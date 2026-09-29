@@ -14,12 +14,17 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * 종목(선수) 마스터.
+ * 상장 종목(선수) 한 행 — 이 서비스에서 사고파는 대상이다(테이블 {@code player}).
  * <p>
- * 이 행이 종목 직렬화의 락 대상이다 (D21/D39) — 체결·취소·배당 스냅샷 전부
- * 이 행을 {@code SELECT ... FOR UPDATE}로 잠근 뒤 진행한다.
- * {@link #es0BaselineMilli}·{@link #dividendUnit}은 상장 시 1회 고정되며
- * 이후 절대 갱신하지 않는다 (D3/D11).
+ * <b>락 대상</b> — 체결·취소·배당 FT 스냅샷·봇 강도 변경이 전부 이 행을 {@code SELECT ... FOR UPDATE}로 잠근 뒤 진행한다(D21/D39).
+ * 거래 흐름과 배당 흐름이 만나는 곳이 이 행이라, 같은 종목의 돈·주식 변경을 한 줄로 세운다.
+ * <p>
+ * <b>동결 값</b> — {@link #es0BaselineMilli}·{@link #dividendUnit}은 상장 때 한 번 정하고 절대 갱신하지 않는다(D3/D11).
+ * 바뀌면 같은 활약에도 배당이 달라져 수익을 예측할 수 없다.
+ * <p>
+ * <b>만드는 곳</b> — {@code ListingService.listPlayer}. <b>바꾸는 곳</b> — 봇 강도({@code ListingService.changeBotIntensity}),
+ * 거래 상태({@code ListingService.changeTradingStatus}),
+ * 현재 소속·표시 프로필({@code APIbasedSyncService}의 일정 동기화).
  */
 @Entity
 @Getter
@@ -55,6 +60,7 @@ public class Player {
     @Column(length = 255)
     private String photoUrl;
 
+    /** 현재 소속팀 이름(표시용). 소속·경기 연결 판정에는 {@link #externalTeamId}를 쓴다. */
     @Column(nullable = false)
     private String team;
 
@@ -62,6 +68,7 @@ public class Player {
     @Column(nullable = false, length = 20)
     private String position;
 
+    /** 상장 때 관리자가 입력한 몸값(€M). 상장가를 정하는 데만 쓰고 이후 기준으로 삼지 않는다(D4). */
     @Column(name = "market_value_eur_m", nullable = false)
     private int marketValueEurM;
 
@@ -69,6 +76,7 @@ public class Player {
     @Column(nullable = false)
     private long listingPrice;
 
+    /** 총 발행 주식 수. 상장 때 {@code market_config.total_shares_value}에서 읽는다(MVP 10,000주). */
     @Column(nullable = false)
     private long totalShares;
 
@@ -80,23 +88,49 @@ public class Player {
     @Column(nullable = false)
     private long dividendUnit;
 
+    /** 상장 시 고정한 출전 비율 p₀(ppm). 계산할 수 없으면 null이다. */
+    @Column(name = "participation_baseline_ppm")
+    private Long participationBaselinePpm;
+
+    /** 이 종목 봇 전원의 활동 강도. 상장 때 {@code HIGH}. */
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private BotIntensity botIntensity;
 
+    /** 거래 가능 상태. {@code LISTED}가 아니면 새 주문이 거절된다. */
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private PlayerStatus status;
 
+    /** 상장 시각(주입된 Clock 기준). */
     @Column(nullable = false)
     private Instant listedAt;
 
-    /** 관리자 요청으로 이 종목의 봇 참여 강도를 바꾼다. */
+    /**
+     * 관리자 요청으로 이 종목의 봇 참여 강도를 바꾼다.
+     * <p>
+     * <b>호출하는 곳</b> — {@code ListingService.changeBotIntensity}(선수 행 락을 잡은 뒤, 필요하면 봇 주문 일괄 취소와 함께).
+     */
     public void changeBotIntensity(BotIntensity botIntensity) {
         this.botIntensity = botIntensity;
     }
 
-    /** 경기 일정 동기화에서 확인한 현재 소속팀과 표시용 프로필을 함께 갱신한다. */
+    /** 관리자가 선수의 신규 주문 가능 상태를 변경한다. */
+    public void changeTradingStatus(PlayerStatus status) {
+        this.status = status;
+    }
+
+    /** 상장 트랜잭션에서 p₀를 한 번 저장한다. */
+    public void setParticipationBaselinePpm(Long participationBaselinePpm) {
+        this.participationBaselinePpm = participationBaselinePpm;
+    }
+
+    /**
+     * 경기 일정 동기화에서 확인한 현재 소속팀과 표시용 프로필을 함께 갱신한다.
+     * <p>
+     * 포지션·사진은 비어 있으면 기존 값을 지킨다. 동결 값({@code es0BaselineMilli}·{@code dividendUnit})은 건드리지 않는다.
+     * <b>호출하는 곳</b> — {@code APIbasedSyncService}(선수 후보 팀과 향후 경기를 대조해 현재 팀을 확정했을 때).
+     */
     public void updateCurrentProfile(long externalTeamId, String team, String position, String photoUrl) {
         this.externalTeamId = externalTeamId;
         this.team = team;

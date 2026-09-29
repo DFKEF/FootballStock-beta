@@ -66,8 +66,11 @@ def injected(src, known):
     """생성자 주입 = private final 필드 + 생성자 파라미터."""
     body = strip_comments(src)
     deps = set()
-    for m in re.finditer(r"private\s+final\s+([\w.]+)(?:<[^>]*>)?\s+\w+\s*;", body):
+    for m in re.finditer(r"private\s+final\s+([\w.]+)(?:<([^>]*)>)?\s+\w+\s*;", body):
         t = m.group(1).split(".")[-1]
+        # ObjectProvider<T>로 주입받으면 실제 의존 대상은 T다
+        if t == "ObjectProvider" and m.group(2):
+            t = m.group(2).strip().split(".")[-1]
         if t in known:
             deps.add(t)
     for m in re.finditer(r"\b" + r"\w+" + r"\s*\(([^)]*)\)\s*\{", body):
