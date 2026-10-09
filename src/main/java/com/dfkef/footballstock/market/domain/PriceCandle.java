@@ -15,7 +15,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * 봉 차트 집계(OHLCV) — {@link Trade}에서 파생되는 <b>재생성 가능한 캐시</b>.
+ * 시가·고가·저가·종가·거래량을 담은 봉 — {@link Trade}에서 파생되는
+ * <b>재생성 가능한 캐시</b>.
  * <p>
  * 정본은 어디까지나 {@code Trade}다. 이 테이블은 차트 조회가 틱 전체를 훑지
  * 않도록 미리 접어둔 결과일 뿐이라, 전부 지워도 {@code Trade}에서 다시 만들 수
@@ -28,6 +29,9 @@ import lombok.NoArgsConstructor;
  *       UTC 자정으로 직접 정했다 (서머타임·리전 무관)</li>
  * </ul>
  * 집계·보관 규칙은 {@link com.dfkef.footballstock.market.service.CandleAggregator} 참고.
+ * <p>
+ * <b>만드는 곳</b> — {@code CandleAggregator}(매분 UPSERT, 매일 보관 기간이 지난 짧은 봉 삭제).
+ * <b>읽는 곳</b> — {@code ChartQueryService}(차트), {@code PlayerService}(가장 최근 확정 일봉 종가 = 전일 종가).
  */
 @Entity
 @Getter

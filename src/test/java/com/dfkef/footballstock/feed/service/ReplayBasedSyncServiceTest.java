@@ -1,25 +1,53 @@
 package com.dfkef.footballstock.feed.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
-import com.dfkef.footballstock.feed.service.FixtureSyncService.FixtureDraft;
+import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
+import com.dfkef.footballstock.economy.dto.WeightPair;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.ReplayFixtureFile;
+import com.dfkef.footballstock.feed.provider.ReplayFixtureFileReader;
+import com.dfkef.footballstock.feed.provider.ReplayFixtureFileNormalizer;
+import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
+import com.dfkef.footballstock.feed.provider.ReplayMatchStatProvider;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.feed.repository.ReplayFixtureFileRepository;
+import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
+import com.dfkef.footballstock.feed.dto.FixtureDraft;
 import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.player.domain.CompetitionClassification;
+import com.dfkef.footballstock.player.domain.CompetitionType;
+import com.dfkef.footballstock.player.repository.CompetitionClassificationRepository;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.mock.web.MockMultipartFile;
+import tools.jackson.databind.ObjectMapper;
 
 /**
- * {@link ReplayBasedSyncService} — 리플레이 픽스처 경기 등록 경로의 스펙 (TDD RED).
- * 골격이 {@code UnsupportedOperationException}을 던지는 동안은 빨간불이 정상이다.
+ * {@link ReplayBasedSyncService} — 리플레이 픽스처 경기 등록과 odds 스냅샷 스펙.
  * <p>
  * 핵심 검증 의도: <b>Manual과 같은 공통 검증(대상 대회 필터, D36)이 이 경로에도
- * 그대로 적용되는가.</b> {@link FixtureSyncService}가 인터페이스뿐이라 공통 로직의
- * 자리가 아직 없으므로, 같은 규칙을 두 구현체 테스트에 나란히 두어 스펙으로 삼는다
- * (FixtureSyncService javadoc: "중복이 보이면 그때 공통 컴포넌트로 뽑는다").
+ * 그대로 적용되는가.</b> 두 구현체는 {@link FixtureSyncService#validateDraft}를 공유한다.
  * <p>
  * 검증 근거 문서:
  * <ul>
@@ -30,44 +58,33 @@ import org.junit.jupiter.params.provider.CsvSource;
  *   <li>ReplayBasedSyncService javadoc — 리플레이는 과거 실경기라 "킥오프가 미래"
  *       검증 대신 재생용 가상 킥오프(주입 Clock 기준)를 쓴다</li>
  * </ul>
- * <p>
- * <b>추가할 케이스 — 현재 시그니처로는 컴파일이 안 돼 보류한 것들:</b>
- * <ul>
- *   <li>의존성(FixtureRepository·Clock·ReplayFixtureOddsProvider·FixtureWeightCalculator 등)
- *       주입이 생기면 — {@code new ReplayBasedSyncService()}를 mock 주입으로 교체하고:
- *       <ul>
- *         <li>유효 draft가 {@code provider = "REPLAY"}로 저장되는지 ArgumentCaptor 단언</li>
- *         <li>과거 실경기 킥오프를 <b>거부하지 않고</b> 재생용 가상 킥오프
- *             (주입 Clock 기준)로 등록하는지 — Manual의 "미래 킥오프" 검증과 다른 지점</li>
- *       </ul></li>
- *   <li>{@code prepareFromFixtureFile} — 파일 파싱·odds 협력자가 주입돼야 mock 검증 가능:
- *       <ul>
- *         <li>odds 블록이 있으면 {@code FixtureWeightCalculator.calculate}로 홈·원정
- *             {@code w} 계산을 위임하고 {@code oddsSource = "REPLAY"}로 스냅샷</li>
- *         <li>odds 블록이 없으면({@code ReplayFixtureOddsProvider}가 empty) 스냅샷을
- *             생략하고 등록만 한다 — 수기·Elo 폴백으로 넘기는 분기 (D36 소스 우선순위)</li>
- *         <li>스냅샷 시각은 (가상) 킥오프 전이어야 한다 — {@code oddsSnapshottedAt < kickoffAt}
- *             (D36 소급 조작 차단, SCENARIOS S5)</li>
- *       </ul></li>
- *   <li>같은 픽스처 재등록의 명시적 실패는 DB UNIQUE 담당 (§5) — 통합 층에서 검증</li>
- * </ul>
  */
-@Disabled("5단계: 리플레이 경기 등록과 odds 스냅샷 구현 후 활성화")
 class ReplayBasedSyncServiceTest {
 
-    // 아직 주입할 의존성이 없어 기본 생성 — 필드가 생기면 mock 주입으로 교체 (클래스 javadoc)
-    private final ReplayBasedSyncService service = new ReplayBasedSyncService();
+    private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");
 
-    @Test
-    @DisplayName("sourceKey는 REPLAY — Fixture.provider에 기록될 등록 경로 식별자")
-    void sourceKeyIsReplay() {
-        // REPLAY도 externalFixtureId는 API-Football 번호를 그대로 쓴다 (§2 F —
-        // 같은 실경기를 다른 경로로 다시 등록하면 단독 UNIQUE가 두 행을 막는 구조의 전제)
-        assertEquals("REPLAY", service.sourceKey());
-    }
+    private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+    private final ReplayMatchStatProvider replayMatchStatProvider = mock(ReplayMatchStatProvider.class);
+    private final FixtureWeightCalculator fixtureWeightCalculator = mock(FixtureWeightCalculator.class);
+    private final FixtureRosterService fixtureRosterService = mock(FixtureRosterService.class);
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ReplayFixtureFileRepository replayFixtureFileRepository = mock(ReplayFixtureFileRepository.class);
+    private final CompetitionClassificationRepository competitionClassificationRepository =
+            mock(CompetitionClassificationRepository.class);
+    private final ReplayFixtureFileReader fixtureFileReader =
+            new ReplayFixtureFileReader(objectMapper, replayFixtureFileRepository);
+    private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
+    private final ReplayBasedSyncService service = new ReplayBasedSyncService(
+            new FixtureSaveService(fixtureRepository, fixtureWeightCalculator, clock),
+            new ReplayFixtureOddsProvider(fixtureFileReader),
+            replayMatchStatProvider,
+            fixtureRosterService,
+            fixtureFileReader,
+            competitionClassificationRepository,
+            clock
+    );
 
     @ParameterizedTest(name = "{1}: \"{0}\" 거부")
-    @Disabled("유효한 리플레이 경기 등록·odds 스냅샷 테스트와 함께 활성화")
     @CsvSource({
             "Club Friendlies,      친선전 (D36 제외)",
             "UEFA Nations League,  국가대표 경기 (D36 제외)",
@@ -79,8 +96,143 @@ class ReplayBasedSyncServiceTest {
         // 리플레이는 과거 경기이므로 킥오프는 과거로 둔다 — 여기서 깨는 조건은 대회 하나뿐
         FixtureDraft draft = new FixtureDraft(
                 "9999902", competition, "England", "Wales",
-                Instant.parse("2024-03-01T15:00:00Z"));
+                Instant.parse("2024-03-01T15:00:00Z"), null, null, null);
 
         assertThrows(BusinessException.class, () -> service.registerFixture(draft));
+    }
+
+    @Test
+    @DisplayName("리플레이 파일에 odds가 있으면 경기 등록 후 w까지 스냅샷한다")
+    void preparesFixtureWithOdds() {
+        givenStoredFixture("fixture-with-odds.json");
+        Fixture fixture = mock(Fixture.class);
+        when(fixture.getId()).thenReturn(1L);
+        when(fixtureRepository.save(any(Fixture.class))).thenReturn(fixture);
+        when(fixtureWeightCalculator.calculate(1_500L, 4_500L, 7_000L))
+                .thenReturn(new WeightPair(500L, 1_400L));
+
+        assertEquals(1L, service.prepareFromFixtureFile("fixture-with-odds.json"));
+        org.mockito.ArgumentCaptor<Fixture> saved = org.mockito.ArgumentCaptor.forClass(Fixture.class);
+        verify(fixtureRepository).save(saved.capture());
+        assertEquals("REPLAY", saved.getValue().getProvider());
+
+        verify(fixture).snapshotOdds(
+                1_500L, 4_500L, 7_000L,
+                500L, 1_400L,
+                "REPLAY", FIXED_NOW
+        );
+    }
+
+    @Test
+    void preparesClassifiedBundesligaFixtureByLeagueId() {
+        String fileName = "1224064.json";
+        MockMultipartFile fixtureFile = new MockMultipartFile(
+                "fixtureFile", fileName, "application/json", """
+                        {"response":[{"fixture":{"id":1224064,
+                         "date":"2024-11-09T14:30:00+00:00"},
+                         "league":{"id":78,"name":"Bundesliga"},
+                         "teams":{"home":{"id":186,"name":"FC St. Pauli"},
+                                  "away":{"id":157,"name":"Bayern München"}},
+                         "events":[],"players":[]}]}
+                        """.getBytes());
+        AtomicReference<ReplayFixtureFile> stored = new AtomicReference<>();
+        when(replayFixtureFileRepository.findByFileName(fileName))
+                .thenAnswer(invocation -> Optional.ofNullable(stored.get()));
+        when(replayFixtureFileRepository.save(any(ReplayFixtureFile.class)))
+                .thenAnswer(invocation -> {
+                    ReplayFixtureFile saved = invocation.getArgument(0);
+                    stored.set(saved);
+                    return saved;
+                });
+        Fixture fixture = mock(Fixture.class);
+        when(fixture.getId()).thenReturn(1L);
+        when(fixtureRepository.save(any(Fixture.class))).thenReturn(fixture);
+        when(fixtureWeightCalculator.calculate(13_000L, 7_000L, 1_200L))
+                .thenReturn(new WeightPair(1_500L, 500L));
+        when(competitionClassificationRepository.findById(78L))
+                .thenReturn(Optional.of(CompetitionClassification.builder()
+                        .apiFootballLeagueId(78L)
+                        .competitionType(CompetitionType.DOMESTIC_LEAGUE)
+                        .build()));
+
+        ReplayFixtureFileService uploadService = new ReplayFixtureFileService(
+                replayFixtureFileRepository, objectMapper, clock,
+                new ReplayFixtureFileNormalizer(objectMapper));
+        assertEquals(fileName, uploadService.upload(
+                fixtureFile, new OddsQuote(13_000L, 7_000L, 1_200L)));
+        assertEquals(1L, service.prepareFromFixtureFile(fileName));
+        ArgumentCaptor<Fixture> savedFixture = ArgumentCaptor.forClass(Fixture.class);
+        verify(fixtureRepository).save(savedFixture.capture());
+        assertEquals(78L, savedFixture.getValue().getExternalCompetitionId());
+        assertEquals(186L, savedFixture.getValue().getHomeExternalTeamId());
+        assertEquals(157L, savedFixture.getValue().getAwayExternalTeamId());
+        verify(fixture).snapshotOdds(13_000L, 7_000L, 1_200L,
+                1_500L, 500L, "REPLAY", FIXED_NOW);
+    }
+
+    @Test
+    void uploadedFixtureWithoutOddsUsesManualOddsWhenPrepared() throws IOException {
+        byte[] fixtureJson;
+        try (InputStream inputStream = new ClassPathResource("replay/fixture-without-odds.json")
+                .getInputStream()) {
+            fixtureJson = inputStream.readAllBytes();
+        }
+        MockMultipartFile fixtureFile = new MockMultipartFile(
+                "fixtureFile", "fixture-without-odds.json", "application/json", fixtureJson);
+        AtomicReference<ReplayFixtureFile> stored = new AtomicReference<>();
+        when(replayFixtureFileRepository.findByFileName("1208038.json"))
+                .thenAnswer(invocation -> Optional.ofNullable(stored.get()));
+        when(replayFixtureFileRepository.save(any(ReplayFixtureFile.class)))
+                .thenAnswer(invocation -> {
+                    ReplayFixtureFile saved = invocation.getArgument(0);
+                    stored.set(saved);
+                    return saved;
+                });
+        ReplayFixtureFileService uploadService = new ReplayFixtureFileService(
+                replayFixtureFileRepository, objectMapper, clock,
+                new ReplayFixtureFileNormalizer(objectMapper));
+        Fixture fixture = mock(Fixture.class);
+        when(fixture.getId()).thenReturn(1L);
+        when(fixtureRepository.save(any(Fixture.class))).thenReturn(fixture);
+        when(fixtureWeightCalculator.calculate(1_500L, 4_500L, 7_000L))
+                .thenReturn(new WeightPair(500L, 1_400L));
+
+        String fileName = uploadService.upload(fixtureFile, new OddsQuote(1_500L, 4_500L, 7_000L));
+        long fixtureId = service.prepareFromFixtureFile(fileName);
+
+        assertEquals("1208038.json", fileName);
+        assertEquals(1L, fixtureId);
+        verify(fixture).snapshotOdds(
+                1_500L, 4_500L, 7_000L, 500L, 1_400L, "REPLAY", FIXED_NOW);
+    }
+
+    @Test
+    @DisplayName("리플레이 파일에 odds가 없으면 경기 등록을 거부한다")
+    void rejectsFixtureWithoutOdds() {
+        givenStoredFixture("fixture-without-odds.json");
+        IllegalStateException exception = assertThrows(
+                IllegalStateException.class,
+                () -> service.prepareFromFixtureFile("fixture-without-odds.json"));
+
+        assertEquals(
+                "Replay fixture has no odds block: fixture-without-odds.json",
+                exception.getMessage());
+        verify(fixtureRepository, never()).save(any(Fixture.class));
+        verify(fixtureWeightCalculator, never()).calculate(anyLong(), anyLong(), anyLong());
+    }
+
+    /** 테스트 리소스의 리플레이 JSON을 업로드로 보관된 파일처럼 돌려주게 한다. */
+    private void givenStoredFixture(String fixtureFileName) {
+        try (InputStream inputStream = new ClassPathResource("replay/" + fixtureFileName).getInputStream()) {
+            ReplayFixtureFile storedFile = ReplayFixtureFile.builder()
+                    .fileName(fixtureFileName)
+                    .content(new String(inputStream.readAllBytes(), StandardCharsets.UTF_8))
+                    .uploadedAt(FIXED_NOW)
+                    .build();
+            when(replayFixtureFileRepository.findByFileName(fixtureFileName))
+                    .thenReturn(Optional.of(storedFile));
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
     }
 }

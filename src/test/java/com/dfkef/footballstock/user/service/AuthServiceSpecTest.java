@@ -1,54 +1,65 @@
 package com.dfkef.footballstock.user.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import com.dfkef.footballstock.economy.domain.AccountType;
+import com.dfkef.footballstock.economy.domain.TransactionReason;
+import com.dfkef.footballstock.economy.dto.EntryLine;
+import com.dfkef.footballstock.market.domain.WatchlistFolder;
+import com.dfkef.footballstock.global.auth.JwtTokenProvider;
 import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.market.repository.WatchlistFolderRepository;
+import com.dfkef.footballstock.market.repository.HoldingRepository;
+import com.dfkef.footballstock.market.repository.OrderRepository;
+import com.dfkef.footballstock.market.service.OrderService;
+import com.dfkef.footballstock.player.repository.PlayerRepository;
+import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.global.error.ErrorCode;
 import com.dfkef.footballstock.user.domain.Member;
+import com.dfkef.footballstock.user.domain.MemberSettings;
+import com.dfkef.footballstock.user.domain.Theme;
+import com.dfkef.footballstock.user.domain.ChartType;
 import com.dfkef.footballstock.user.domain.Role;
 import com.dfkef.footballstock.user.dto.LoginRequest;
+import com.dfkef.footballstock.user.dto.MyInfoUpdateRequest;
+import com.dfkef.footballstock.user.dto.PasswordChangeRequest;
+import com.dfkef.footballstock.user.dto.AuthResponse;
+import com.dfkef.footballstock.user.dto.MemberSettingsRequest;
+import com.dfkef.footballstock.user.dto.MemberSettingsResponse;
 import com.dfkef.footballstock.user.dto.SignupRequest;
 import com.dfkef.footballstock.user.repository.MemberRepository;
+import com.dfkef.footballstock.user.repository.MemberSettingsRepository;
+import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * {@link AuthService#signup}·{@link AuthService#login} 스펙 테스트 (TDD RED).
  * <p>
  * 테스트 전용 운영 메서드에 의존하던 중복 {@code AuthServiceTest}는 제거하고, 이 파일에
  * 가입 검증·저장 규칙 (§3.1), 중복 이메일/닉네임, 로그인 실패(LOGIN_FAILED)를 보관한다.
- * <p>
- * <b>추가할 케이스 (현재 시그니처로 불가능 — 의존성 주입 후 작성):</b>
- * <ul>
- *   <li>가입 시 Wallet 생성(balance 0) + 시드머니 100,000pt 지급이
- *       {@code AccountTransactionService.record(reason=SEED, BONUS_POOL → USER)}로만
- *       기록되는지 (§4.3 — 잔액 직접 세팅 금지, Σ=0). 현재 생성자에
- *       {@code WalletRepository}·{@code AccountTransactionService}가 없다</li>
- *   <li>비밀번호가 해시로 저장·대조되는지의 정밀 검증 — {@code PasswordEncoder} 주입 후
- *       {@code encoder.encode}/{@code matches} 호출 verify</li>
- *   <li>로그인 성공 시 JWT 발급({@code TokenResponse.accessToken}) —
- *       {@code JwtTokenProvider}·{@code PasswordEncoder} 주입 후, "올바른 비밀번호"를
- *       encoder 목으로 정의할 수 있어야 성공 경로를 준비할 수 있다</li>
- *   <li>닉네임 중복의 전용 에러 코드 — 현재 {@code ErrorCode}에 DUPLICATE_NICKNAME이
- *       없다. 상수 추가 후 코드 단언 강화</li>
- * </ul>
  */
-@Disabled("7단계: 회원가입·로그인·비밀번호 해시 구현 후 활성화")
 class AuthServiceSpecTest {
 
     private static final Instant NOW = Instant.parse("2026-07-23T09:00:00Z");
@@ -56,14 +67,41 @@ class AuthServiceSpecTest {
     private static final String RAW_PASSWORD = "plain-password-123";
 
     private final MemberRepository memberRepository = mock(MemberRepository.class);
+    private final MemberSettingsRepository memberSettingsRepository = mock(MemberSettingsRepository.class);
+    private final WatchlistFolderRepository watchlistFolderRepository = mock(WatchlistFolderRepository.class);
+    private final WalletRepository walletRepository = mock(WalletRepository.class);
+    private final PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
+    private final JwtTokenProvider jwtTokenProvider = mock(JwtTokenProvider.class);
+    private final AccountTransactionService accountTransactionService =
+            mock(AccountTransactionService.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-    private final AuthService service = new AuthService(memberRepository, clock);
+    private final ProfileImageService profileImageService = mock(ProfileImageService.class);
+    private final AuthService service = new AuthService(
+            memberRepository,
+            memberSettingsRepository,
+            mock(HoldingRepository.class),
+            mock(OrderRepository.class),
+            mock(PlayerRepository.class),
+            mock(OrderService.class),
+            watchlistFolderRepository,
+            walletRepository,
+            passwordEncoder,
+            jwtTokenProvider,
+            accountTransactionService,
+            clock,
+            profileImageService);
 
     /** 중복 검사가 exists 계열이든 findByEmail이든 같은 결과가 나오도록 둘 다 스텁한다. */
     private void givenNoDuplicates() {
         when(memberRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(memberRepository.existsByNickname("gunho")).thenReturn(false);
         when(memberRepository.findByEmail(EMAIL)).thenReturn(Optional.empty());
+        when(passwordEncoder.encode(RAW_PASSWORD)).thenReturn("encoded-password");
+        when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(invocation -> {
+            Member member = invocation.getArgument(0);
+            ReflectionTestUtils.setField(member, "id", 1L);
+            return member;
+        });
     }
 
     @Test
@@ -77,7 +115,7 @@ class AuthServiceSpecTest {
 
         // then
         ArgumentCaptor<Member> captor = ArgumentCaptor.forClass(Member.class);
-        verify(memberRepository).save(captor.capture());
+        verify(memberRepository).saveAndFlush(captor.capture());
         Member saved = captor.getValue();
         assertEquals(EMAIL, saved.getEmail());
         assertEquals("gunho", saved.getNickname());
@@ -90,6 +128,24 @@ class AuthServiceSpecTest {
         assertNotNull(passwordHash);
         assertFalse(passwordHash.isBlank());
         assertNotEquals(RAW_PASSWORD, passwordHash);
+        assertEquals("encoded-password", passwordHash);
+        verify(passwordEncoder).encode(RAW_PASSWORD);
+
+        // 운영 가입 경로가 같은 회원의 지갑과 기본 폴더를 만든다.
+        ArgumentCaptor<Wallet> walletCaptor = ArgumentCaptor.forClass(Wallet.class);
+        verify(walletRepository).save(walletCaptor.capture());
+        assertEquals(1L, walletCaptor.getValue().getMemberId());
+        assertEquals(100_000_000L, walletCaptor.getValue().getBalance());
+        assertEquals(0L, walletCaptor.getValue().getLockedBalance());
+        ArgumentCaptor<WatchlistFolder> folderCaptor = ArgumentCaptor.forClass(WatchlistFolder.class);
+        verify(watchlistFolderRepository).save(folderCaptor.capture());
+        assertSame(saved, folderCaptor.getValue().getMember());
+        assertEquals("기본", folderCaptor.getValue().getName());
+        assertEquals(0, folderCaptor.getValue().getSortOrder());
+
+        // 시드 발행처의 반대 기록까지 검증한다. DB 원자성은 UserFundsIntegrationTest가 담당한다.
+        assertCashLedger(null, TransactionReason.SEED, AccountType.BONUS_POOL,
+                -100_000_000L, saved, 100_000_000L);
     }
 
     @Test
@@ -106,7 +162,7 @@ class AuthServiceSpecTest {
                 () -> service.signup(new SignupRequest(EMAIL, RAW_PASSWORD, "gunho")));
         assertEquals(ErrorCode.DUPLICATE_EMAIL, ex.getErrorCode());
         // 예외로 끝났으면 회원도, 지갑도 만들어지면 안 된다 (@Transactional 롤백 대상)
-        verify(memberRepository, never()).save(any(Member.class));
+        verify(memberRepository, never()).saveAndFlush(any(Member.class));
     }
 
     @Test
@@ -117,10 +173,149 @@ class AuthServiceSpecTest {
         when(memberRepository.findByEmail(EMAIL)).thenReturn(Optional.empty());
         when(memberRepository.existsByNickname("gunho")).thenReturn(true);
 
-        // when · then — 전용 에러 코드는 ErrorCode에 아직 없어(javadoc 참조) 타입만 단언한다
-        assertThrows(BusinessException.class,
+        // when · then
+        BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.signup(new SignupRequest(EMAIL, RAW_PASSWORD, "gunho")));
-        verify(memberRepository, never()).save(any(Member.class));
+        assertEquals(ErrorCode.DUPLICATE_NICKNAME, ex.getErrorCode());
+        verify(memberRepository, never()).saveAndFlush(any(Member.class));
+    }
+
+    @Test
+    @DisplayName("닉네임 중복 확인은 저장소 존재 여부를 반대로 반환한다")
+    void checksNicknameAvailability() {
+        when(memberRepository.existsByNickname("available")).thenReturn(false);
+        when(memberRepository.existsByNickname("taken")).thenReturn(true);
+
+        assertTrue(service.isNicknameAvailable("available").available());
+        assertFalse(service.isNicknameAvailable("taken").available());
+    }
+
+    @Test
+    @DisplayName("내 정보 변경은 닉네임을 저장하고 변경된 정보를 반환한다")
+    void updatesMyNickname() {
+        Member member = new Member(EMAIL, "hashed", "gunho", Role.USER, NOW);
+        ReflectionTestUtils.setField(member, "id", 1L);
+        when(memberRepository.findById(1L)).thenReturn(Optional.of(member));
+        when(memberRepository.findWithLockById(1L)).thenReturn(Optional.of(member));
+
+        AuthResponse.MyInfo response = service.updateMyInfo(1L, new MyInfoUpdateRequest("new-name"));
+
+        assertEquals("new-name", member.getNickname());
+        assertEquals("new-name", response.nickname());
+        verify(memberRepository).saveAndFlush(member);
+    }
+
+    @Test
+    @DisplayName("내 닉네임은 그대로 저장할 수 있고 다른 회원의 닉네임은 거절한다")
+    void rejectsDuplicateNicknameWithoutChangingMember() {
+        Member member = new Member(EMAIL, "hashed", "gunho", Role.USER, NOW);
+        ReflectionTestUtils.setField(member, "id", 1L);
+        when(memberRepository.findById(1L)).thenReturn(Optional.of(member));
+        when(memberRepository.findWithLockById(1L)).thenReturn(Optional.of(member));
+        when(memberRepository.existsByNickname("taken")).thenReturn(true);
+
+        assertEquals("gunho", service.updateMyInfo(1L, new MyInfoUpdateRequest("gunho")).nickname());
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> service.updateMyInfo(1L, new MyInfoUpdateRequest("taken")));
+
+        assertEquals(ErrorCode.DUPLICATE_NICKNAME, exception.getErrorCode());
+        assertEquals("gunho", member.getNickname());
+        verify(memberRepository, never()).saveAndFlush(any(Member.class));
+    }
+
+    @Test
+    @DisplayName("기존 회원의 첫 설정 저장 후 조회는 저장한 값을 반환한다")
+    void savesAndReadsMemberSettings() {
+        Member member = new Member(EMAIL, "hashed", "gunho", Role.USER, NOW);
+        when(memberRepository.findWithLockById(1L)).thenReturn(Optional.of(member));
+        when(memberRepository.findById(1L)).thenReturn(Optional.of(member));
+
+        MemberSettingsResponse saved = service.updateSettings(1L,
+                new MemberSettingsRequest(false, null, null, true, Theme.SYSTEM, ChartType.CANDLE));
+        ArgumentCaptor<MemberSettings> captor = ArgumentCaptor.forClass(MemberSettings.class);
+        verify(memberSettingsRepository).save(captor.capture());
+        when(memberSettingsRepository.findById(1L)).thenReturn(Optional.of(captor.getValue()));
+
+        assertEquals(saved, service.getSettings(1L));
+        assertFalse(saved.tradeNotificationEnabled());
+        assertTrue(saved.dividendNotificationEnabled());
+        assertEquals(Theme.SYSTEM, saved.theme());
+    }
+
+    @Test
+    @DisplayName("주식이 없는 회원은 탈퇴 시 잔고를 소멸하고 탈퇴 시각을 남긴다")
+    void withdrawsMemberAndRemainingCash() {
+        Member member = new Member(EMAIL, "hashed", "gunho", Role.USER, NOW);
+        ReflectionTestUtils.setField(member, "id", 1L);
+        Wallet wallet = Wallet.createEmpty(1L);
+        wallet.deposit(1_000_000L);
+        when(memberRepository.findById(1L)).thenReturn(Optional.of(member));
+        when(memberRepository.findWithLockById(1L)).thenReturn(Optional.of(member));
+        when(walletRepository.findWithLockByMemberId(1L)).thenReturn(Optional.of(wallet));
+
+        service.withdraw(1L);
+
+        assertEquals(0L, wallet.getBalance());
+        assertEquals(NOW, member.getWithdrawnAt());
+        verify(profileImageService).delete(1L);
+        assertCashLedger(1L, TransactionReason.ACCOUNT_WITHDRAWAL, AccountType.WITHDRAWAL_SINK,
+                1_000_000L, member, -1_000_000L);
+    }
+
+    @Test
+    void rejectsProfileChangesAfterWithdrawalUnderMemberLock() {
+        Member member = new Member(EMAIL, "hashed", "gunho", Role.USER, NOW);
+        ReflectionTestUtils.setField(member, "id", 1L);
+        ReflectionTestUtils.setField(member, "withdrawnAt", NOW);
+        when(memberRepository.findById(1L)).thenReturn(Optional.of(member));
+        when(memberRepository.findWithLockById(1L)).thenReturn(Optional.of(member));
+
+        assertThrows(BusinessException.class,
+                () -> service.updateMyInfo(1L, new MyInfoUpdateRequest("new-name")));
+        assertEquals("gunho", member.getNickname());
+        verify(memberRepository).findWithLockById(1L);
+        verify(memberRepository, never()).saveAndFlush(any(Member.class));
+    }
+
+    @Test
+    void withdrawalAvoidsExistingAnonymousIdentifiers() {
+        Member member = new Member(EMAIL, "hashed", "gunho", Role.USER, NOW);
+        ReflectionTestUtils.setField(member, "id", 1L);
+        when(memberRepository.findWithLockById(1L)).thenReturn(Optional.of(member));
+        when(walletRepository.findWithLockByMemberId(1L)).thenReturn(Optional.of(Wallet.createEmpty(1L)));
+        when(memberRepository.existsByEmail(any(String.class))).thenReturn(true, false);
+
+        service.withdraw(1L);
+
+        verify(memberRepository, org.mockito.Mockito.atLeast(2)).existsByEmail(any(String.class));
+        assertNotEquals("withdrawn-1@deleted.invalid", member.getEmail());
+        assertTrue(member.getNickname().length() <= 20);
+    }
+
+    @Test
+    void rejectsPasswordChangeAfterWithdrawal() {
+        Member member = new Member(EMAIL, "hashed", "gunho", Role.USER, NOW);
+        ReflectionTestUtils.setField(member, "withdrawnAt", NOW);
+        when(memberRepository.findWithLockById(1L)).thenReturn(Optional.of(member));
+
+        assertThrows(BusinessException.class,
+                () -> service.changePassword(1L, new PasswordChangeRequest("old", "new-password")));
+        assertEquals("hashed", member.getPasswordHash());
+        verify(passwordEncoder, never()).encode(any(String.class));
+    }
+
+    @Test
+    void anonymousIdentifiersCannotBeRegisteredOrUsedAsNickname() {
+        assertFalse(service.isNicknameAvailable("탈퇴_reserved").available());
+        assertThrows(BusinessException.class,
+                () -> service.signup(new SignupRequest("reserved@DELETED.INVALID", RAW_PASSWORD, "gunho")));
+        assertThrows(BusinessException.class,
+                () -> service.signup(new SignupRequest(EMAIL, RAW_PASSWORD, "탈퇴_reserved")));
+        Member member = new Member(EMAIL, "hashed", "gunho", Role.USER, NOW);
+        when(memberRepository.findWithLockById(1L)).thenReturn(Optional.of(member));
+        assertThrows(BusinessException.class,
+                () -> service.updateMyInfo(1L, new MyInfoUpdateRequest("탈퇴_reserved")));
+        verify(memberRepository, never()).saveAndFlush(any(Member.class));
     }
 
     @Test
@@ -143,11 +338,33 @@ class AuthServiceSpecTest {
         // given — 저장된 해시는 올바른 비밀번호의 해시라고 가정하고, 다른 비밀번호로 시도
         Member member = new Member(EMAIL, "ENCODED(correct-password)", "gunho", Role.USER, NOW);
         when(memberRepository.findByEmail(EMAIL)).thenReturn(Optional.of(member));
+        when(passwordEncoder.matches(
+                "totally-wrong-password", member.getPasswordHash())).thenReturn(false);
 
         // when · then
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.login(new LoginRequest(EMAIL, "totally-wrong-password")));
         assertEquals(ErrorCode.LOGIN_FAILED, ex.getErrorCode());
         assertEquals("Invalid email or password", ex.getMessage());
+    }
+
+    private void assertCashLedger(Long refId, TransactionReason reason, AccountType counterAccount,
+                                  long counterDelta, Member member, long memberDelta) {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EntryLine>> linesCaptor = ArgumentCaptor.forClass(List.class);
+        verify(accountTransactionService).record(org.mockito.ArgumentMatchers.eq(refId), linesCaptor.capture());
+        List<EntryLine> lines = linesCaptor.getValue();
+        assertEquals(2, lines.size());
+        assertTrue(lines.stream().allMatch(line -> line.reason() == reason && line.player() == null
+                && line.shareDelta() == 0L));
+        assertEquals(0L, lines.stream().mapToLong(EntryLine::cashDelta).sum());
+        EntryLine counterLine = lines.stream().filter(line -> line.accountType() == counterAccount)
+                .findFirst().orElseThrow();
+        assertNull(counterLine.member());
+        assertEquals(counterDelta, counterLine.cashDelta());
+        EntryLine memberLine = lines.stream().filter(line -> line.accountType() == AccountType.USER)
+                .findFirst().orElseThrow();
+        assertSame(member, memberLine.member());
+        assertEquals(memberDelta, memberLine.cashDelta());
     }
 }

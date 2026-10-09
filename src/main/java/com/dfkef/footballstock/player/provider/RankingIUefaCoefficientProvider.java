@@ -1,12 +1,11 @@
 package com.dfkef.footballstock.player.provider;
 
+import com.dfkef.footballstock.player.provider.dto.AssociationCoefficient;
+import com.dfkef.footballstock.player.provider.dto.RankingIUefaData.RankingIUefaApiResponse;
+import java.util.Comparator;
+import java.util.List;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
-
-import java.math.BigDecimal;
-import java.util.Comparator;
-import java.util.Map;
-import java.util.List;
 
 /**
  * rankingiuefa.pl 어댑터 (D41) — 인증 없는 읽기 전용 공개 JSON.
@@ -31,10 +30,12 @@ public class RankingIUefaCoefficientProvider implements AssociationCoefficientPr
     }
 
     /**
-     * TODO 3단계: {@code RestClient}로 호출 → 응답의 소수 계수를 × 1,000 정수로 환산.
+     * 기준 연도의 협회별 UEFA 5년 계수를 받아 × 1,000 정수로 바꿔 순위순으로 돌려준다.
      * <p>
-     * 구현 날 셀프 체크 1회: England 응답값을 UEFA 공식 발표값과 수기 대조 —
-     * 값이 다르면 {@code baseYear} 매핑이 한 칸 밀린 것이다.
+     * 응답 연도가 요청 연도와 다르면 실패시킨다. 소수 계수는 {@code movePointRight(3)} 뒤 정확히 정수여야 한다
+     * (소수 넷째 자리 이하가 있으면 예외). 같은 값의 중복 행은 {@code distinct}로 없앤다.
+     * <p>
+     * 셀프 체크: England 응답값을 UEFA 공식 발표값과 수기 대조 — 값이 다르면 {@code baseYear} 매핑이 한 칸 밀린 것이다.
      */
     @Override
     public List<AssociationCoefficient> fetchByBaseYear(int baseYear) {
@@ -61,27 +62,6 @@ public class RankingIUefaCoefficientProvider implements AssociationCoefficientPr
                 .toList();
     }
 
-    record RankingIUefaApiResponse(
-            int baseYear,
-            String seasonLabel,
-            List<SeasonColumn> columns,
-            List<CountryRow> rows
-    ) {
-    }
 
-    record SeasonColumn(
-            String key,
-            String title
-    ) {
-    }
 
-    record CountryRow(
-            int rank,
-            String country,
-            BigDecimal total,
-            Map<String, BigDecimal> years,
-            Integer totalParticipants,
-            Integer activeParticipants
-    ) {
-    }
 }

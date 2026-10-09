@@ -5,6 +5,9 @@ package com.dfkef.footballstock.bot.domain;
  * <p>
  * {@code Player.botIntensity}(종목 전체의 활동 강도)와 <b>직교한다</b> — 이쪽은
  * "이 봇 계정이 아직 도는가"이고, 저쪽은 "이 종목에서 봇을 얼마나 굴리는가"다.
+ * <p>
+ * <b>쓰는 곳</b> — {@code BotEngine}이 {@code ACTIVE}만 조회해 순회하고({@code BotConfigRepository.findAllByStatusOrderByBotIdAsc}),
+ * {@code BotConfig.retire}가 {@code RETIRED}로 바꾼다.
  */
 public enum BotLifecycleStatus {
 

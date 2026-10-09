@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.player.domain;
 
+import com.dfkef.footballstock.player.dto.SeasonAdjustedScoreSummary;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -27,8 +28,10 @@ import lombok.NoArgsConstructor;
  * 사람이 근거를 물을 때만 조회한다. 그래서 선수당 두 행으로 끝난다.
  * <p>
  * 이름이 {@code ...Snapshot}인 이유: 계산 과정에서 쓰는 값 객체
- * {@code ListingService.SeasonAdjustedScoreSummary}와 어순만 다른 이름이 되면
+ * {@code SeasonAdjustedScoreSummary}와 어순만 다른 이름이 되면
  * import 단계에서 헷갈린다. 계산용 값과 영속 스냅샷을 이름으로 갈라둔다.
+ * <p>
+ * <b>만드는 곳</b> — {@code ListingService.listPlayer} 끝에서 시즌 두 개를 {@code saveAll}한다.
  */
 @Entity
 @Table(name = "es0_season_input")
@@ -37,6 +40,7 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Es0SeasonInputSnapshot {
 
+    /** 상장한 선수의 내부 ID. **복합 PK 1/2** */
     @Id
     @Column(name = "player_id")
     private Long playerId;
@@ -59,6 +63,12 @@ public class Es0SeasonInputSnapshot {
     @Column(nullable = false)
     private int teamGames;
 
+    /**
+     * 같은 포함 대회 범위의 선수 출전 수 — 상장 당시 p₀ 입력의 근거.
+     * 이 컬럼이 생기기 전에 상장한 종목은 {@code null}이다.
+     */
+    private Integer appearances;
+
     /** 선수 스탯을 가져온 provider 키 (예: {@code "API_FOOTBALL"}). */
     @Column(nullable = false, length = 30)
     private String statsProvider;
@@ -79,12 +89,13 @@ public class Es0SeasonInputSnapshot {
 
     @Builder
     private Es0SeasonInputSnapshot(Long playerId, Integer seasonYear, long adjustedScoreSumMilli,
-                                   int teamGames, String statsProvider, String strengthSource,
+                                   int teamGames, Integer appearances, String statsProvider, String strengthSource,
                                    LocalDate strengthSourceAsOfDate) {
         this.playerId = playerId;
         this.seasonYear = seasonYear;
         this.adjustedScoreSumMilli = adjustedScoreSumMilli;
         this.teamGames = teamGames;
+        this.appearances = appearances;
         this.statsProvider = statsProvider;
         this.strengthSource = strengthSource;
         this.strengthSourceAsOfDate = strengthSourceAsOfDate;

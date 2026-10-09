@@ -1,6 +1,12 @@
 package com.dfkef.footballstock.player.provider;
 
-import java.time.LocalDate;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.player.provider.dto.ListingData.CompetitionCalendar;
+import com.dfkef.footballstock.player.provider.dto.ListingData.PlayerListingInfo;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamSeasonFixture;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
 import java.util.List;
 
 /**
@@ -19,6 +25,9 @@ import java.util.List;
  * 팀 속성이라 카탈로그로 남긴다. fixture 목록과 시즌 달력을 표로 만드는 것은
  * 호출량이 실제 병목으로 측정된 뒤에 판단한다. 측정 안 된 병목 때문에 배당
  * 생명주기를 가진 {@code fixture} 도메인을 과거 경기 캐시로 겸용하지 않는다.
+ * <p>
+ * <b>구현체</b> — {@code ApiFootballListingDataProvider}(기본), {@code ManualPlayerDataProvider}(개발자 모드 수동 상장).
+ * 상장 메서드가 구현체를 파라미터로 받으므로, 같은 계산 흐름을 외부 API 없이도 돌릴 수 있다.
  */
 public interface ListingDataProvider {
 
@@ -30,10 +39,31 @@ public interface ListingDataProvider {
     String providerKey();
 
     /**
+     * 관리자 상장 확인 화면에 표시할 선수 정보를 가져온다.
+     *
+     * @param externalPlayerId API-Football {@code player.id}
+     * @return 선수 이름·사진·확인된 현재 클럽·포지션
+     */
+    PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId);
+
+    /**
+     * 관리자 선택을 현재 후보와 다시 검증한다. 수동 공급자는 준비된 정보만 사용한다.
+     * @param externalPlayerId 외부 선수 ID
+     * @param selectedTeamId 선택한 외부 팀 ID. null이면 자동 판정
+     * @return 검증된 선수 표시 정보
+     */
+    default PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId, Long selectedTeamId) {
+        PlayerListingInfo playerInfo = fetchPlayerListingInfo(externalPlayerId);
+        if (selectedTeamId != null && !selectedTeamId.equals(playerInfo.externalTeamId())) {
+            throw new BusinessException(ErrorCode.INVALID_CURRENT_CLUB);
+        }
+        return playerInfo;
+    }
+
+    /**
      * 팀 하나의 카탈로그 정보를 가져온다 — {@code /teams?id}.
      * <p>
-     * TODO 15단계: 선수 시즌 통계에 등장한 {@code team.id}마다 호출한다. 이미
-     * {@code team} 표에 있으면 호출하지 않는다.
+     * 선수 시즌 통계에 등장한 {@code team.id}마다 호출하되, 이미 {@code team} 표에 있으면 호출하지 않는다({@code ListingService.loadTeam}).
      *
      * @param apiFootballTeamId API-Football {@code team.id}
      * @return 팀 이름과 국가대표팀 여부
@@ -43,7 +73,7 @@ public interface ListingDataProvider {
     /**
      * 선수의 이적 이력 전체를 가져온다 — {@code /transfers?player}.
      * <p>
-     * TODO 15단계: 시즌 필터가 없으므로 전 커리어가 온다. 호출부가 시즌 범위로 자른다.
+     * 시즌 필터가 없으므로 전 커리어가 온다. 호출부가 시즌 범위로 자른다.
      * 응답 순서를 신뢰하지 말고 {@code date} 오름차순으로 정렬해서 쓴다.
      * {@code type}은 이적료·{@code Loan}·{@code N/A}가 섞여 기간 계산에 쓸 수 없다
      * (퍼거슨 임대 복귀 기록이 {@code N/A}로 온다 — 실측).
@@ -56,7 +86,7 @@ public interface ListingDataProvider {
     /**
      * 팀 하나의 한 시즌 경기 목록을 가져온다 — {@code /fixtures?team&season}.
      * <p>
-     * TODO 15단계: {@code status}·{@code from}·{@code to}를 <b>쿼리로 걸지 않는다.</b>
+     * {@code status}·{@code from}·{@code to}를 <b>쿼리로 걸지 않는다.</b>
      * 전부 받아서 호출부가 메모리에서 소속 구간·상태·대회 분류로 거른다.
      * {@code status=FT-AET-PEN} 같은 다중값 문법은 아직 실측되지 않았고
      * (§5.2·§12.4 문서 불일치 기록), 시즌 경계도 API의 {@code season} 배정을
@@ -71,7 +101,7 @@ public interface ListingDataProvider {
     /**
      * 한 시즌의 대회별 시작·종료일을 가져온다 — {@code /leagues?season}.
      * <p>
-     * TODO 15단계: 응답의 {@code seasons[]}에서 <b>{@code year == seasonYear}인 원소를
+     * 응답의 {@code seasons[]}에서 <b>{@code year == seasonYear}인 원소를
      * 직접 골라야 한다.</b> API가 해당 시즌만 주든 전체 시즌 배열을 주든 같게 동작하도록
      * 앱에서 확정한다.
      *
@@ -79,51 +109,4 @@ public interface ListingDataProvider {
      * @return 대회별 시즌 달력. 호출부가 포함 대회로 걸러 시즌 범위를 만든다
      */
     List<CompetitionCalendar> fetchSeasonCalendar(int seasonYear);
-
-    /**
-     * 팀 카탈로그 한 건 — {@code /teams?id} 응답의 {@code team}에 대응한다.
-     *
-     * @param apiFootballTeamId {@code team.id}
-     * @param name              {@code team.name}
-     * @param national          {@code team.national} — 국가대표팀 여부
-     */
-    record TeamInfo(long apiFootballTeamId, String name, boolean national) {
-    }
-
-    /**
-     * 이적 기록 한 건 — {@code /transfers} 응답의 {@code transfers[]}에 대응한다.
-     * <p>
-     * 시각 정보가 없고 날짜뿐이다. 그래서 이적 당일 경기의 귀속은 규칙으로 정해야 하며,
-     * 우리 규칙은 <b>새 팀({@code teamInId})에 귀속</b>이다 — 케인이 이적일인
-     * 2023-08-12 바이에른 슈퍼컵에 실제로 출전했다.
-     *
-     * @param date      이적 날짜
-     * @param teamOutId 떠난 팀 {@code teams.out.id} — 시즌 첫 구간의 소속팀을 여기서 얻는다
-     * @param teamInId  합류한 팀 {@code teams.in.id}
-     */
-    record TransferRecord(LocalDate date, long teamOutId, long teamInId) {
-    }
-
-    /**
-     * 팀·시즌 경기 한 건 — 소속 구간 필터와 개수 집계에 필요한 최소 필드만 담는다.
-     *
-     * @param externalFixtureId {@code fixture.id} — 두 소속 구간에 같은 경기가 겹칠 수 있어
-     *                          중복 제거 키로 쓴다
-     * @param kickoffDate       {@code fixture.date}의 날짜 — 소속 구간 판정에 쓴다
-     * @param leagueId          {@code league.id} — 대회 분류 조회 키
-     * @param statusShort       {@code fixture.status.short} — {@code FT}·{@code AET}·{@code PEN}만 센다
-     */
-    record TeamSeasonFixture(long externalFixtureId, LocalDate kickoffDate,
-                             long leagueId, String statusShort) {
-    }
-
-    /**
-     * 대회 하나의 시즌 달력 — {@code /leagues} 응답에서 해당 시즌 원소만 뽑은 결과.
-     *
-     * @param leagueId  {@code league.id}
-     * @param startDate {@code seasons[].start}
-     * @param endDate   {@code seasons[].end}
-     */
-    record CompetitionCalendar(long leagueId, LocalDate startDate, LocalDate endDate) {
-    }
 }

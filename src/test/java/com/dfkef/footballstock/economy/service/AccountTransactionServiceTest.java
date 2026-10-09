@@ -1,6 +1,5 @@
 package com.dfkef.footballstock.economy.service;
 
-import org.junit.jupiter.api.Disabled;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -17,7 +16,7 @@ import com.dfkef.footballstock.economy.domain.AccountTransaction;
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
-import com.dfkef.footballstock.economy.service.AccountTransactionService.EntryLine;
+import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Member;
 import java.time.Clock;
@@ -25,6 +24,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.invocation.Invocation;
@@ -34,10 +34,10 @@ import org.mockito.invocation.Invocation;
  * <p>
  * 검증 대상은 record() javadoc의 불변식 5개다 (DOMAIN-MODEL-MAP §2 E, D24):
  * <ol>
- *   <li>groupId는 호출마다 서비스가 새로 발급 — {@code issuesOneGroupIdPerCall},
+ *   <li>groupId는 호출마다 서비스가 새로 발급 — {@code persistsEachLineAsItsOwnRow},
  *       {@code issuesFreshGroupIdEachCall}
  *   <li>Clock 1회 읽기 → 그룹 전체 행이 같은 createdAt — {@code readsClockOnceForWholeGroup}
- *   <li>그룹 내 refId 균일 — {@code stampsSameRefIdOnEveryRow},
+ *   <li>그룹 내 refId 균일 — {@code persistsEachLineAsItsOwnRow},
  *       {@code allowsNullRefIdForOriginlessEvents}
  *   <li>INSERT 전에 Σcash=0·Σshare=0 검증, 위반 시 예외 — {@code rejectsUnbalancedCashSum},
  *       {@code rejectsUnbalancedShareSum}
@@ -57,8 +57,19 @@ import org.mockito.invocation.Invocation;
  *   <li>빈 lines 거부 여부 — 문서에 규정이 없어 명세하지 않았다
  * </ul>
  */
-//@Disabled("3단계: 거래 기록 서비스 구현 후 활성화")
 class AccountTransactionServiceTest {
+
+    @Test
+    void readsTreasuryShareBalanceFromLedger() {
+        AccountTransactionRepository.TreasuryShares row =
+                mock(AccountTransactionRepository.TreasuryShares.class);
+        when(row.getPlayerId()).thenReturn(42L);
+        when(row.getShares()).thenReturn(7_000L);
+        when(repository.findShareBalanceByAccountTypeAndPlayerIdIn(
+                AccountType.TREASURY, List.of(42L))).thenReturn(List.of(row));
+
+        assertEquals(Map.of(42L, 7_000L), service.getTreasuryShares(List.of(42L)));
+    }
 
     private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");
 
@@ -82,20 +93,6 @@ class AccountTransactionServiceTest {
                         sellerMember, player, 11_970_000L, -6L),
                 new EntryLine(TransactionReason.FEE, AccountType.FEE_SINK,
                         null, player, 60_000L, 0L));
-    }
-
-    @Test
-    @DisplayName("불변식 1a: 반환된 groupId를 그룹의 모든 행이 공유한다")
-    void issuesOneGroupIdPerCall() {
-        String groupId = service.record(77L, balancedTradeLines());
-
-        assertNotNull(groupId);
-        assertTrue(!groupId.isBlank(), "groupId must not be blank");
-        List<AccountTransaction> rows = savedRows();
-        assertEquals(3, rows.size());
-        for (AccountTransaction row : rows) {
-            assertEquals(groupId, row.getGroupId());
-        }
     }
 
     @Test
@@ -128,18 +125,6 @@ class AccountTransactionServiceTest {
     }
 
     @Test
-    @DisplayName("불변식 3: 그룹의 모든 행에 같은 refId가 찍힌다")
-    void stampsSameRefIdOnEveryRow() {
-        service.record(77L, balancedTradeLines());
-
-        List<AccountTransaction> rows = savedRows();
-        assertEquals(3, rows.size());
-        for (AccountTransaction row : rows) {
-            assertEquals(77L, row.getRefId());
-        }
-    }
-
-    @Test
     @DisplayName("불변식 3 보완: 원본 없는 사건(보너스 등)은 refId null 그대로 저장")
     void allowsNullRefIdForOriginlessEvents() {
         // S9의 충전 보너스 흐름: BONUS_POOL → USER, 20,000pt = 20,000,000 unit
@@ -161,10 +146,16 @@ class AccountTransactionServiceTest {
     @Test
     @DisplayName("불변식 5: reason·금액은 행별로 보존 — 한 그룹에 TRADE와 FEE가 섞인다")
     void persistsEachLineAsItsOwnRow() {
-        service.record(77L, balancedTradeLines());
+        String groupId = service.record(77L, balancedTradeLines());
 
         List<AccountTransaction> rows = savedRows();
         assertEquals(3, rows.size());
+        assertNotNull(groupId);
+        assertTrue(!groupId.isBlank(), "groupId must not be blank");
+        for (AccountTransaction row : rows) {
+            assertEquals(groupId, row.getGroupId());
+            assertEquals(77L, row.getRefId());
+        }
 
         // 매수자 행: 체결대금 12,000,000 + 수수료 30,000 = 12,030,000 유출, +6주
         AccountTransaction buyer = rowWithCashDelta(rows, -12_030_000L);

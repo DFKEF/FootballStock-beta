@@ -1,28 +1,32 @@
 package com.dfkef.footballstock.feed.domain;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import com.dfkef.footballstock.feed.provider.dto.NormalizedEvent;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 class EventTypeTest {
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GOAL", "ASSIST", "YELLOW_CARD", "RED_CARD", "SUB_IN", "SUB_OUT", "VAR", "VAR_CANCEL",
+            "TRANSFER_RUMOR", "TRANSFER_CONFIRMED", "INJURY", "SUSPENSION", "RETURN"})
+    void readsSupportedEventTypesFromInputJson(String type) {
+        NormalizedEvent event = mapper.readValue("""
+                {"provider":"MANUAL","externalEventId":"event-1","eventType":"%s"}
+                """.formatted(type), NormalizedEvent.class);
+        assertEquals(type, event.eventType().name());
+        assertEquals("event-1", event.externalEventId());
+    }
 
     @Test
-    @DisplayName("경기 7종과 뉴스 5종만 이벤트 타입으로 제공한다")
-    void exposesSevenMatchEventsAndFiveNewsEvents() {
-        assertArrayEquals(new EventType[]{
-                EventType.GOAL,
-                EventType.ASSIST,
-                EventType.YELLOW_CARD,
-                EventType.RED_CARD,
-                EventType.SUB_IN,
-                EventType.SUB_OUT,
-                EventType.VAR_CANCEL,
-                EventType.TRANSFER_RUMOR,
-                EventType.TRANSFER_CONFIRMED,
-                EventType.INJURY,
-                EventType.SUSPENSION,
-                EventType.RETURN
-        }, EventType.values());
+    void rejectsUnsupportedEventTypeInInputJson() {
+        assertThrows(RuntimeException.class, () -> mapper.readValue("""
+                {"provider":"MANUAL","externalEventId":"event-1","eventType":"UNSUPPORTED"}
+                """, NormalizedEvent.class));
     }
 }

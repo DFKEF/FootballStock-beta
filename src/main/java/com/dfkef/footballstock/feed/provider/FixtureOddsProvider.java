@@ -1,36 +1,50 @@
 package com.dfkef.footballstock.feed.provider;
 
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
+import java.util.Optional;
+
 /**
- * 킥오프 전 1X2 odds 소스 추상화 (D36) — {@link MatchEventProvider}의 odds판.
- * <p>
- * 배당 공식 {@code S × D × w}의 난이도 가중치 {@code w}는 킥오프 전 1X2 odds에서
- * 계산한다(D36). 그 odds가 어디서 오는지를 이 인터페이스가 격리한다 —
- * 소스는 4종이고, 어떤 소스로 스냅샷했는지가 {@code Fixture.oddsSource}에
- * {@link #providerKey()} 값으로 남는다.
- * <p>
- * {@code MatchEventProvider}처럼 얇게 유지한다: 공통 계약은 "식별 키 + 표준 데이터
- * 모양"뿐이고, odds를 얻는 방식(파일 파싱·REST 수신·HTTP 폴링·계산)은 구현체마다
- * 달라서 각자 자기 메서드로 연다. 얻은 odds는 공통적으로
- * {@code FixtureWeightCalculator}로 {@code w}를 계산해 fixture 행에 스냅샷된다 —
- * 스냅샷은 킥오프 전이어야 한다 (D36 소급 조작 차단).
+ * <h2>킥오프 전 1X2 배당률 공급자의 공통 계약</h2>
+ *
+ * <p><strong>사용 목적</strong><br>
+ * 배당 공식 {@code S × D × w}의 난이도 가중치 {@code w}를 계산할 배당률을 공급한다.</p>
+ *
+ * <p><strong>공통 계약</strong><br>
+ * 각 구현체는 배당률 출처를 구분할 식별 키를 제공한다.<br>
+ * 자동 조회를 지원하는 구현체는 {@link #fetchPreKickoff(Fixture)}도 구현한다.</p>
+ *
+ * <p><strong>저장 규칙</strong><br>
+ * 사용한 공급자 키는 {@code Fixture.oddsSource}에 기록한다.<br>
+ * 리플레이 등 일반 배당률은 킥오프 전에만 저장한다.<br>
+ * API-Football은 프리매치 배당률을 FT에도 제공하므로 종료 복구 시점의 저장을 허용한다.<br>
+ * 관리자가 확인해 넣는 수기 배당률도 킥오프 뒤 저장을 허용한다({@code Fixture.snapshotOdds}).</p>
+ *
+ * <p><strong>쓰는 곳</strong><br>
+ * {@code APIbasedSyncService}가 모든 구현을 {@code List}로 받아 {@code @Order} 순서대로 {@code fetchPreKickoff}를 부른다.<br>
+ * 실제 값을 돌려주는 구현은 현재 {@code ApiFootballFixtureOddsProvider}뿐이다.</p>
  */
 public interface FixtureOddsProvider {
 
     /**
+     * 배당률 공급자를 식별하는 안정적인 키를 반환한다.
+     *
      * @return odds 출처 식별 키 — {@code Fixture.oddsSource}에 기록
      *         (예: {@code "REPLAY"}, {@code "MANUAL"}, {@code "API_FOOTBALL"}, {@code "ELO_FALLBACK"})
      */
     String providerKey();
 
     /**
-     * 킥오프 전 1X2 decimal odds 한 벌 — 모든 소스가 이 모양으로 정규화된다.
-     * <p>
-     * 셋 다 × 1,000 고정 스케일 (D22 부동소수점 금지). 예: 배당률 1.57 → {@code 1570}.
+     * <h4>API 경기의 킥오프 전 배당률을 가져온다.</h4>
      *
-     * @param homeWinOddsMilli 홈 승 odds × 1,000
-     * @param drawOddsMilli    무승부 odds × 1,000
-     * @param awayWinOddsMilli 원정 승 odds × 1,000
+     * <p>현재는 API-Football 구현만 이 메서드에서 외부 API를 호출한다.<br>
+     * 수기·리플레이 구현은 각 경기 등록 경로에서 직접 배당률을 저장한다.<br>
+     * 자동 조회를 지원하지 않는 구현체는 기본값인 빈 값을 반환한다.</p>
+     *
+     * @param fixture odds를 받을 내부 경기
+     * @return 킥오프 전 odds. 이 소스가 제공하지 않으면 empty
      */
-    record OddsQuote(long homeWinOddsMilli, long drawOddsMilli, long awayWinOddsMilli) {
+    default Optional<OddsQuote> fetchPreKickoff(Fixture fixture) {
+        return Optional.empty();
     }
 }

@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.feed.provider;
 
+import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
 import org.springframework.stereotype.Component;
 
 /**
@@ -12,6 +13,9 @@ import org.springframework.stereotype.Component;
  * }</pre>
  * {@code oddsSource = "ELO_FALLBACK"}이 남으므로, 이 경기의 {@code w}가 근사값임을
  * 나중에도 식별할 수 있다.
+ * <p>
+ * 현재는 {@code fetchPreKickoff}를 구현하지 않아 {@code APIbasedSyncService.fetchAndSnapshotOdds}가 돌아도 빈 값을 돌려주고,
+ * {@link #estimateFromElo}를 부르는 곳도 없다(아래 TODO대로 5단계 이후 필요할 때 구현).
  */
 @Component
 public class EloFallbackOddsProvider implements FixtureOddsProvider {

@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.player.domain;
 
+import com.dfkef.footballstock.player.dto.StatScoreData.Stat;
+import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -8,13 +10,14 @@ import jakarta.persistence.Id;
 import jakarta.persistence.IdClass;
 import jakarta.persistence.Table;
 import lombok.AccessLevel;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
  * 경기별 선수 스탯 라인 — 배당 계산 S의 입력 (테이블 {@code player_match_stat}).
  * <p>
- * {@code StatScoreCalculator.Stat} 레코드와 계산 입력이 1:1이고,
+ * {@code Stat} 레코드와 계산 입력이 1:1이고,
  * 배당 가중치 선택용 {@code teamSide}를 추가로 가진다. 그래서
  * {@code DividendService.settle}은 이 행 하나를 읽어 {@code calculateMilli}에
  * 넘길 수 있다. 시즌 집계 경로의 {@code SeasonCompetitionStats}에 대응하는
@@ -28,12 +31,11 @@ import lombok.NoArgsConstructor;
  * 90분 풀타임 선발은 교체 이벤트가 0건이라 이벤트만으로는 출전 시간을 알 수 없고,
  * 평점도 이벤트가 아니다 — 그래서 스탯 라인이 별도로 필요하다.
  * <p>
- * <b>쓰는 쪽:</b> provider가 FT 시점에 기록한다 — 리플레이는 픽스처 JSON,
- * 수기는 관리자 입력, API-Football은 {@code /fixtures/players} 응답. 세 소스 모두
- * 원래 이 모양으로 데이터를 준다. 구체 경로는 5단계에서 붙인다.
+ * <b>만드는 곳</b> — {@code StatIngestService}. 세 소스(API-Football 통합 {@code /fixtures} 응답의 {@code players} 블록,
+ * 리플레이 JSON, 관리자 입력)가 모두 이 서비스로 저장한다. 정산 직전 최종 확인에서 같은 키로 다시 저장하면 행이 덮어써진다.
  * <p>
  * <b>결장자도 전부 0인 행을 만든다</b> — 결장은 0점으로 포함하며(D26), 행이 항상
- * 있으면 {@code settle}에서 "스탯 라인 없음" 분기가 사라진다.
+ * 있으면 {@code settle}에서 "스탯 라인 없음" 분기가 사라진다. 결장 행의 평점은 저장할 때 6500(기여 0)이다.
  * <p>
  * 연관관계 매핑 대신 스칼라 ID를 쓴다(§3.2 DDD 예외): economy의
  * {@code DividendService}가 이 행을 읽는데 연관관계를 걸면 패키지 의존이 늘고,
@@ -82,4 +84,18 @@ public class PlayerMatchStat {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private MatchSide teamSide;
+
+    @Builder
+    private PlayerMatchStat(Long fixtureId, Long playerId,
+                            int minutes, int goals, int assists,
+                            int ratingMilli, int redCards, MatchSide teamSide) {
+        this.fixtureId = fixtureId;
+        this.playerId = playerId;
+        this.minutes = minutes;
+        this.goals = goals;
+        this.assists = assists;
+        this.ratingMilli = ratingMilli;
+        this.redCards = redCards;
+        this.teamSide = teamSide;
+    }
 }

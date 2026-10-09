@@ -1,6 +1,8 @@
 package com.dfkef.footballstock.global.config;
 
 import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -18,6 +20,7 @@ public class ClockConfig {
      */
     @Bean
     public Clock clock() {
+//        return Clock.fixed(Instant.parse("2025-08-15T00:00:00Z"), ZoneOffset.UTC);
         return Clock.systemDefaultZone();
     }
 }

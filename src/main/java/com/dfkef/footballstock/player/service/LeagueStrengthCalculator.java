@@ -15,6 +15,8 @@ import org.springframework.stereotype.Component;
  * 하한 {@code 0.20}은 실측값이 아니라 관측 범위 밖 외삽을 제한하는 제품
  * 정책값이다. 계산된 multiplier는 {@link HistoricalScoreNormalizer}에서 골·도움·평점
  * 같은 생산 항에만 적용하고 출전 기본점과 퇴장 페널티에는 적용하지 않는다.
+ * <p>
+ * <b>호출하는 곳</b> — {@code LeagueCatalogImporter}(스냅샷 행을 만들 때 리그마다). 상장 계산은 이 계산기를 부르지 않고 저장된 값을 읽는다.
  */
 @Component
 public class LeagueStrengthCalculator {
@@ -37,6 +39,7 @@ public class LeagueStrengthCalculator {
      */
     public long domesticLeagueMultiplierMilli(long leagueScoreMilli, long topScoreMilli) {
         long scoreGapMilli = Math.max(0L, topScoreMilli - leagueScoreMilli);
+        // 지수 계산만 double로 하고 곧바로 반올림해 milli long으로 확정한다(저장·누적은 정수만).
         double multiplier = Math.pow(0.5, scoreGapMilli / HALF_LIFE_SCORE_MILLI);
         long multiplierMilli = Math.round(multiplier * 1_000L);
 

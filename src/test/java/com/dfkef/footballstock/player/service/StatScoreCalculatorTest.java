@@ -2,9 +2,9 @@ package com.dfkef.footballstock.player.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider.SeasonCompetitionStats;
-import com.dfkef.footballstock.player.service.StatScoreCalculator.Stat;
-import com.dfkef.footballstock.player.service.StatScoreCalculator.StatScore;
+import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
+import com.dfkef.footballstock.player.dto.StatScoreData.Stat;
+import com.dfkef.footballstock.player.dto.StatScoreData.StatScore;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -37,7 +37,7 @@ class StatScoreCalculatorTest {
             assertEquals(30_600L, score.totalMilli());
         }
 
-        @ParameterizedTest(name = "{3}: {0}분 출전 → 출전점 {1}")
+        @ParameterizedTest(name = "{2}: {0}분 출전 → 출전점 {1}")
         @CsvSource({
                 "90, 1000, 풀타임",
                 "60, 1000, 정확히 60분 (경계)",
@@ -71,6 +71,16 @@ class StatScoreCalculatorTest {
         }
 
         @Test
+        void assistsUseTheSameWeightForMatchAndSeason() {
+            StatScore match = calculator.calculateMilli(new Stat(90, 0, 2, 6_500, 0));
+            StatScore season = calculator.seasonAggregateMilli(
+                    new SeasonCompetitionStats(50L, 39L, 1, 1, 0, 2, 6_500, 0, 90));
+            assertEquals(10_000L, match.productionMilli());
+            assertEquals(11_000L, match.totalMilli());
+            assertEquals(match, season);
+        }
+
+        @Test
         @DisplayName("퇴장 경기: 45분 퇴장 → 출전 0.5 − 퇴장 4 = 음수 → 총점 0 하한")
         void redCardClampsToZero() {
             StatScore score = calculator.calculateMilli(
@@ -80,6 +90,7 @@ class StatScoreCalculatorTest {
             assertEquals(-1_000L, score.productionMilli());
             assertEquals(4_000L, score.redCardPenaltyMilli());
             assertEquals(0L, score.totalMilli());   // max(500 − 1000 − 4000, 0)
+            assertEquals(0L, new StatScore(500L, 0L, 4_000L).totalMilli());
         }
     }
 
@@ -118,12 +129,6 @@ class StatScoreCalculatorTest {
         assertEquals(4_000L, score.redCardPenaltyMilli());
         // 총점 = 10×1000 + 2×8000 − 4000 = 22,000
         assertEquals(22_000L, score.totalMilli());
-    }
-
-    @Test
-    @DisplayName("StatScore.totalMilli는 0 하한 — 성분 합이 음수여도 0 (D27)")
-    void totalClampsAtZero() {
-        assertEquals(0L, new StatScore(500L, 0L, 4_000L).totalMilli());
     }
 
 }
