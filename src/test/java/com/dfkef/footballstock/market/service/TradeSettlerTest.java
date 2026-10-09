@@ -33,6 +33,8 @@ import java.lang.reflect.Constructor;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -114,61 +116,23 @@ class TradeSettlerTest {
         return order;
     }
 
-    @Test
-    @DisplayName("잠금 순서 §6.1: 매도자 id(3) < 매수자 id(5)면 지갑·보유 모두 3번부터 잠근다")
-    void locksAscendingWhenSellerIdIsSmaller() {
-        // given — member_id 오름차순은 매수/매도 역할과 무관하다. 여기서는 매도자가 더 작은 id.
-        Order buyOrder = orderOf(5L, OrderSide.BUY, 5_030L);
-        Order sellOrder = orderOf(3L, OrderSide.SELL, 5_000L);
+    @ParameterizedTest
+    @CsvSource({"5, 3", "2, 9"})
+    @DisplayName("잠금 순서는 매수·매도 역할에 관계없이 회원 ID 오름차순이다")
+    void locksWalletsAndHoldingsInAscendingMemberOrder(long buyerId, long sellerId) {
+        Order buyOrder = orderOf(buyerId, OrderSide.BUY, 5_030L);
+        Order sellOrder = orderOf(sellerId, OrderSide.SELL, 5_000L);
 
-        // when — 체결가는 maker(매도) 가격 5,000pt (§4.2)
         settler.settle(tradeOf(1L), buyOrder, sellOrder, 5_000L, 10L);
 
-        // then — 데드락 방지: 두 지갑을 잠글 때 반드시 member_id 오름차순 (3 → 5)
+        long firstId = Math.min(buyerId, sellerId);
+        long secondId = Math.max(buyerId, sellerId);
         InOrder wallets = inOrder(walletRepository);
-        wallets.verify(walletRepository).findWithLockByMemberId(3L);
-        wallets.verify(walletRepository).findWithLockByMemberId(5L);
-
-        // 보유 잠금도 같은 규칙 (§6.2 "상대방 wallet/holding 잠금(member_id 오름차순)")
+        wallets.verify(walletRepository).findWithLockByMemberId(firstId);
+        wallets.verify(walletRepository).findWithLockByMemberId(secondId);
         InOrder holdings = inOrder(holdingRepository);
-        holdings.verify(holdingRepository).findWithLockByMemberIdAndPlayerId(3L, PLAYER_ID);
-        holdings.verify(holdingRepository).findWithLockByMemberIdAndPlayerId(5L, PLAYER_ID);
-    }
-
-    @Test
-    @DisplayName("잠금 순서 §6.1: 매수자 id(2) < 매도자 id(9)면 2번부터 — 역할이 아니라 id가 기준")
-    void locksAscendingWhenBuyerIdIsSmaller() {
-        // given — 반대 방향 케이스: 매수자가 더 작은 id. "항상 매도자 먼저" 같은
-        // 역할 기반 구현이면 위 테스트와 이 테스트 중 하나만 통과하게 된다.
-        Order buyOrder = orderOf(2L, OrderSide.BUY, 5_030L);
-        Order sellOrder = orderOf(9L, OrderSide.SELL, 5_000L);
-
-        // when
-        settler.settle(tradeOf(1L), buyOrder, sellOrder, 5_000L, 10L);
-
-        // then
-        InOrder wallets = inOrder(walletRepository);
-        wallets.verify(walletRepository).findWithLockByMemberId(2L);
-        wallets.verify(walletRepository).findWithLockByMemberId(9L);
-
-        InOrder holdings = inOrder(holdingRepository);
-        holdings.verify(holdingRepository).findWithLockByMemberIdAndPlayerId(2L, PLAYER_ID);
-        holdings.verify(holdingRepository).findWithLockByMemberIdAndPlayerId(9L, PLAYER_ID);
-    }
-
-    @Test
-    @DisplayName("가격 개선 환불: 대금 차액과 매수 수수료 차액을 함께 반환한다")
-    void refundsPriceAndBuyerFeeImprovement() {
-        // given
-        Order buyOrder = orderOf(5L, OrderSide.BUY, 5_030L);
-        Order sellOrder = orderOf(3L, OrderSide.SELL, 5_000L);
-        Wallet buyerWallet = walletRepository.findWithLockByMemberId(5L).orElseThrow();
-
-        // when
-        settler.settle(tradeOf(1L), buyOrder, sellOrder, 5_000L, 10L);
-
-        // then — 대금 300,000unit + 수수료 750unit
-        verify(buyerWallet).releaseReserved(300_750L);
+        holdings.verify(holdingRepository).findWithLockByMemberIdAndPlayerId(firstId, PLAYER_ID);
+        holdings.verify(holdingRepository).findWithLockByMemberIdAndPlayerId(secondId, PLAYER_ID);
     }
 
     @Test

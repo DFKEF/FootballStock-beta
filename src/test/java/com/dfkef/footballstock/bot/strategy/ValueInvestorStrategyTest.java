@@ -44,6 +44,61 @@ import tools.jackson.databind.ObjectMapper;
  */
 class ValueInvestorStrategyTest {
 
+    @org.junit.jupiter.api.Nested
+    class PersistentForecast {
+        private final ValueForecastCalculator calculator = new ValueForecastCalculator();
+
+        @Test
+        void derivesParticipationAndDividendInTheirStoredUnits() {
+            assertEquals(850_000L, calculator.initialParticipationPpm(45, 40, 10, 20));
+            org.junit.jupiter.api.Assertions.assertNull(calculator.initialParticipationPpm(null, 40, 10, 20));
+            org.junit.jupiter.api.Assertions.assertNull(calculator.initialParticipationPpm(40, 0, 10, 20));
+            assertEquals(2_000L, calculator.initialPlayingDividendUnit(100L, 10_000L, 500_000L));
+            assertEquals(1_234L, calculator.observedPlayingDividendUnit(12_345L, 100L));
+            assertEquals(1_000L, calculator.expectedDividendUnit(500_000L, 2_000L));
+            assertEquals(500L, calculator.fairValuePt(1_000L, 20));
+        }
+
+        @Test
+        void foldsInFixtureOrderAndReplacesCorrectedObservation() {
+            var kickoff = java.time.Instant.parse("2026-08-01T00:00:00Z");
+            var appeared = new com.dfkef.footballstock.bot.dto.ValueForecastData.Observation(1L, kickoff, 90, 20_000L);
+            var absent = new com.dfkef.footballstock.bot.dto.ValueForecastData.Observation(2L, kickoff, 0, 0L);
+            var result = calculator.fold(500_000L, 1_000L, 100L,
+                    java.util.List.of(absent, appeared), 2_000, 2_000);
+            assertEquals(480_000L, result.participationPpm());
+            assertEquals(1_200L, result.playingDividendUnit());
+            assertEquals(576L, result.expectedDividendUnit());
+            assertEquals(288L, result.fairValuePt());
+            assertEquals(2, result.observedFixtureCount());
+            assertEquals(2L, result.lastFixtureId());
+            assertEquals(result, calculator.fold(500_000L, 1_000L, 100L,
+                    java.util.List.of(appeared, absent), 2_000, 2_000));
+
+            var correction = new com.dfkef.footballstock.bot.dto.ValueForecastData.Observation(1L, kickoff, 90, 10_000L);
+            var corrected = calculator.fold(500_000L, 1_000L, 100L,
+                    java.util.List.of(correction, absent), 2_000, 2_000);
+            assertEquals(1_000L, corrected.playingDividendUnit());
+            assertEquals(480L, corrected.expectedDividendUnit());
+            assertEquals(2, corrected.observedFixtureCount());
+        }
+
+        @Test
+        void missingBaselineWaitsAndZeroBaselineInitializesOnceAtFirstAppearance() {
+            var kickoff = java.time.Instant.parse("2026-08-01T00:00:00Z");
+            var absent = new com.dfkef.footballstock.bot.dto.ValueForecastData.Observation(1L, kickoff, 0, 0L);
+            var appeared = new com.dfkef.footballstock.bot.dto.ValueForecastData.Observation(2L, kickoff.plusSeconds(1), 90, 20_000L);
+            org.junit.jupiter.api.Assertions.assertFalse(calculator.fold(null, null, 100L, java.util.List.of(appeared), 2_000, 2_000).ready());
+            org.junit.jupiter.api.Assertions.assertFalse(calculator.fold(0L, null, 100L, java.util.List.of(absent), 2_000, 2_000).ready());
+            var recovered = calculator.fold(0L, null, 100L,
+                    java.util.List.of(appeared, absent), 2_000, 2_000);
+            assertEquals(200_000L, recovered.participationPpm());
+            assertEquals(2_000L, recovered.playingDividendUnit());
+            assertEquals(400L, recovered.expectedDividendUnit());
+            assertEquals(200L, recovered.fairValuePt());
+        }
+    }
+
     private static final long BOT_MEMBER_ID = 42L;
     private static final long PLAYER_ID = 7L;
     private static final long LISTING_PRICE_PT = 20_000L;
@@ -62,7 +117,7 @@ class ValueInvestorStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 21_000L, 2L)),
-                strategy.evaluate(ctx)
+                strategy.evaluate(ctx).newOrders()
         );
     }
 
@@ -74,7 +129,7 @@ class ValueInvestorStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 21_000L, 1L)),
-                strategy.evaluate(ctx)
+                strategy.evaluate(ctx).newOrders()
         );
     }
 
@@ -86,7 +141,7 @@ class ValueInvestorStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 21_850L, 4L)),
-                strategy.evaluate(ctx)
+                strategy.evaluate(ctx).newOrders()
         );
     }
 
@@ -96,7 +151,7 @@ class ValueInvestorStrategyTest {
         BotContext ctx = contextWith(
                 DEFAULT_MARGIN, DEFAULT_SIZE, 21_600L, 420_000_000L, 40L, 0, ES_RELATIVE_MILLI);
 
-        List<OrderIntent> intents = strategy.evaluate(ctx);
+        List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
         assertNotNull(intents);
         assertTrue(intents.isEmpty());
@@ -110,8 +165,8 @@ class ValueInvestorStrategyTest {
         BotContext sellBoundary = contextWith(
                 DEFAULT_MARGIN, DEFAULT_SIZE, 22_032L, 420_000_000L, 40L, 0, ES_RELATIVE_MILLI);
 
-        assertTrue(strategy.evaluate(buyBoundary).isEmpty());
-        assertTrue(strategy.evaluate(sellBoundary).isEmpty());
+        assertTrue(strategy.evaluate(buyBoundary).newOrders().isEmpty());
+        assertTrue(strategy.evaluate(sellBoundary).newOrders().isEmpty());
     }
 
     @ParameterizedTest(name = "margin={0} → 매수 여부={1}")
@@ -125,7 +180,7 @@ class ValueInvestorStrategyTest {
         BotContext ctx = contextWith(
                 margin, DEFAULT_SIZE, 21_000L, 420_000_000L, 0L, 0, ES_RELATIVE_MILLI);
 
-        List<OrderIntent> intents = strategy.evaluate(ctx);
+        List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
         if (expectBuy) {
             assertEquals(List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 21_600L, 1L)), intents);
@@ -140,7 +195,7 @@ class ValueInvestorStrategyTest {
         BotContext ctx = contextWith(
                 DEFAULT_MARGIN, DEFAULT_SIZE, 20_000L, 0L, 0L, 0, ES_RELATIVE_MILLI);
 
-        assertTrue(strategy.evaluate(ctx).isEmpty());
+        assertTrue(strategy.evaluate(ctx).newOrders().isEmpty());
     }
 
     @Test
@@ -149,7 +204,7 @@ class ValueInvestorStrategyTest {
         BotContext ctx = contextWith(
                 DEFAULT_MARGIN, DEFAULT_SIZE, 23_000L, 0L, 0L, 0, ES_RELATIVE_MILLI);
 
-        assertTrue(strategy.evaluate(ctx).isEmpty());
+        assertTrue(strategy.evaluate(ctx).newOrders().isEmpty());
     }
 
     @Test
@@ -158,7 +213,7 @@ class ValueInvestorStrategyTest {
         BotContext ctx = contextWith(
                 DEFAULT_MARGIN, DEFAULT_SIZE, 20_000L, 209_000_000L, 0L, 0, ES_RELATIVE_MILLI);
 
-        assertTrue(strategy.evaluate(ctx).isEmpty());
+        assertTrue(strategy.evaluate(ctx).newOrders().isEmpty());
     }
 
     @Test
@@ -170,17 +225,7 @@ class ValueInvestorStrategyTest {
                 DEFAULT_MARGIN, DEFAULT_SIZE, 21_600L, 420_000_000L, 40L, 0, ES_RELATIVE_MILLI,
                 List.of(eventOf(EventType.TRANSFER_RUMOR), eventOf(EventType.YELLOW_CARD)));
 
-        assertTrue(strategy.evaluate(ctx).isEmpty());
-    }
-
-    @Test
-    @DisplayName("같은 컨텍스트에는 같은 결과 — 재현성 (D31)")
-    void sameContextGivesSameResult() {
-        // BotStrategy javadoc: 순수 함수에 가깝게 유지 — 리플레이 테스트의 전제 (D31)
-        BotContext ctx = contextWith(
-                DEFAULT_MARGIN, DEFAULT_SIZE, 20_000L, 420_000_000L, 0L, 0, ES_RELATIVE_MILLI);
-
-        assertEquals(strategy.evaluate(ctx), strategy.evaluate(ctx));
+        assertTrue(strategy.evaluate(ctx).newOrders().isEmpty());
     }
 
     @Test
@@ -189,7 +234,7 @@ class ValueInvestorStrategyTest {
         BotContext ctx = contextWith(
                 DEFAULT_MARGIN, DEFAULT_SIZE, 20_000L, 420_000_000L, 0L, 0, null);
 
-        assertThrows(IllegalStateException.class, () -> strategy.evaluate(ctx));
+        assertThrows(IllegalStateException.class, () -> strategy.evaluate(ctx).newOrders());
     }
 
     @Test
@@ -204,7 +249,7 @@ class ValueInvestorStrategyTest {
 
         invalidContextList.forEach(context -> assertThrows(
                 IllegalArgumentException.class,
-                () -> strategy.evaluate(context)
+                () -> strategy.evaluate(context).newOrders()
         ));
     }
 
@@ -254,7 +299,7 @@ class ValueInvestorStrategyTest {
                 7_500,
                 6_000,
                 events
-        );
+        , null, null);
     }
 
     private static JsonNode paramsOf(double margin, double size) {

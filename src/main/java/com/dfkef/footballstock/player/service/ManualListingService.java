@@ -32,7 +32,6 @@ import org.springframework.web.multipart.MultipartFile;
 public class ManualListingService {
 
     private final ListingService listingService;
-    private final ManualPlayerDataProvider manualProvider;
 
     /**
      * 수동 입력 한 건을 요청 전용 Provider로 만들고 기존 상장 흐름을 실행한다.
@@ -84,6 +83,8 @@ public class ManualListingService {
                         input -> List.copyOf(input.competitions())
                 ));
 
+        // 요청 전용 Provider에 담아 다른 상장 요청이 준비한 입력을 덮어쓰지 않는다.
+        ManualPlayerDataProvider manualProvider = new ManualPlayerDataProvider();
         manualProvider.setData(
                 Map.of(externalPlayerId, playerInfo),
                 Map.of(externalPlayerId, seasonStatsBySeason),

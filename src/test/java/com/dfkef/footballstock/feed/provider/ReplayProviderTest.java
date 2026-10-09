@@ -12,7 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
@@ -41,10 +41,11 @@ class ReplayProviderTest {
     private EventIngestService eventIngestService;
     private StatIngestService statIngestService;
     private ReplayMatchStatProvider matchStatProvider;
-    private BotContextFactory botContextFactory;
+    private BotInputLifecycle botInputLifecycle;
     private ReplayFixtureFileReader fixtureFileReader;
     private SimpMessagingTemplate messagingTemplate;
     private ReplayProvider provider;
+    private Clock clock;
 
     @BeforeEach
     void setUp() {
@@ -53,17 +54,19 @@ class ReplayProviderTest {
         eventIngestService = mock(EventIngestService.class);
         statIngestService = mock(StatIngestService.class);
         matchStatProvider = mock(ReplayMatchStatProvider.class);
-        botContextFactory = mock(BotContextFactory.class);
+        botInputLifecycle = mock(BotInputLifecycle.class);
         fixtureFileReader = mock(ReplayFixtureFileReader.class);
         messagingTemplate = mock(SimpMessagingTemplate.class);
+        clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(NOW);
         provider = new ReplayProvider(
                 fixtureRepository,
                 eventIngestService,
                 statIngestService,
                 matchStatProvider,
-                botContextFactory,
+                botInputLifecycle,
                 fixtureFileReader,
-                Clock.fixed(NOW, ZoneOffset.UTC),
+                clock,
                 messagingTemplate
         );
 
@@ -85,36 +88,49 @@ class ReplayProviderTest {
         InOrder order = inOrder(fixture, fixtureRepository);
         order.verify(fixture).markLive();
         order.verify(fixtureRepository).save(fixture);
-        verifyNoInteractions(botContextFactory);
+        verifyNoInteractions(botInputLifecycle);
     }
 
     @Test
-    @DisplayName("재생 상태는 배속과 경과 경기 분, 처리한 이벤트 수를 반환한다")
-    void reportsRunningReplayStatus() {
-        when(fixtureFileReader.read("1208037.json"))
-                .thenReturn(replayFixture("""
-                        {
-                          "externalEventId": "1208037|0|GOAL",
-                          "eventType": "GOAL",
-                          "minute": 0
-                        },
-                        {
-                          "externalEventId": "1208037|12|ASSIST",
-                          "eventType": "ASSIST",
-                          "minute": 12
-                        }
-                        """));
-
+    @DisplayName("재생 시작을 기준으로 배속 시간을 계산하고 평점·이벤트를 순서대로 한 번 공급한다")
+    void suppliesInputsAtRelativeReplayTimeRatherThanHistoricalKickoff() {
+        var root = (tools.jackson.databind.node.ObjectNode) replayFixture("""
+                {"externalEventId":"goal-12","eventType":"GOAL","minute":12}
+                """);
+        var snapshots = root.putArray("ratingSnapshots");
+        for (int index = 1; index <= 2; index++) {
+            var snapshot = snapshots.addObject();
+            snapshot.put("ratingSnapshotId", "relative-" + index);
+            snapshot.put("minute", index * 5);
+            snapshot.set("stats", root.path("stats"));
+        }
+        when(fixtureFileReader.read("1208037.json")).thenReturn(root);
+        provider = new ReplayProvider(fixtureRepository, eventIngestService, statIngestService,
+                new ReplayMatchStatProvider(fixtureFileReader), botInputLifecycle, fixtureFileReader,
+                clock, messagingTemplate);
         provider.start(1L, 30);
         provider.tick();
+        assertEquals(NOW, provider.getStatus(1L).startedAt());
+        assertEquals(30, provider.getStatus(1L).speed());
+        verifyNoInteractions(botInputLifecycle, eventIngestService);
 
-        var status = provider.getStatus(1L);
-        assertTrue(status.running());
-        assertEquals(30, status.speed());
-        assertEquals(NOW, status.startedAt());
-        assertEquals(0L, status.elapsedMatchMinute());
-        assertEquals(1, status.processedEventCount());
-        assertEquals(2, status.totalEventCount());
+        when(clock.instant()).thenReturn(NOW.plusSeconds(20));
+        provider.tick();
+        assertEquals(10L, provider.getStatus(1L).elapsedMatchMinute());
+        assertTrue(provider.getStatus(1L).running());
+        assertEquals(0, provider.getStatus(1L).processedEventCount());
+        InOrder order = inOrder(botInputLifecycle, eventIngestService);
+        order.verify(botInputLifecycle).updateRating(1L, 276L, 50L, 8_100, "relative-1", NOW.plusSeconds(20));
+        order.verify(botInputLifecycle).updateRating(1L, 276L, 50L, 8_100, "relative-2", NOW.plusSeconds(20));
+        verifyNoInteractions(eventIngestService);
+
+        when(clock.instant()).thenReturn(NOW.plusSeconds(24));
+        provider.tick();
+        provider.tick();
+        order.verify(eventIngestService).ingest(any(NormalizedEvent.class));
+        order.verify(eventIngestService).onFullTime(1L);
+        order.verify(botInputLifecycle).markFixtureClosing(1L, NOW.plusSeconds(24));
+        verify(eventIngestService, times(1)).onFullTime(1L);
     }
 
     @Test
@@ -137,12 +153,12 @@ class ReplayProviderTest {
         provider.tick();
         provider.tick();
 
-        InOrder order = inOrder(eventIngestService, botContextFactory);
+        InOrder order = inOrder(eventIngestService, botInputLifecycle);
         order.verify(eventIngestService).ingest(org.mockito.ArgumentMatchers.any(NormalizedEvent.class));
         order.verify(eventIngestService).onFullTime(1L);
-        order.verify(botContextFactory).markFixtureClosing(1L, NOW);
+        order.verify(botInputLifecycle).markFixtureClosing(1L, NOW);
         verify(eventIngestService, times(1)).onFullTime(1L);
-        verify(botContextFactory, times(1)).markFixtureClosing(1L, NOW);
+        verify(botInputLifecycle, times(1)).markFixtureClosing(1L, NOW);
     }
 
     @Test
@@ -162,7 +178,7 @@ class ReplayProviderTest {
         provider.tick();
 
         verify(eventIngestService, times(2)).onFullTime(1L);
-        verify(botContextFactory, times(1)).markFixtureClosing(1L, NOW);
+        verify(botInputLifecycle, times(1)).markFixtureClosing(1L, NOW);
     }
 
     @Test
@@ -229,16 +245,44 @@ class ReplayProviderTest {
         when(fixtureFileReader.read("1208037.json")).thenReturn(root);
         ReplayMatchStatProvider realMatchStatProvider = new ReplayMatchStatProvider(fixtureFileReader);
         provider = new ReplayProvider(fixtureRepository, eventIngestService, statIngestService,
-                realMatchStatProvider, botContextFactory, fixtureFileReader,
+                realMatchStatProvider, botInputLifecycle, fixtureFileReader,
                 Clock.fixed(NOW, ZoneOffset.UTC), messagingTemplate);
 
         provider.start(1L, 30);
         provider.tick();
         provider.tick();
 
-        verify(botContextFactory, times(1)).updateRating(1L, 276L, 50L, 8_100, "replay-1", NOW);
-        verify(botContextFactory, times(1)).updateRating(1L, 276L, 50L, 8_100, "replay-2", NOW);
+        verify(botInputLifecycle, times(1)).updateRating(1L, 276L, 50L, 8_100, "replay-1", NOW);
+        verify(botInputLifecycle, times(1)).updateRating(1L, 276L, 50L, 8_100, "replay-2", NOW);
         verify(eventIngestService, times(1)).onFullTime(1L);
+    }
+
+    @Test
+    void excludesAbsentZeroButKeepsPlayedZeroAndTheirTeams() {
+        var root = (tools.jackson.databind.node.ObjectNode) replayFixture("");
+        var snapshots = root.putArray("ratingSnapshots");
+        var snapshot = snapshots.addObject();
+        snapshot.put("ratingSnapshotId", "zero");
+        snapshot.put("minute", 0);
+        var stats = snapshot.putArray("stats");
+        for (int index = 0; index <= 1; index++) {
+            var stat = stats.addObject();
+            stat.put("externalPlayerId", 276L + index);
+            stat.put("externalTeamId", 50L);
+            stat.put("minutes", index * 12);
+            stat.put("ratingMilli", 0);
+            stat.put("teamSide", "HOME");
+        }
+        when(fixtureFileReader.read("1208037.json")).thenReturn(root);
+        provider = new ReplayProvider(fixtureRepository, eventIngestService, statIngestService,
+                new ReplayMatchStatProvider(fixtureFileReader), botInputLifecycle, fixtureFileReader,
+                clock, messagingTemplate);
+        provider.start(1L, 30);
+        provider.tick();
+        verify(botInputLifecycle).updateRating(1L, 276L, 50L, null, "zero", NOW);
+        verify(botInputLifecycle).updateRating(1L, 277L, 50L, 0, "zero", NOW);
+        verify(statIngestService).ingest(1L, List.of(new StatLine(
+                276L, 50L, 90, 1, 0, 8_100, 0, MatchSide.HOME)));
     }
 
     private tools.jackson.databind.JsonNode replayFixture(String events) {

@@ -8,14 +8,14 @@ import static org.springframework.data.domain.Sort.Direction.DESC;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.player.dto.PlayerResponse;
 import com.dfkef.footballstock.player.service.PlayerService;
+import jakarta.persistence.EntityManager;
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,11 +36,13 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
+@ActiveProfiles("test")
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({
@@ -68,6 +70,9 @@ class PlayerDiscoveryIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private EntityManager entityManager;
 
     @BeforeEach
     void setUp() {
@@ -127,6 +132,48 @@ class PlayerDiscoveryIntegrationTest {
     }
 
     @Test
+    void latestTradeIdPerPlayerDrivesListDetailAndPriceAndMarketCapSorts() {
+        jdbcTemplate.update("""
+                INSERT INTO member (id, email, password_hash, nickname, role, created_at)
+                VALUES (10, 'buyer@example.com', 'password', 'Buyer', 'USER', ?),
+                       (20, 'seller@example.com', 'password', 'Seller', 'USER', ?)
+                """, Timestamp.from(NOW), Timestamp.from(NOW));
+        // 최신 ID의 가격은 상장가·최고 체결가와 다르고, 체결 시각의 최대값도 사용하지 않는다.
+        insertTrade(10L, HAALAND_ID, 9_000L, NOW.minusSeconds(60));
+        insertTrade(20L, HAALAND_ID, 3_100L, NOW.minusSeconds(120));
+        insertTrade(30L, FODEN_ID, 8_000L, NOW.minusSeconds(60));
+        insertTrade(40L, FODEN_ID, 2_500L, NOW.minusSeconds(120));
+        insertTrade(1_000L, YAMAL_ID, 4_100L, NOW.minusSeconds(30));
+        // Saka는 무체결이므로 기존 상장가 1,800pt를 사용한다.
+        Map<Long, Long> expectedPrices = Map.of(
+                HAALAND_ID, 3_100L, FODEN_ID, 2_500L, SAKA_ID, 1_800L, YAMAL_ID, 4_100L);
+        Map<Long, Long> expectedMarketCaps = Map.of(
+                HAALAND_ID, 31_000L, FODEN_ID, 50_000L, SAKA_ID, 18_000L, YAMAL_ID, 41_000L);
+
+        var players = playerService.getPlayers(null, null, null, null, PageRequest.of(0, 20));
+        assertEquals(4L, players.getTotalElements());
+        assertEquals(List.of(HAALAND_ID, FODEN_ID, SAKA_ID, YAMAL_ID), playerIds(players.getContent()));
+        for (PlayerResponse player : players.getContent()) {
+            assertEquals(expectedPrices.get(player.id()).longValue(), player.lastPricePt());
+            assertEquals(expectedMarketCaps.get(player.id()).longValue(), player.marketCapEurK());
+            assertEquals(player, playerService.getPlayer(player.id()));
+        }
+
+        assertEquals(List.of(YAMAL_ID, HAALAND_ID, FODEN_ID, SAKA_ID), playerIds(
+                playerService.getPlayers(null, null, null, null,
+                        PageRequest.of(0, 20, Sort.by(DESC, "price"))).getContent()));
+        assertEquals(List.of(SAKA_ID, FODEN_ID, HAALAND_ID, YAMAL_ID), playerIds(
+                playerService.getPlayers(null, null, null, null,
+                        PageRequest.of(0, 20, Sort.by("price"))).getContent()));
+        assertEquals(List.of(FODEN_ID, YAMAL_ID, HAALAND_ID, SAKA_ID), playerIds(
+                playerService.getPlayers(null, null, null, null,
+                        PageRequest.of(0, 20, Sort.by(DESC, "marketCap"))).getContent()));
+        assertEquals(List.of(SAKA_ID, HAALAND_ID, YAMAL_ID, FODEN_ID), playerIds(
+                playerService.getPlayers(null, null, null, null,
+                        PageRequest.of(0, 20, Sort.by("marketCap"))).getContent()));
+    }
+
+    @Test
     @DisplayName("정렬된 선수 목록을 요청한 페이지 크기로 나눈다")
     void pagesSortedPlayers() {
         Page<?> result = searchPlayers(
@@ -137,9 +184,9 @@ class PlayerDiscoveryIntegrationTest {
         );
 
         assertAll(
-                () -> assertEquals(3L, result.getTotalElements()),
-                () -> assertEquals(3, result.getTotalPages()),
-                () -> assertEquals(List.of(HAALAND_ID), playerIds(result.getContent()))
+                () -> assertEquals(4L, result.getTotalElements()),
+                () -> assertEquals(4, result.getTotalPages()),
+                () -> assertEquals(List.of(YAMAL_ID), playerIds(result.getContent()))
         );
     }
 
@@ -232,6 +279,49 @@ class PlayerDiscoveryIntegrationTest {
         );
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"haal", "  HAALAND  "})
+    void nameSearchIgnoresCaseAndTrimsWhitespace(String query) {
+        var page = playerService.getPlayers(query, null, null, null, PageRequest.of(0, 20));
+        assertEquals(List.of(HAALAND_ID), playerIds(page.getContent()));
+    }
+
+    @Test
+    void sortsAscendingAndUsesIdToBreakPriceTies() {
+        var ascending = searchPlayers(null, null, null, PageRequest.of(0, 20, Sort.by("price")));
+        assertEquals(List.of(FODEN_ID, SAKA_ID, HAALAND_ID, YAMAL_ID), playerIds(ascending.getContent()));
+        jdbcTemplate.update("UPDATE player SET listing_price = 2000");
+        entityManager.clear();
+        var tied = searchPlayers(null, null, null, PageRequest.of(0, 20, Sort.by(DESC, "price")));
+        assertEquals(List.of(HAALAND_ID, FODEN_ID, SAKA_ID, YAMAL_ID), playerIds(tied.getContent()));
+    }
+
+    @Test
+    void emptyFiltersAndOutOfRangePagesKeepAccurateTotals() {
+        var all = playerService.getPlayers(" ", "", " ", "", PageRequest.of(9, 2));
+        assertEquals(4L, all.getTotalElements());
+        assertEquals(2, all.getTotalPages());
+        assertEquals(List.of(), all.getContent());
+        var empty = playerService.getPlayers("unknown", null, null, null, PageRequest.of(0, 2));
+        assertEquals(0L, empty.getTotalElements());
+        assertEquals(List.of(), empty.getContent());
+    }
+
+    @Test
+    void currentLeagueQueryDeduplicatesAndOrdersLinkedListedAndSuspendedPlayers() {
+        for (long id : List.of(39L, 78L, 140L, 2L)) {
+            jdbcTemplate.update("INSERT INTO competition (api_football_league_id, country_name, name, listing_supported, fixture_supported) VALUES (?, 'Country', ?, TRUE, TRUE)",
+                    id, id == 39L ? "Premier League" : "La Liga");
+        }
+        jdbcTemplate.update("INSERT INTO team (api_football_team_id, name, national, current_league_id) VALUES (50, 'City', FALSE, 39), (60, 'Arsenal', FALSE, 140), (70, 'Barcelona', FALSE, 78)");
+        jdbcTemplate.update("UPDATE player SET external_team_id = 50 WHERE id IN (?, ?)", HAALAND_ID, FODEN_ID);
+        jdbcTemplate.update("UPDATE player SET external_team_id = 60, status = 'SUSPENDED' WHERE id = ?", SAKA_ID);
+        jdbcTemplate.update("UPDATE player SET external_team_id = 70 WHERE id = ?", YAMAL_ID);
+        var leagues = playerService.getLeagues();
+        assertEquals(List.of(78L, 140L, 39L), leagues.stream().map(PlayerResponse.League::leagueId).toList());
+        assertEquals(List.of("La Liga", "La Liga", "Premier League"), leagues.stream().map(PlayerResponse.League::leagueName).toList());
+    }
+
     private static Stream<Arguments> supportedSorts() {
         return Stream.of(
                 Arguments.of("price", List.of(YAMAL_ID, HAALAND_ID, SAKA_ID, FODEN_ID)),
@@ -240,58 +330,12 @@ class PlayerDiscoveryIntegrationTest {
         );
     }
 
-    private Page<?> searchPlayers(
-            String position,
-            String competition,
-            String team,
-            Pageable pageable
-    ) {
-        try {
-            Method method = PlayerService.class.getMethod(
-                    "getPlayers",
-                    String.class,
-                    String.class,
-                    String.class,
-                    Pageable.class
-            );
-            return (Page<?>) method.invoke(
-                    playerService,
-                    position,
-                    competition,
-                    team,
-                    pageable
-            );
-        } catch (ReflectiveOperationException exception) {
-            throw contractFailure("PlayerService.getPlayers 필터·페이지 계약이 필요합니다", exception);
-        }
+    private Page<?> searchPlayers(String position, String competition, String team, Pageable pageable) {
+        return playerService.getPlayers(null, position, competition, team, pageable);
     }
 
-    private Page<?> getPlayerDividends(
-            long playerId,
-            String rangeName,
-            Pageable pageable
-    ) {
-        Method method = Arrays.stream(PlayerService.class.getMethods())
-                .filter(candidate -> candidate.getName().equals("getPlayerDividends"))
-                .filter(candidate -> candidate.getParameterCount() == 3)
-                .findFirst()
-                .orElseThrow(() -> new AssertionError(
-                        "PlayerService.getPlayerDividends(playerId, range, pageable) 계약이 필요합니다"
-                ));
-
-        try {
-            Class<? extends Enum> rangeType = method.getParameterTypes()[1]
-                    .asSubclass(Enum.class);
-            Enum<?> range = Enum.valueOf(rangeType, rangeName);
-            return (Page<?>) method.invoke(
-                    playerService,
-                    playerId,
-                    range,
-                    pageable
-            );
-        } catch (ReflectiveOperationException | IllegalArgumentException exception) {
-            throw contractFailure("선수 경기별 배당 조회 계약을 호출할 수 없습니다", exception);
-        }
+    private Page<?> getPlayerDividends(long playerId, String rangeName, Pageable pageable) {
+        return playerService.getPlayerDividends(playerId, PlayerService.DividendRange.valueOf(rangeName), pageable);
     }
 
     private List<Long> playerIds(List<?> players) {
@@ -349,9 +393,9 @@ class PlayerDiscoveryIntegrationTest {
                 """
                 INSERT INTO player
                     (id, external_player_id, name, photo_url, team, position,
-                     market_value_eur_m, listing_price, total_shares,
+                     market_value_eur_k, listing_price, total_shares,
                      es0_baseline_milli, dividend_unit, bot_intensity, status, listed_at)
-                VALUES (?, ?, ?, NULL, ?, ?, 100, ?, ?, ?, ?, 'MEDIUM', 'LISTED', ?)
+                VALUES (?, ?, ?, NULL, ?, ?, 100000, ?, ?, ?, ?, 'HIGH', 'LISTED', ?)
                 """,
                 playerId,
                 10_000L + playerId,
@@ -372,6 +416,26 @@ class PlayerDiscoveryIntegrationTest {
                 key,
                 value
         );
+    }
+
+    private void insertTrade(long tradeId, long playerId, long price, Instant executedAt) {
+        long buyOrderId = tradeId * 2L;
+        long sellOrderId = buyOrderId + 1L;
+        Timestamp timestamp = Timestamp.from(executedAt);
+        jdbcTemplate.update("""
+                INSERT INTO orders
+                    (id, member_id, player_id, side, price, quantity, remaining_quantity,
+                     status, fee_rate_snapshot_bp, created_at, updated_at)
+                VALUES (?, 10, ?, 'BUY', ?, 1, 0, 'FILLED', 25, ?, ?),
+                       (?, 20, ?, 'SELL', ?, 1, 0, 'FILLED', 25, ?, ?)
+                """, buyOrderId, playerId, price, timestamp, timestamp,
+                sellOrderId, playerId, price, timestamp, timestamp);
+        jdbcTemplate.update("""
+                INSERT INTO trade
+                    (id, player_id, buy_order_id, sell_order_id, price, quantity,
+                     buyer_id, seller_id, seller_cost_basis_unit, executed_at)
+                VALUES (?, ?, ?, ?, ?, 1, 10, 20, 0, ?)
+                """, tradeId, playerId, buyOrderId, sellOrderId, price, timestamp);
     }
 
     private void insertPreviousClose(long playerId, long closePrice) {

@@ -84,14 +84,6 @@ class ReplayBasedSyncServiceTest {
             clock
     );
 
-    @Test
-    @DisplayName("sourceKey는 REPLAY — Fixture.provider에 기록될 등록 경로 식별자")
-    void sourceKeyIsReplay() {
-        // REPLAY도 externalFixtureId는 API-Football 번호를 그대로 쓴다 (§2 F —
-        // 같은 실경기를 다른 경로로 다시 등록하면 단독 UNIQUE가 두 행을 막는 구조의 전제)
-        assertEquals("REPLAY", service.sourceKey());
-    }
-
     @ParameterizedTest(name = "{1}: \"{0}\" 거부")
     @CsvSource({
             "Club Friendlies,      친선전 (D36 제외)",
@@ -120,6 +112,9 @@ class ReplayBasedSyncServiceTest {
                 .thenReturn(new WeightPair(500L, 1_400L));
 
         assertEquals(1L, service.prepareFromFixtureFile("fixture-with-odds.json"));
+        org.mockito.ArgumentCaptor<Fixture> saved = org.mockito.ArgumentCaptor.forClass(Fixture.class);
+        verify(fixtureRepository).save(saved.capture());
+        assertEquals("REPLAY", saved.getValue().getProvider());
 
         verify(fixture).snapshotOdds(
                 1_500L, 4_500L, 7_000L,

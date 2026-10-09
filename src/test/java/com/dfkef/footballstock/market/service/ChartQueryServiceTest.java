@@ -19,12 +19,14 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 @DataJpaTest
+@ActiveProfiles("test")
 @Testcontainers
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({ChartQueryService.class, LiveCandleAggregator.class})
@@ -110,10 +112,10 @@ class ChartQueryServiceTest {
         jdbcTemplate.update(
                 """
                 INSERT INTO player
-                    (id, name, team, position, market_value_eur_m, listing_price,
+                    (id, name, team, position, market_value_eur_k, listing_price,
                      total_shares, es0_baseline_milli, dividend_unit,
                      bot_intensity, status, listed_at)
-                VALUES (?, ?, 'team', 'FW', 100, 1000,
+                VALUES (?, ?, 'team', 'FW', 100000, 1000,
                         10000, 1000, 10, 'HIGH', 'LISTED', ?)
                 """,
                 playerId,

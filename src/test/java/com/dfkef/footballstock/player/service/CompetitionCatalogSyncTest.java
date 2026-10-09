@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class CompetitionCatalogSyncTest {
@@ -79,6 +81,24 @@ class CompetitionCatalogSyncTest {
                 .map(Competition::getApiFootballLeagueId)
                 .collect(java.util.stream.Collectors.toSet()));
         verify(classificationRepository).saveAll(anyList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void reuploadChangesOnlyTheClassificationWhenCatalogValuesAreUnchanged(boolean changeType) {
+        Competition existing = competition(39L, "England", "Premier League", true, true);
+        CompetitionClassification classification = classification(39L,
+                changeType ? DOMESTIC_CUP_PRIMARY : DOMESTIC_LEAGUE);
+        when(classificationRepository.findAll()).thenReturn(List.of(classification));
+        when(competitionRepository.findAllById(Set.of(39L))).thenReturn(List.of(existing));
+        var result = catalogSync.sync(Set.of(DOMESTIC_LEAGUE), List.of(
+                new CatalogEntry(39L, "England", "Premier League", true, true, DOMESTIC_LEAGUE)));
+        assertEquals(0, result.added());
+        assertEquals(changeType ? 1 : 0, result.updated());
+        assertEquals(0, result.deleted());
+        assertEquals(DOMESTIC_LEAGUE, classification.getCompetitionType());
+        verify(competitionRepository).saveAll(List.of());
+        verify(classificationRepository).saveAll(changeType ? List.of(classification) : List.of());
     }
 
     private Competition competition(

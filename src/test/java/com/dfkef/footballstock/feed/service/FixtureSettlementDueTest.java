@@ -83,6 +83,7 @@ class FixtureSettlementDueTest {
                 mock(APIbasedSyncService.class),
                 mock(FeedAdminAlertService.class),
                 mock(TransactionTemplate.class),
+                org.mockito.Mockito.mock(com.dfkef.footballstock.user.service.NotificationService.class),
                 clock
         );
     }

@@ -1,5 +1,9 @@
 package com.dfkef.footballstock.bot.engine;
 
+import com.dfkef.footballstock.bot.domain.BotStrategyType;
+
+import com.dfkef.footballstock.bot.domain.BotObservationType;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.mock;
@@ -48,6 +52,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.JsonNode;
@@ -71,10 +77,170 @@ class BotContextFactoryTest {
     private final MarketConfigService marketConfigService = mock(MarketConfigService.class);
     private final Clock clock = mock(Clock.class);
     private BotContextFactory factory;
+    private BotInputLifecycle lifecycle;
+
+    @Test
+    void anUnobservedSupersededOriginalCannotStarveTheNextFixturesInput() {
+        BotConfig bot = botConfig(null);
+        when(bot.getStrategy()).thenReturn(BotStrategyType.PANIC);
+        Player player = bot.getPlayer();
+        List<PlayerMatchEvent> events = new ArrayList<>();
+        for (int index = 0; index < 3; index++) {
+            Fixture fixture = mock(Fixture.class);
+            when(fixture.getId()).thenReturn(index == 2 ? 32L : 31L);
+            PlayerMatchEvent event = mock(PlayerMatchEvent.class);
+            when(event.getId()).thenReturn(101L + index);
+            when(event.getFixture()).thenReturn(fixture);
+            when(event.getPlayer()).thenReturn(player);
+            when(event.getEventType()).thenReturn(index == 1 ? EventType.VAR_CANCEL : EventType.GOAL);
+            when(event.getExternalPlayerId()).thenReturn(EXTERNAL_PLAYER_ID);
+            when(event.getExternalTeamId()).thenReturn(50L);
+            when(event.getReceivedAt()).thenReturn(STARTED_AT.plusSeconds(index));
+            if (index == 1) when(event.getSupersedesEvent()).thenReturn(events.getFirst());
+            events.add(event);
+        }
+        when(eventRepository.findAll()).thenReturn(events);
+        when(observationRepository.findByBotId(BOT_ID)).thenReturn(List.of(
+                new com.dfkef.footballstock.bot.domain.BotInputObservation(BOT_ID,
+                        new com.dfkef.footballstock.bot.dto.BotDecisionData.Observation(BotObservationType.EVENT, "102", 31L, STARTED_AT), STARTED_AT)));
+        stubWallet();
+        when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(300));
+
+        BotContext context = factory.createForOrderDecision(bot, factory.loadTickSnapshot(List.of(bot), clock.instant()), true);
+
+        assertEquals(32L, context.panicInput().fixtureId());
+        assertEquals(List.of(103L), context.visibleEvents().stream().map(BotVisibleEvent::eventId).toList());
+    }
+
+    @Test
+    void terminalCorrectionStillIdentifiesTheOriginalOrderBasisAcrossMultipleCorrections() {
+        BotConfig bot = botConfig(null);
+        when(bot.getStrategy()).thenReturn(BotStrategyType.PANIC);
+        Fixture fixture = mock(Fixture.class);
+        when(fixture.getId()).thenReturn(31L);
+        Player player = bot.getPlayer();
+        List<PlayerMatchEvent> events = new ArrayList<>();
+        for (int index = 0; index < 3; index++) {
+            PlayerMatchEvent event = mock(PlayerMatchEvent.class);
+            when(event.getId()).thenReturn(101L + index);
+            when(event.getFixture()).thenReturn(fixture);
+            when(event.getPlayer()).thenReturn(player);
+            when(event.getEventType()).thenReturn(index == 2 ? EventType.VAR_CANCEL : EventType.GOAL);
+            when(event.getExternalPlayerId()).thenReturn(EXTERNAL_PLAYER_ID);
+            when(event.getExternalTeamId()).thenReturn(50L);
+            when(event.getMinute()).thenReturn(20);
+            when(event.getProvider()).thenReturn("API_FOOTBALL");
+            when(event.getReceivedAt()).thenReturn(STARTED_AT.plusSeconds(index));
+            if (index > 0) when(event.getSupersedesEvent()).thenReturn(events.getLast());
+            events.add(event);
+        }
+        when(eventRepository.findAll()).thenReturn(events);
+        stubWallet();
+        when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(300));
+
+        var input = factory.createForOrderDecision(bot, factory.loadTickSnapshot(List.of(bot), clock.instant()), true).panicInput();
+
+        assertEquals(List.of(103L), input.activeEvents().stream()
+                .filter(event -> java.util.Objects.equals(event.supersedesEventId(), 101L))
+                .map(com.dfkef.footballstock.bot.dto.PanicData.EventBasis::eventId).toList());
+    }
+    private final com.dfkef.footballstock.bot.repository.PanicBotStateRepository panicStateRepository =
+            mock(com.dfkef.footballstock.bot.repository.PanicBotStateRepository.class);
+    private final com.dfkef.footballstock.bot.repository.BotInputObservationRepository observationRepository =
+            mock(com.dfkef.footballstock.bot.repository.BotInputObservationRepository.class);
+
+    @Test
+    void delayedOldFixtureEventsUseThatFixturesHistoricalTeamInsteadOfTheNewRatingTeam() {
+        BotConfig bot = botConfig(null);
+        when(bot.getStrategy()).thenReturn(BotStrategyType.PANIC);
+        var oldState = new com.dfkef.footballstock.bot.domain.PanicBotState(BOT_ID, PLAYER_ID, 31L);
+        oldState.record(new com.dfkef.footballstock.bot.dto.PanicData.State(31L, true, 6_000, 6_000, 6_000, 50L), STARTED_AT);
+        var newState = new com.dfkef.footballstock.bot.domain.PanicBotState(BOT_ID, PLAYER_ID, 32L);
+        newState.record(new com.dfkef.footballstock.bot.dto.PanicData.State(32L, true, 8_000, 8_000, 8_000, 70L), STARTED_AT.plusSeconds(1));
+        when(panicStateRepository.findByBotIdOrderByUpdatedAtAsc(BOT_ID)).thenReturn(List.of(oldState, newState));
+        var snapshot = snapshot(STARTED_AT.plusSeconds(300), List.of(
+                event(1L, 31L, PLAYER_ID, EventType.GOAL, EXTERNAL_PLAYER_ID, 50L, STARTED_AT),
+                event(2L, 31L, null, EventType.GOAL, 999L, 50L, STARTED_AT)),
+                Map.of(new RatingKey(32L, EXTERNAL_PLAYER_ID, "f2"), new RatingSnapshot(70L, 8_000, STARTED_AT)));
+
+        BotContext first = factory.createForOrderDecision(bot, snapshot, true);
+        assertEquals(List.of(), first.visibleEvents());
+        when(observationRepository.findByBotId(BOT_ID)).thenReturn(List.of(
+                new com.dfkef.footballstock.bot.domain.BotInputObservation(BOT_ID,
+                        new com.dfkef.footballstock.bot.dto.BotDecisionData.Observation(BotObservationType.RATING, "32:276:f2", 32L, STARTED_AT), STARTED_AT)));
+        BotContext second = factory.createForOrderDecision(bot, snapshot, true);
+
+        assertEquals(50L, second.externalTeamId());
+        assertEquals(31L, second.panicInput().fixtureId());
+        assertEquals(OrderSide.BUY, new PanicStrategy().evaluate(second).newOrders().getFirst().side());
+    }
+
+    @Test
+    void elapsedRetentionDoesNotDeleteAnUnobservedFinalRating() {
+        BotConfig bot = botConfig(null);
+        when(bot.getStrategy()).thenReturn(BotStrategyType.PANIC);
+        when(bot.getParams()).thenReturn("{\"latencySec\":600}");
+        stubWallet();
+        lifecycle.updateRating(31L, EXTERNAL_PLAYER_ID, 50L, 8_000, "final-unseen", STARTED_AT);
+        lifecycle.markFixtureClosing(31L, STARTED_AT);
+        when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(360));
+
+        lifecycle.clearExpiredClosingFixtures(clock.instant(), List.of(bot));
+        TickSnapshot snapshot = factory.loadTickSnapshot(List.of(bot), clock.instant());
+
+        assertEquals(1, snapshot.ratingMap().size());
+    }
+    private final com.dfkef.footballstock.market.repository.PriceCandleRepository candleRepository =
+            mock(com.dfkef.footballstock.market.repository.PriceCandleRepository.class);
+
+    @Test
+    void momentumUsesOnlyClosedActualCandlesInItsConfiguredUtcWindow() {
+        BotConfig bot = botConfig(null);
+        when(bot.getStrategy()).thenReturn(BotStrategyType.MOMENTUM);
+        when(bot.getParams()).thenReturn("{\"latencySec\":0,\"horizon\":\"SHORT\"}");
+        stubWallet();
+        Instant now = STARTED_AT.plusSeconds(17 * 60 + 30);
+        when(clock.instant()).thenReturn(now);
+        var closed = mock(com.dfkef.footballstock.market.domain.PriceCandle.class);
+        var ongoing = mock(com.dfkef.footballstock.market.domain.PriceCandle.class);
+        when(closed.getBucketStart()).thenReturn(STARTED_AT.plusSeconds(16 * 60));
+        when(closed.getClosePrice()).thenReturn(10_123L);
+        when(ongoing.getBucketStart()).thenReturn(STARTED_AT.plusSeconds(17 * 60));
+        when(candleRepository.findByPlayerIdAndIntervalAndBucketStartBetweenOrderByBucketStart(
+                PLAYER_ID, com.dfkef.footballstock.market.domain.CandleInterval.MIN_1,
+                STARTED_AT.plusSeconds(2 * 60), STARTED_AT.plusSeconds(17 * 60)))
+                .thenReturn(List.of(closed, ongoing));
+
+        var input = factory.createForOrderDecision(bot, factory.loadTickSnapshot(List.of(bot), clock.instant()), true).momentumInput();
+
+        assertEquals(STARTED_AT.plusSeconds(2 * 60), input.windowStart());
+        assertEquals(STARTED_AT.plusSeconds(17 * 60), input.windowEnd());
+        assertEquals(List.of(new com.dfkef.footballstock.bot.dto.MomentumData.Candle(
+                STARTED_AT.plusSeconds(16 * 60), 10_123L)), input.candles());
+        assertNull(input.latestTrade());
+    }
+
+    @Test
+    void uncommittedRatingRemainsVisibleForRetry() {
+        BotConfig bot = botConfig(null);
+        when(bot.getStrategy()).thenReturn(BotStrategyType.PANIC);
+        stubWallet();
+        lifecycle.updateRating(31L, EXTERNAL_PLAYER_ID, 50L, 8_000, "rating-retry", STARTED_AT);
+        when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(120));
+        TickSnapshot snapshot = factory.loadTickSnapshot(List.of(bot), clock.instant());
+
+        BotContext first = factory.createForOrderDecision(bot, snapshot, true);
+        BotContext retry = factory.createForOrderDecision(bot, snapshot, true);
+
+        assertEquals(8_000, first.ratingMilli());
+        assertEquals(8_000, retry.ratingMilli());
+        assertEquals("rating-retry", retry.panicInput().ratingSnapshotId());
+    }
 
     @BeforeEach
     void setUp() {
         when(clock.instant()).thenReturn(STARTED_AT);
+        lifecycle = new BotInputLifecycle(observationRepository, clock);
         factory = new BotContextFactory(
                 eventRepository,
                 dividendPayoutRepository,
@@ -84,15 +250,29 @@ class BotContextFactoryTest {
                 marketConfigService,
                 new BotExpectationCalculator(),
                 new ObjectMapper(),
-                clock
-        );
-        factory.initialize();
+                lifecycle,
+                mock(com.dfkef.footballstock.bot.repository.BotOrderSignalRepository.class),
+                mock(com.dfkef.footballstock.bot.repository.MomentumBotStateRepository.class),
+                panicStateRepository,
+                observationRepository,
+                mock(com.dfkef.footballstock.market.repository.OrderRepository.class),
+                candleRepository);
+        lifecycle.initialize();
     }
 
-    @Test
-    @DisplayName("예약분을 포함한 총 현금과 총 보유량을 BotContext에 담는다")
-    void includesAssetsReleasedByCancel() {
+    @ParameterizedTest
+    @EnumSource(BotStrategyType.class)
+    @DisplayName("모멘텀·패닉의 가용분을 구분하고 MM·Value와 은퇴 판단의 총자산은 유지한다")
+    void separatesAvailableAssetsWithoutChangingManagedStrategies(BotStrategyType strategy) {
         BotConfig botConfig = botConfig(null);
+        when(botConfig.getStrategy()).thenReturn(strategy);
+        if (strategy == BotStrategyType.VALUE) {
+            when(botConfig.getParams()).thenReturn("""
+                    {"latencySec":0,"alpha":0.10,
+                     "newsFactorMilli":{"INJURY":900,"SUSPENSION":950,"RETURN":1050}}
+                    """);
+            when(botConfig.getPlayer().getEs0BaselineMilli()).thenReturn(1_000L);
+        }
         Wallet wallet = mock(Wallet.class);
         Holding holding = mock(Holding.class);
 
@@ -108,10 +288,13 @@ class BotContextFactoryTest {
         when(holding.getQuantity()).thenReturn(30L);
         when(holding.getLockedQuantity()).thenReturn(10L);
 
-        BotContext context = factory.create(botConfig, factory.loadTickSnapshot(List.of(botConfig)));
+        TickSnapshot snapshot = factory.loadTickSnapshot(List.of(botConfig), clock.instant());
+        BotContext context = factory.create(botConfig, snapshot);
 
-        assertEquals(408_000_000L, context.availableBalanceUnit());
-        assertEquals(40L, context.availableQuantity());
+        boolean retainsSignalOrders = strategy == BotStrategyType.PANIC || strategy == BotStrategyType.MOMENTUM;
+        assertEquals(retainsSignalOrders ? 400_000_000L : 408_000_000L, context.availableBalanceUnit());
+        assertEquals(retainsSignalOrders ? 30L : 40L, context.availableQuantity());
+        assertEquals(40L, snapshot.assetMap().get(BOT_ID).quantity());
     }
 
     @Test
@@ -123,7 +306,7 @@ class BotContextFactoryTest {
                 DividendPayoutRepository.SettledExpectationHistory.class);
         PlayerMatchEventRepository.ExpectationNewsHistory injury = mock(
                 PlayerMatchEventRepository.ExpectationNewsHistory.class);
-        when(botConfig.getStrategy()).thenReturn("VALUE");
+        when(botConfig.getStrategy()).thenReturn(BotStrategyType.VALUE);
         when(botConfig.getParams()).thenReturn("""
                 {"latencySec":0,"alpha":0.10,
                  "newsFactorMilli":{"INJURY":900,"SUSPENSION":950,"RETURN":1050}}
@@ -145,7 +328,7 @@ class BotContextFactoryTest {
         when(eventRepository.findAll()).thenReturn(List.of());
         stubWallet();
 
-        TickSnapshot snapshot = factory.loadTickSnapshot(List.of(botConfig));
+        TickSnapshot snapshot = factory.loadTickSnapshot(List.of(botConfig), clock.instant());
         BotContext context = factory.create(botConfig, snapshot);
 
         // 1,000 → 경기 EWMA(α=10%, s_obs=1,500) 1,050 → 부상 뉴스 ×0.90 = 945.
@@ -171,8 +354,8 @@ class BotContextFactoryTest {
         when(eventRepository.findAll()).thenReturn(List.of());
         stubWallet();
 
-        factory.loadTickSnapshot(List.of(botConfig));
-        TickSnapshot secondTick = factory.loadTickSnapshot(List.of(botConfig));
+        factory.loadTickSnapshot(List.of(botConfig), clock.instant());
+        TickSnapshot secondTick = factory.loadTickSnapshot(List.of(botConfig), clock.instant());
 
         assertEquals(
                 List.of(10_000L, 10_200L),
@@ -311,7 +494,9 @@ class BotContextFactoryTest {
                 listedPlayerRepository, fixtureRepository, playerRepository);
         EventIngestService eventIngestService = new EventIngestService(
                 eventRepository, fixtureRepository, playerRepository,
-                rosterService, dividendService, clock);
+                rosterService, dividendService,
+                org.mockito.Mockito.mock(com.dfkef.footballstock.economy.repository.DividendEntitlementRepository.class),
+                org.mockito.Mockito.mock(com.dfkef.footballstock.user.service.NotificationService.class), clock);
         ApiFootballEventProvider provider = new ApiFootballEventProvider(
                 eventRepository, eventIngestService);
         JsonNode eventList = new ObjectMapper().readTree("""
@@ -328,10 +513,14 @@ class BotContextFactoryTest {
         provider.ingestSnapshot(900L, eventList);
         when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(300));
         BotContext context = factory.create(
-                botConfig, factory.loadTickSnapshot(List.of(botConfig)));
+                botConfig, factory.loadTickSnapshot(List.of(botConfig), clock.instant()));
+
+        when(botConfig.getStrategy()).thenReturn(BotStrategyType.PANIC);
+        BotContext managedContext = factory.createForOrderDecision(botConfig, factory.loadTickSnapshot(List.of(botConfig), clock.instant()), true);
 
         assertEquals(2, savedEventList.size());
         assertEquals(2, context.visibleEvents().size());
+        assertEquals(2, managedContext.visibleEvents().size());
     }
 
     @Test
@@ -468,7 +657,7 @@ class BotContextFactoryTest {
 
         assertEquals(50L, eventTickContext.externalTeamId());
         assertEquals(OrderSide.SELL,
-                new PanicStrategy().evaluate(eventTickContext).getFirst().side());
+                new PanicStrategy().evaluate(eventTickContext).newOrders().getFirst().side());
     }
 
     @Test
@@ -486,8 +675,8 @@ class BotContextFactoryTest {
         assertNull(missingContext.ratingMilli());
         assertEquals(6_550, firstValidContext.ratingMilli());
         // 평점 없음은 관측이 아니므로 6.55가 첫 관측이다 — 기억을 6.55에서 시작해 주문 없이 기준만 세운다.
-        assertEquals(6_550, firstValidContext.buyWatermarkMilli());
-        assertEquals(6_550, firstValidContext.sellWatermarkMilli());
+        assertEquals(6_550, firstValidContext.buyRatingUpperBoundMilli());
+        assertEquals(6_550, firstValidContext.sellRatingLowerBoundMilli());
     }
 
     @Test
@@ -495,11 +684,11 @@ class BotContextFactoryTest {
     void consumesEachRatingSnapshotOncePerBot() {
         BotConfig firstBot = botConfig(null);
         BotConfig secondBot = botConfig(OTHER_BOT_ID, null, 0L);
-        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_350, "snapshot-1", STARTED_AT);
-        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 9_000, "snapshot-1", STARTED_AT);
-        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_350, "snapshot-2", STARTED_AT.plusSeconds(1));
+        lifecycle.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_350, "snapshot-1", STARTED_AT);
+        lifecycle.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 9_000, "snapshot-1", STARTED_AT);
+        lifecycle.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_350, "snapshot-2", STARTED_AT.plusSeconds(1));
 
-        Map<RatingKey, RatingSnapshot> ratings = factory.loadTickSnapshot(List.of()).ratingMap();
+        Map<RatingKey, RatingSnapshot> ratings = factory.loadTickSnapshot(List.of(), clock.instant()).ratingMap();
         TickSnapshot snapshot = new TickSnapshot(
                 STARTED_AT.plusSeconds(300),
                 Map.of(BOT_ID, new AssetSnapshot(100_000L, 0L),
@@ -518,18 +707,18 @@ class BotContextFactoryTest {
     @DisplayName("FT 평점을 55초 뒤에도 보존해 느린 봇이 지연 후 한 번 읽는다")
     void retainsClosingRatingForDelayedBot() {
         BotConfig botConfig = botConfig(BOT_ID, null, 120L);
-        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_180, "final", STARTED_AT);
-        factory.markFixtureClosing(900L, STARTED_AT);
+        lifecycle.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_180, "final", STARTED_AT);
+        lifecycle.markFixtureClosing(900L, STARTED_AT);
 
         // 기존 삭제 시각에 틱을 돌려도, 아직 못 본 마지막 평점이 사라지면 안 된다.
         when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(55));
-        TickSnapshot waiting = factory.loadTickSnapshot(List.of());
+        TickSnapshot waiting = factory.loadTickSnapshot(List.of(), clock.instant());
         assertNull(factory.create(botConfig,
                 snapshot(waiting.now(), List.of(), waiting.ratingMap())).ratingMilli());
 
         // 최대 기본 지연 120초 + 지터 59초 이후의 실행에서도 마지막 평점을 읽는다.
         when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(185));
-        TickSnapshot loaded = factory.loadTickSnapshot(List.of());
+        TickSnapshot loaded = factory.loadTickSnapshot(List.of(), clock.instant());
         TickSnapshot visible = snapshot(loaded.now(), List.of(), loaded.ratingMap());
         assertEquals(7_180, factory.create(botConfig, visible).ratingMilli());
         assertNull(factory.create(botConfig, visible).ratingMilli());
@@ -538,58 +727,33 @@ class BotContextFactoryTest {
     @Test
     @DisplayName("종료 평점은 5분 경계에서만 정리하고 LIVE 경기의 평점은 유지한다")
     void clearsClosingRatingAfterFiveMinutes() {
-        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_180, "final", STARTED_AT);
-        factory.updateRating(901L, EXTERNAL_PLAYER_ID, 50L, 7_500, "live", STARTED_AT);
-        factory.markFixtureClosing(900L, STARTED_AT);
+        lifecycle.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_180, "final", STARTED_AT);
+        lifecycle.updateRating(901L, EXTERNAL_PLAYER_ID, 50L, 7_500, "live", STARTED_AT);
+        lifecycle.markFixtureClosing(900L, STARTED_AT);
         // 중복 종료 신호로 최초 보존 만료 시각이 뒤로 밀리지 않는다.
-        factory.markFixtureClosing(900L, STARTED_AT.plusSeconds(100));
+        lifecycle.markFixtureClosing(900L, STARTED_AT.plusSeconds(100));
 
         when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(299));
-        assertEquals(2, factory.loadTickSnapshot(List.of()).ratingMap().size());
+        lifecycle.clearExpiredClosingFixtures(clock.instant(), List.of());
+        assertEquals(2, factory.loadTickSnapshot(List.of(), clock.instant()).ratingMap().size());
 
         when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(300));
+        lifecycle.clearExpiredClosingFixtures(clock.instant(), List.of());
         assertEquals(Set.of(new RatingKey(901L, EXTERNAL_PLAYER_ID, "live")),
-                factory.loadTickSnapshot(List.of()).ratingMap().keySet());
+                factory.loadTickSnapshot(List.of(), clock.instant()).ratingMap().keySet());
     }
 
     @Test
     @DisplayName("종료 대기 중에는 새 평점을 추가하지 않고 마지막 수신값만 유지한다")
     void rejectsNewRatingWhileClosing() {
-        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_180, "final", STARTED_AT);
-        factory.markFixtureClosing(900L, STARTED_AT);
-        factory.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 9_000, "late", STARTED_AT.plusSeconds(60));
+        lifecycle.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 7_180, "final", STARTED_AT);
+        lifecycle.markFixtureClosing(900L, STARTED_AT);
+        lifecycle.updateRating(900L, EXTERNAL_PLAYER_ID, 50L, 9_000, "late", STARTED_AT.plusSeconds(60));
 
         when(clock.instant()).thenReturn(STARTED_AT.plusSeconds(120));
         assertEquals(Map.of(new RatingKey(900L, EXTERNAL_PLAYER_ID, "final"),
                         new RatingSnapshot(50L, 7_180, STARTED_AT)),
-                factory.loadTickSnapshot(List.of()).ratingMap());
-    }
-
-    @Test
-    @DisplayName("담당 선수 ID와 초기 평점 워터마크를 전달한다")
-    void suppliesInitialRatingWatermarks() {
-        BotContext context = factory.create(botConfig(null),
-                snapshot(STARTED_AT, List.of(), Map.of()));
-
-        assertEquals(EXTERNAL_PLAYER_ID, context.externalPlayerId());
-        assertEquals(7_500, context.buyWatermarkMilli());
-        assertEquals(6_000, context.sellWatermarkMilli());
-    }
-
-    @Test
-    @DisplayName("현재 평점은 다음 Context의 워터마크로 전진한다")
-    void suppliesPreviousRatingWatermarks() {
-        BotConfig botConfig = botConfig(null);
-        factory.create(botConfig, snapshot(STARTED_AT.plusSeconds(300), List.of(), rating("snapshot-1", 7_800)));
-        BotContext afterBuy = factory.create(
-                botConfig, snapshot(STARTED_AT.plusSeconds(300), List.of(), rating("snapshot-2", 5_500)));
-        BotContext afterSell = factory.create(
-                botConfig, snapshot(STARTED_AT.plusSeconds(300), List.of(), rating("snapshot-3", 7_900)));
-
-        assertEquals(7_800, afterBuy.buyWatermarkMilli());
-        assertEquals(7_800, afterBuy.sellWatermarkMilli());
-        assertEquals(7_800, afterSell.buyWatermarkMilli());
-        assertEquals(5_500, afterSell.sellWatermarkMilli());
+                factory.loadTickSnapshot(List.of(), clock.instant()).ratingMap());
     }
 
     @Test
@@ -641,7 +805,7 @@ class BotContextFactoryTest {
         when(eventRepository.findAll()).thenReturn(List.of(original, cancellation));
         stubWallet();
 
-        TickSnapshot loaded = factory.loadTickSnapshot(List.of(botConfig));
+        TickSnapshot loaded = factory.loadTickSnapshot(List.of(botConfig), clock.instant());
         BotContext context = factory.create(botConfig, new TickSnapshot(
                 STARTED_AT.plusSeconds(300),
                 loaded.assetMap(), loaded.referencePriceMap(), loaded.referencePriceHistoryMap(),

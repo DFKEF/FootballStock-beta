@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.bot.service;
 
+import com.dfkef.footballstock.bot.domain.BotStrategyType;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -23,7 +25,7 @@ import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.MemberRepository;
 import com.dfkef.footballstock.user.repository.WalletRepository;
 import com.dfkef.footballstock.bot.repository.MarketMakerStateRepository;
-import com.dfkef.footballstock.bot.strategy.MarketMakerLadderCalculator;
+import com.dfkef.footballstock.bot.strategy.MarketMakerOrderPlanCalculator;
 import com.dfkef.footballstock.bot.strategy.ValueForecastCalculator;
 import com.dfkef.footballstock.economy.dto.EntryLine;
 import java.lang.reflect.Field;
@@ -37,7 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
-class BotProvisioningServiceTest {
+class BotSetupServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-08-20T00:00:00Z");
     private static final long PLAYER_ID = 7L;
@@ -47,14 +49,14 @@ class BotProvisioningServiceTest {
     private final HoldingRepository holdingRepository = mock(HoldingRepository.class);
     private final BotConfigRepository botConfigRepository = mock(BotConfigRepository.class);
     private final AccountTransactionService accountTransactionService = mock(AccountTransactionService.class);
-    private final BotProvisioningService service = new BotProvisioningService(
+    private final BotSetupService service = new BotSetupService(
             memberRepository,
             walletRepository,
             holdingRepository,
             botConfigRepository,
             accountTransactionService,
             mock(MarketMakerStateRepository.class),
-            new MarketMakerLadderCalculator(),
+            new MarketMakerOrderPlanCalculator(),
             new ValueForecastCalculator(),
             Clock.fixed(NOW, ZoneOffset.UTC)
     );
@@ -74,7 +76,7 @@ class BotProvisioningServiceTest {
             return invocation.getArgument(0);
         }).when(memberRepository).saveAll(any());
 
-        service.provision(player, List.of());
+        service.setupBots(player, List.of());
 
         ArgumentCaptor<List<Wallet>> walletCaptor = ArgumentCaptor.forClass(List.class);
         ArgumentCaptor<List<Holding>> holdingCaptor = ArgumentCaptor.forClass(List.class);
@@ -110,7 +112,7 @@ class BotProvisioningServiceTest {
             return invocation.getArgument(0);
         }).when(memberRepository).saveAll(any());
 
-        service.provision(player, List.of());
+        service.setupBots(player, List.of());
 
         ArgumentCaptor<List<Member>> memberCaptor = ArgumentCaptor.forClass(List.class);
         verify(memberRepository).saveAll(memberCaptor.capture());
@@ -166,7 +168,7 @@ class BotProvisioningServiceTest {
         List<BotConfig> configs = configCaptor.getValue();
         assertEquals(41, configs.size());
         assertEquals(List.of("MM", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "VALUE", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "MOMENTUM", "PANIC", "PANIC", "PANIC", "PANIC", "PANIC", "PANIC", "PANIC", "PANIC", "PANIC", "PANIC"),
-                configs.stream().map(BotConfig::getStrategy).toList());
+                configs.stream().map(config -> config.getStrategy().name()).toList());
         assertTrue(configs.stream().allMatch(config -> config.getStatus() == BotLifecycleStatus.ACTIVE));
         assertTrue(configs.stream().allMatch(config -> config.getStatusChangedAt().equals(NOW)));
         assertEquals("{\"halfSpread\":0.006,\"quoteSize\":30,\"targetInventory\":1500,\"maxInventory\":3000,\"skewFactor\":0.02,\"maxAbsSkew\":0.02,\"latencySec\":0,\"i\":0}",
@@ -177,18 +179,18 @@ class BotProvisioningServiceTest {
                 configs.get(6).getParams());
         assertEquals("{\"alpha\":0.25,\"margin\":0.01,\"size\":0.20,\"latencySec\":30,\"newsFactorMilli\":{\"INJURY\":900,\"SUSPENSION\":950,\"RETURN\":1050},\"i\":15}",
                 configs.get(16).getParams());
-        assertEquals("{\"lookbackTicks\":2,\"threshold\":0.005,\"size\":0.08,\"latencySec\":5,\"i\":0}",
+        assertEquals("{\"horizon\":\"SHORT\",\"size\":0.08,\"latencySec\":5,\"i\":0}",
                 configs.get(17).getParams());
-        assertEquals("{\"lookbackTicks\":3,\"threshold\":0.010,\"size\":0.08,\"latencySec\":5,\"i\":13}",
+        assertEquals("{\"horizon\":\"LONG\",\"size\":0.08,\"latencySec\":5,\"i\":13}",
                 configs.get(30).getParams());
         assertEquals("{\"dumpRate\":0.05,\"dumpPortion\":0.30,\"buyPortion\":0.05,\"recovery\":0.05,\"latencySec\":10,\"i\":0}",
                 configs.get(31).getParams());
         assertEquals("{\"dumpRate\":0.05,\"dumpPortion\":0.50,\"buyPortion\":0.05,\"recovery\":0.05,\"latencySec\":10,\"i\":9}",
                 configs.get(40).getParams());
-        assertSequentialIndices(configs, "MM", 1);
-        assertSequentialIndices(configs, "VALUE", 16);
-        assertSequentialIndices(configs, "MOMENTUM", 14);
-        assertSequentialIndices(configs, "PANIC", 10);
+        assertSequentialIndices(configs, BotStrategyType.MM, 1);
+        assertSequentialIndices(configs, BotStrategyType.VALUE, 16);
+        assertSequentialIndices(configs, BotStrategyType.MOMENTUM, 14);
+        assertSequentialIndices(configs, BotStrategyType.PANIC, 10);
 
         ArgumentCaptor<List<EntryLine>> ledgerCaptor = ArgumentCaptor.forClass(List.class);
         verify(accountTransactionService, org.mockito.Mockito.times(4)).record(org.mockito.ArgumentMatchers.isNull(), ledgerCaptor.capture());
@@ -231,12 +233,12 @@ class BotProvisioningServiceTest {
         }
     }
 
-    private static void assertSequentialIndices(List<BotConfig> configs, String strategy, int count) {
+    private static void assertSequentialIndices(List<BotConfig> configs, BotStrategyType strategy, int count) {
         assertEquals(IntStream.range(0, count).boxed().toList(),
                 configs.stream()
-                        .filter(config -> config.getStrategy().equals(strategy))
+                        .filter(config -> config.getStrategy() == strategy)
                         .sorted(java.util.Comparator.comparing(config -> config.getMember().getId()))
-                        .map(BotProvisioningServiceTest::indexInParams)
+                        .map(BotSetupServiceTest::indexInParams)
                         .toList());
     }
 

@@ -1,0 +1,15 @@
+api-football:
+  base-url: http://127.0.0.1:1
+  key: test-api-key
+
+jwt:
+  secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+  access-expiration-seconds: 3600
+  refresh-expiration-seconds: 1209600
+
+file:
+  storage:
+    type: LOCAL
+    local-directory: ${java.io.tmpdir}/footballstock-test-uploads
+  profile-image:
+    public-base-url: http://localhost:8080

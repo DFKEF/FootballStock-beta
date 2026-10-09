@@ -144,7 +144,8 @@ class TransactionReplayVerifierTest {
         IntegrityReport report = verifier.verify();
 
         assertFalse(report.consistent());
-        assertFalse(report.mismatches().isEmpty());
+        assertEquals(1L, report.mismatchCounts().get(
+                com.dfkef.footballstock.economy.dto.IntegrityMismatchType.NEGATIVE_WALLET));
     }
 
     @Test
@@ -219,6 +220,8 @@ class TransactionReplayVerifierTest {
         when(repository.findAll()).thenReturn(stateComparisonHistory());
         when(walletRepository.findAll()).thenReturn(List.of(wallet(1L, 699L, 300L)));
         when(holdingRepository.findAll()).thenReturn(List.of(holding(1L, 10L, 3L, 2L)));
+        when(walletRepository.sumBotCashByStatus(com.dfkef.footballstock.bot.domain.BotLifecycleStatus.RETIRED))
+                .thenReturn(500L);
 
         IntegrityReport report = verifier.verify();
 
@@ -227,6 +230,10 @@ class TransactionReplayVerifierTest {
                 "wallet mismatch missing: " + report.mismatches());
         assertTrue(report.mismatches().stream().anyMatch(m -> m.contains("holding memberId=1 playerId=10")),
                 "holding mismatch missing: " + report.mismatches());
+        assertEquals(1L, report.mismatchCounts().get(com.dfkef.footballstock.economy.dto.IntegrityMismatchType.WALLET_STATE));
+        assertEquals(1L, report.mismatchCounts().get(com.dfkef.footballstock.economy.dto.IntegrityMismatchType.HOLDING_STATE));
+        assertEquals(2L, report.mismatchCounts().values().stream().mapToLong(Long::longValue).sum());
+        assertEquals(500L, report.retiredBotFrozenCashUnit());
     }
 
     @Test

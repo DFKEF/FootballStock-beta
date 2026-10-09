@@ -1,108 +1,195 @@
 package com.dfkef.footballstock.user.service;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
+import com.dfkef.footballstock.economy.domain.AccountType;
+import com.dfkef.footballstock.economy.domain.TransactionReason;
+import com.dfkef.footballstock.economy.dto.EntryLine;
+import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
+import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import com.dfkef.footballstock.global.common.MarketConfigService;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.market.service.PortfolioValuationService;
+import com.dfkef.footballstock.user.domain.Member;
+import com.dfkef.footballstock.user.domain.Role;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.dto.WalletResponse;
+import com.dfkef.footballstock.user.repository.MemberRepository;
 import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 
-/**
- * {@link WalletService#getWallet(long)} 조회 스펙 테스트.
- * <p>
- * 검증 규칙: 지갑 조회 시 내부 unit을 pt로 변환해 응답한다 (D22 — 1pt = 1,000 unit,
- * 변환은 {@code Money.unitToPtFloor}, 1pt 미만은 내림).
- * <p>
- * <b>추가할 케이스 (현재 시그니처로 불가능 — 의존성 주입 후 작성):</b>
- * <ul>
- *   <li>{@code claimDailyBonus} 전체 (D15/D25/D42, SCENARIOS S9) — 현재 생성자에
- *       {@code MemberRepository}·{@code AccountTransactionService}·시가 조회 의존성이
- *       없어 준비(given) 자체가 불가능하다:
- *       <ul>
- *         <li>role=BOT이면 자격 검사 이전에 거부 (D42)</li>
- *         <li>총자산 = (balance + lockedBalance) + Σ(quantity + lockedQuantity) × 최근 체결가
- *             — 예약분 포함 (예약으로 가난한 척 → 보너스 → 취소 악용 차단)</li>
- *         <li>총자산 20,000pt 이상이면 {@code BONUS_NOT_ELIGIBLE}</li>
- *         <li>하루 1회 — 같은 날 재요청 시 {@code BONUS_NOT_ELIGIBLE} (주입된 Clock 기준)</li>
- *         <li>충족 시 20,000pt까지 <b>부족분만</b> 충전 (예: 총자산 12,000pt → +8,000pt,
- *             +20,000pt가 아니다 — S9)</li>
- *         <li>지급은 잔액 직접 세팅이 아니라
- *             {@code AccountTransactionService.record(reason=DAILY_BONUS, BONUS_POOL → USER)}
- *             호출로 기록 (mock verify)</li>
- *       </ul>
- *   </li>
- *   <li>지갑이 없는 회원 ID 조회 — 실패 정책 미확정</li>
- * </ul>
- */
+/** 표시 단위 경계와 보너스 자격·부족분·UTC 지급일 계약을 검증한다. DB 원자성은 통합 테스트가 담당한다. */
 class WalletServiceTest {
 
-    /** 시간 규칙(§6.4/§3.5): 테스트는 항상 고정 시계를 주입한다. */
     private static final Instant NOW = Instant.parse("2026-07-23T09:00:00Z");
-
     private final WalletRepository walletRepository = mock(WalletRepository.class);
-    private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-    private final WalletService service = new WalletService(walletRepository, clock);
+    private final MemberRepository members = mock(MemberRepository.class);
+    private final PortfolioValuationService valuation = mock(PortfolioValuationService.class);
+    private final MarketConfigService config = mock(MarketConfigService.class);
+    private final AccountTransactionRepository transactions = mock(AccountTransactionRepository.class);
+    private final AccountTransactionService ledger = mock(AccountTransactionService.class);
+    private final Member member = new Member("user@example.com", "hashed", "user", Role.USER, NOW);
+    private final Wallet wallet = Wallet.createEmpty(1L);
+    private final WalletService service = serviceAt(NOW, ZoneOffset.UTC);
 
-    /**
-     * Wallet은 보호 생성자만 있어(엔티티 규칙 §3.3) 테스트에서는 getter를 스텁한 목으로 만든다.
-     * 조회 경로가 락 유무 중 무엇을 쓰든 같은 지갑이 나오도록 둘 다 스텁한다.
-     */
-    private void givenWallet(long memberId, long balanceUnit, long lockedBalanceUnit) {
-        Wallet wallet = mock(Wallet.class);
-        when(wallet.getBalance()).thenReturn(balanceUnit);
-        when(wallet.getLockedBalance()).thenReturn(lockedBalanceUnit);
-        when(walletRepository.findById(memberId)).thenReturn(Optional.of(wallet));
-        when(walletRepository.findWithLockByMemberId(memberId)).thenReturn(Optional.of(wallet));
-    }
+    @ParameterizedTest
+    @CsvSource({
+            "0, 0, 0, 0",
+            "999, 999, 0, 0",
+            "1000, 1001, 1, 1",
+            "1001, 1999, 1, 1",
+            "123456789, 2500500, 123456, 2500",
+            "100000000, 0, 100000, 0"
+    })
+    void getWalletConvertsUnitToPtFloor(long balanceUnit, long lockedBalanceUnit,
+                                       long expectedBalancePt, long expectedLockedPt) {
+        Wallet queriedWallet = mock(Wallet.class);
+        when(queriedWallet.getBalance()).thenReturn(balanceUnit);
+        when(queriedWallet.getLockedBalance()).thenReturn(lockedBalanceUnit);
+        when(walletRepository.findById(1L)).thenReturn(Optional.of(queriedWallet));
 
-    @Test
-    @DisplayName("잔액 조회: 내부 unit을 pt로 내림 변환해 응답한다 (D22)")
-    void getWalletConvertsUnitToPtFloor() {
-        // given — 잔액 123,456,789 unit, 예약액 2,500,500 unit
-        givenWallet(1L, 123_456_789L, 2_500_500L);
-
-        // when
         WalletResponse response = service.getWallet(1L);
 
-        // then
-        // 123,456,789 unit ÷ 1,000 = 123,456.789 → 내림 123,456 pt
-        assertEquals(123_456L, response.balancePt());
-        // 2,500,500 unit ÷ 1,000 = 2,500.5 → 내림 2,500 pt
-        assertEquals(2_500L, response.lockedBalancePt());
+        assertEquals(expectedBalancePt, response.balancePt());
+        assertEquals(expectedLockedPt, response.lockedBalancePt());
+        verify(walletRepository, never()).findWithLockByMemberId(anyLong());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, 20000000", "12000000, 8000000", "19999999, 1"})
+    void paysOnlyExactAssetShortfall(long totalAssetUnit, long expectedBonusUnit) {
+        givenEligibleMember(totalAssetUnit);
+        when(config.getDailyBonusThresholdPt()).thenReturn(20_000L);
+        when(valuation.totalAssetUnit(1L)).thenReturn(totalAssetUnit);
+        long lockedUnit = Math.min(2_000_000L, totalAssetUnit);
+        if (lockedUnit > 0L) {
+            wallet.reserve(lockedUnit);
+        }
+
+        service.claimDailyBonus(1L);
+
+        assertEquals(totalAssetUnit - lockedUnit + expectedBonusUnit, wallet.getBalance());
+        assertEquals(lockedUnit, wallet.getLockedBalance());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EntryLine>> captor = ArgumentCaptor.forClass(List.class);
+        verify(ledger).record(isNull(), captor.capture());
+        List<EntryLine> lines = captor.getValue();
+        assertEquals(2, lines.size());
+        assertTrue(lines.stream().allMatch(line -> line.reason() == TransactionReason.DAILY_BONUS
+                && line.player() == null && line.shareDelta() == 0L));
+        assertEquals(0L, lines.stream().mapToLong(EntryLine::cashDelta).sum());
+        EntryLine bonusPool = lines.stream().filter(line -> line.accountType() == AccountType.BONUS_POOL)
+                .findFirst().orElseThrow();
+        assertNull(bonusPool.member());
+        assertEquals(-expectedBonusUnit, bonusPool.cashDelta());
+        EntryLine user = lines.stream().filter(line -> line.accountType() == AccountType.USER)
+                .findFirst().orElseThrow();
+        assertSame(member, user.member());
+        assertEquals(expectedBonusUnit, user.cashDelta());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Role.class, names = {"BOT", "ADMIN"})
+    void nonUserCannotClaimBonus(Role role) {
+        givenEligibleMember(12_000_000L);
+        when(members.findWithLockById(1L)).thenReturn(Optional.of(
+                new Member("other@example.com", "hash", "other", role, NOW)));
+
+        assertBonusRejected(service);
+        assertEquals(12_000_000L, wallet.getBalance());
+        verifyNoInteractions(transactions, valuation, config, ledger);
     }
 
     @Test
-    @DisplayName("시드머니 정합: 100,000pt = 100,000,000 unit이 정확히 100,000pt로 표시된다 (§3.1)")
-    void seedMoneyRoundTrips() {
-        // given — 가입 직후 시드머니 100,000pt = 100,000 × 1,000 = 100,000,000 unit
-        givenWallet(2L, 100_000_000L, 0L);
+    void withdrawnUserCannotClaimBonus() {
+        givenEligibleMember(12_000_000L);
+        when(members.isWithdrawnWithLock(1L)).thenReturn(true);
 
-        // when
-        WalletResponse response = service.getWallet(2L);
+        assertBonusRejected(service);
+        assertEquals(12_000_000L, wallet.getBalance());
+        verifyNoInteractions(transactions, valuation, config, ledger);
+    }
 
-        // then — unit ↔ pt 왕복에서 값이 변하면 안 된다
-        assertEquals(100_000L, response.balancePt());
-        assertEquals(0L, response.lockedBalancePt());
+    @ParameterizedTest
+    @CsvSource({"20000000", "20000001"})
+    void totalAssetsAtOrAboveThresholdCannotClaim(long totalAssetUnit) {
+        givenEligibleMember(12_000_000L);
+        when(config.getDailyBonusThresholdPt()).thenReturn(20_000L);
+        when(valuation.totalAssetUnit(1L)).thenReturn(totalAssetUnit);
+
+        assertBonusRejected(service);
+        assertEquals(12_000_000L, wallet.getBalance());
+        verifyNoInteractions(ledger);
     }
 
     @Test
-    @DisplayName("1pt 미만 잔액: 999 unit은 0pt — 반올림이 아니라 내림이다")
-    void subPtBalanceFloorsToZero() {
-        // given — 배당 잔차 등으로 1pt 미만 unit만 남은 지갑
-        givenWallet(3L, 999L, 999L);
+    void lockedCashDoesNotMakeMemberEligible() {
+        givenEligibleMember(20_000_000L);
+        wallet.reserve(19_000_000L);
+        when(config.getDailyBonusThresholdPt()).thenReturn(20_000L);
+        when(valuation.totalAssetUnit(1L)).thenReturn(wallet.getBalance() + wallet.getLockedBalance());
 
-        // when
-        WalletResponse response = service.getWallet(3L);
+        assertBonusRejected(service);
+        assertEquals(1_000_000L, wallet.getBalance());
+        assertEquals(19_000_000L, wallet.getLockedBalance());
+        verifyNoInteractions(ledger);
+    }
 
-        // then — 999 ÷ 1,000 = 0.999 → 내림 0. 반올림(1pt)로 표시하면 없는 돈을 보여주는 것
-        assertEquals(0L, response.balancePt());
-        assertEquals(0L, response.lockedBalancePt());
+    @ParameterizedTest
+    @CsvSource({
+            "2026-07-23T23:59:59Z, 2026-07-23T00:00:00Z, 2026-07-24T00:00:00Z",
+            "2026-07-24T00:00:00Z, 2026-07-24T00:00:00Z, 2026-07-25T00:00:00Z"
+    })
+    void duplicateBonusUsesUtcDayRegardlessOfClockZone(String instant, String from, String to) {
+        givenEligibleMember(12_000_000L);
+        Instant fromInclusive = Instant.parse(from);
+        Instant toExclusive = Instant.parse(to);
+        when(transactions.existsByMemberIdAndReasonAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+                1L, TransactionReason.DAILY_BONUS, fromInclusive, toExclusive)).thenReturn(true);
+
+        assertBonusRejected(serviceAt(Instant.parse(instant), ZoneId.of("Asia/Seoul")));
+
+        verify(transactions).existsByMemberIdAndReasonAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+                1L, TransactionReason.DAILY_BONUS, fromInclusive, toExclusive);
+        assertEquals(12_000_000L, wallet.getBalance());
+        verifyNoInteractions(valuation, config, ledger);
+    }
+
+    @Test
+    void missingWalletFailsBeforeMemberLookup() {
+        BusinessException exception = assertThrows(BusinessException.class, () -> service.claimDailyBonus(1L));
+        assertEquals(ErrorCode.MEMBER_NOT_FOUND, exception.getErrorCode());
+        verifyNoInteractions(members, ledger);
+    }
+
+    private WalletService serviceAt(Instant instant, ZoneId zone) {
+        return new WalletService(walletRepository, null, Clock.fixed(instant, zone),
+                members, valuation, config, transactions, ledger);
+    }
+
+    private void givenEligibleMember(long balanceUnit) {
+        if (balanceUnit > 0L) {
+            wallet.deposit(balanceUnit);
+        }
+        when(walletRepository.findWithLockByMemberId(1L)).thenReturn(Optional.of(wallet));
+        when(members.findWithLockById(1L)).thenReturn(Optional.of(member));
+    }
+
+    private void assertBonusRejected(WalletService bonusService) {
+        BusinessException exception = assertThrows(BusinessException.class, () -> bonusService.claimDailyBonus(1L));
+        assertEquals(ErrorCode.BONUS_NOT_ELIGIBLE, exception.getErrorCode());
     }
 }

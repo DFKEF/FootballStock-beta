@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.dto.BotContext;
 import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.economy.service.DividendService;
@@ -121,7 +122,10 @@ class ManualProviderNewsTest {
 
         EventIngestService eventIngestService = new EventIngestService(
                 eventRepository, fixtureRepository, playerRepository,
-                mock(FixtureRosterService.class), dividendService, clock);
+                mock(FixtureRosterService.class), dividendService,
+                org.mockito.Mockito.mock(com.dfkef.footballstock.economy.repository.DividendEntitlementRepository.class),
+                org.mockito.Mockito.mock(com.dfkef.footballstock.user.service.NotificationService.class), clock);
+        BotInputLifecycle lifecycle = new BotInputLifecycle(mock(com.dfkef.footballstock.bot.repository.BotInputObservationRepository.class), clock);
         BotContextFactory contextFactory = new BotContextFactory(
                 eventRepository,
                 dividendPayoutRepository,
@@ -131,9 +135,14 @@ class ManualProviderNewsTest {
                 marketConfigService,
                 new BotExpectationCalculator(),
                 new ObjectMapper(),
-                clock
-        );
-        contextFactory.initialize();
+                lifecycle,
+                mock(com.dfkef.footballstock.bot.repository.BotOrderSignalRepository.class),
+                mock(com.dfkef.footballstock.bot.repository.MomentumBotStateRepository.class),
+                mock(com.dfkef.footballstock.bot.repository.PanicBotStateRepository.class),
+                mock(com.dfkef.footballstock.bot.repository.BotInputObservationRepository.class),
+                mock(com.dfkef.footballstock.market.repository.OrderRepository.class),
+                mock(com.dfkef.footballstock.market.repository.PriceCandleRepository.class));
+        lifecycle.initialize();
         ManualProvider provider = new ManualProvider(eventIngestService);
 
         provider.submitNews(276L, new NormalizedEvent(
@@ -150,9 +159,9 @@ class ManualProviderNewsTest {
         ReflectionTestUtils.setField(savedNews, "id", 75L);
         when(eventRepository.findAll()).thenReturn(List.of(savedNews));
 
-        TickSnapshot firstSnapshot = contextFactory.loadTickSnapshot(List.of(botConfig));
+        TickSnapshot firstSnapshot = contextFactory.loadTickSnapshot(List.of(botConfig), clock.instant());
         BotContext firstContext = contextFactory.create(botConfig, firstSnapshot);
-        TickSnapshot secondSnapshot = contextFactory.loadTickSnapshot(List.of(botConfig));
+        TickSnapshot secondSnapshot = contextFactory.loadTickSnapshot(List.of(botConfig), clock.instant());
         BotContext secondContext = contextFactory.create(botConfig, secondSnapshot);
 
         assertEquals(1, firstContext.visibleEvents().size());

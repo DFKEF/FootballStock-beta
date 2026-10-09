@@ -12,11 +12,14 @@ import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.market.domain.Order;
 import com.dfkef.footballstock.market.domain.OrderSide;
+import com.dfkef.footballstock.market.domain.OrderStatus;
 import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.user.domain.Member;
+import com.dfkef.footballstock.user.service.NotificationService;
+import com.dfkef.footballstock.user.dto.NotificationCreateData;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -35,18 +38,18 @@ class MatchingEngineTest {
     private final OrderRepository orderRepository = mock(OrderRepository.class);
     private final TradeRepository tradeRepository = mock(TradeRepository.class);
     private final TradeSettler tradeSettler = mock(TradeSettler.class);
+    private final NotificationService notificationService = mock(NotificationService.class);
     private final MatchingEngine engine = new MatchingEngine(
             orderRepository,
             tradeRepository,
             tradeSettler,
-            Clock.fixed(NOW, ZoneOffset.UTC)
+            Clock.fixed(NOW, ZoneOffset.UTC), event -> { }, notificationService
     );
 
     @Test
     @DisplayName("반대편 주문이 없으면 체결 없이 빈 목록을 반환한다")
     void emptyBookProducesNoTrades() {
         Order incoming = order(10L, 100L, OrderSide.BUY, 5_030L, 10L);
-        when(incoming.getRemainingQuantity()).thenReturn(10L);
         when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, OrderSide.SELL.name(), 5_030L))
                 .thenReturn(Optional.empty());
 
@@ -64,7 +67,6 @@ class MatchingEngineTest {
     void buyIncomingUsesSellMakerPrice() {
         Order incoming = order(10L, 100L, OrderSide.BUY, 5_030L, 10L);
         Order bestSell = order(20L, 200L, OrderSide.SELL, 5_000L, 4L);
-        when(incoming.getRemainingQuantity()).thenReturn(10L, 10L, 6L);
         when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, OrderSide.SELL.name(), 5_030L))
                 .thenReturn(Optional.of(bestSell))
                 .thenReturn(Optional.empty());
@@ -88,8 +90,14 @@ class MatchingEngineTest {
         assertEquals(4L, trade.getQuantity());
         assertEquals(NOW, trade.getExecutedAt());
         verify(tradeSettler).settle(savedTrade, incoming, bestSell, 5_000L, 4L);
-        verify(incoming).fill(4L, NOW);
-        verify(bestSell).fill(4L, NOW);
+        assertEquals(6L, incoming.getRemainingQuantity());
+        assertEquals(OrderStatus.PARTIALLY_FILLED, incoming.getStatus());
+        assertEquals(0L, bestSell.getRemainingQuantity());
+        assertEquals(OrderStatus.FILLED, bestSell.getStatus());
+        ArgumentCaptor<NotificationCreateData> notices = ArgumentCaptor.forClass(NotificationCreateData.class);
+        verify(notificationService, times(2)).createNotification(notices.capture());
+        assertEquals("101", notices.getAllValues().getFirst().sourceKey());
+        assertEquals(20_000_000L, notices.getAllValues().getFirst().amountUnit());
     }
 
     @Test
@@ -97,7 +105,6 @@ class MatchingEngineTest {
     void incomingQuantityCanBeSmallerThanMakerQuantity() {
         Order incoming = order(10L, 100L, OrderSide.BUY, 5_030L, 4L);
         Order bestSell = order(20L, 200L, OrderSide.SELL, 5_000L, 10L);
-        when(incoming.getRemainingQuantity()).thenReturn(4L, 4L, 0L);
         when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, OrderSide.SELL.name(), 5_030L))
                 .thenReturn(Optional.of(bestSell));
 
@@ -112,8 +119,10 @@ class MatchingEngineTest {
         verify(tradeRepository).save(captor.capture());
         assertEquals(4L, captor.getValue().getQuantity());
         verify(tradeSettler).settle(savedTrade, incoming, bestSell, 5_000L, 4L);
-        verify(incoming).fill(4L, NOW);
-        verify(bestSell).fill(4L, NOW);
+        assertEquals(0L, incoming.getRemainingQuantity());
+        assertEquals(OrderStatus.FILLED, incoming.getStatus());
+        assertEquals(6L, bestSell.getRemainingQuantity());
+        assertEquals(OrderStatus.PARTIALLY_FILLED, bestSell.getStatus());
         verify(orderRepository).findBestCounterOrderForUpdate(
                 PLAYER_ID, OrderSide.SELL.name(), 5_030L);
     }
@@ -123,7 +132,6 @@ class MatchingEngineTest {
     void sellIncomingMapsBuyAndSellCorrectly() {
         Order incoming = order(30L, 300L, OrderSide.SELL, 4_900L, 10L);
         Order bestBuy = order(40L, 400L, OrderSide.BUY, 5_000L, 10L);
-        when(incoming.getRemainingQuantity()).thenReturn(10L, 10L, 0L);
         when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, OrderSide.BUY.name(), 4_900L))
                 .thenReturn(Optional.of(bestBuy));
 
@@ -142,6 +150,10 @@ class MatchingEngineTest {
         assertEquals(300L, trade.getSellerId());
         assertEquals(5_000L, trade.getPrice());
         verify(tradeSettler).settle(savedTrade, bestBuy, incoming, 5_000L, 10L);
+        assertEquals(OrderStatus.FILLED, incoming.getStatus());
+        assertEquals(OrderStatus.FILLED, bestBuy.getStatus());
+        assertEquals(0L, incoming.getRemainingQuantity());
+        assertEquals(0L, bestBuy.getRemainingQuantity());
     }
 
     @Test
@@ -150,7 +162,6 @@ class MatchingEngineTest {
         Order incoming = order(10L, 100L, OrderSide.BUY, 5_030L, 10L);
         Order firstSell = order(20L, 200L, OrderSide.SELL, 5_000L, 4L);
         Order secondSell = order(21L, 201L, OrderSide.SELL, 5_010L, 6L);
-        when(incoming.getRemainingQuantity()).thenReturn(10L, 10L, 6L, 6L, 0L);
         when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, OrderSide.SELL.name(), 5_030L))
                 .thenReturn(Optional.of(firstSell))
                 .thenReturn(Optional.of(secondSell));
@@ -167,8 +178,12 @@ class MatchingEngineTest {
         verify(tradeRepository, times(2)).save(any(Trade.class));
         verify(tradeSettler).settle(firstTrade, incoming, firstSell, 5_000L, 4L);
         verify(tradeSettler).settle(secondTrade, incoming, secondSell, 5_010L, 6L);
-        verify(incoming).fill(4L, NOW);
-        verify(incoming).fill(6L, NOW);
+        assertEquals(0L, incoming.getRemainingQuantity());
+        assertEquals(OrderStatus.FILLED, incoming.getStatus());
+        assertEquals(0L, firstSell.getRemainingQuantity());
+        assertEquals(0L, secondSell.getRemainingQuantity());
+        assertEquals(OrderStatus.FILLED, firstSell.getStatus());
+        assertEquals(OrderStatus.FILLED, secondSell.getStatus());
     }
 
     private Order order(long orderId, long memberId, OrderSide side, long price, long remainingQuantity) {
@@ -177,13 +192,10 @@ class MatchingEngineTest {
         Member member = mock(Member.class);
         when(member.getId()).thenReturn(memberId);
 
-        Order order = mock(Order.class);
-        when(order.getId()).thenReturn(orderId);
-        when(order.getPlayer()).thenReturn(player);
-        when(order.getMember()).thenReturn(member);
-        when(order.getSide()).thenReturn(side);
-        when(order.getPrice()).thenReturn(price);
-        when(order.getRemainingQuantity()).thenReturn(remainingQuantity);
+        Order order = Order.builder().member(member).player(player).orderSide(side)
+                .price(price).quantity(remainingQuantity).remainingQuantity(remainingQuantity)
+                .status(OrderStatus.NEW).feeRateSnapshotBp(25).createdAt(NOW).updatedAt(NOW).build();
+        org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
         return order;
     }
 }

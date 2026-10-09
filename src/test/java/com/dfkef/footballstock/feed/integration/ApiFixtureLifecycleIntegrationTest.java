@@ -1,6 +1,8 @@
 package com.dfkef.footballstock.feed.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -11,7 +13,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.economy.service.DividendService;
 import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
 import com.dfkef.footballstock.feed.domain.Fixture;
@@ -21,6 +23,8 @@ import com.dfkef.footballstock.feed.dto.ApiFootballFixtureRegisterRequest;
 import com.dfkef.footballstock.feed.dto.ApiFootballFixtureRegisterRequest.PlayerSelection;
 import com.dfkef.footballstock.feed.provider.ApiFootballEventProvider;
 import com.dfkef.footballstock.feed.provider.ApiFootballFixtureProvider;
+import com.dfkef.footballstock.player.provider.ApiFootballListingDataProvider;
+import com.dfkef.footballstock.player.provider.dto.ListingData.CurrentClubSnapshot;
 import com.dfkef.footballstock.feed.provider.ApiFootballMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.FixtureOddsProvider;
 import com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.FixtureSnapshot;
@@ -48,6 +52,7 @@ import com.dfkef.footballstock.player.repository.PlayerMatchStatRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -72,12 +77,19 @@ import tools.jackson.databind.ObjectMapper;
 
 /** M8b — 관리자 API 경기 등록부터 라이브·종료·최종 확인까지의 저장소 연결 검증. */
 @DataJpaTest
+@org.springframework.test.context.ActiveProfiles("test")
+@org.springframework.context.annotation.Import({ApiFixtureLifecycleIntegrationTest.FinalCheckConfig.class,
+        DividendService.class, com.dfkef.footballstock.economy.service.AccountTransactionService.class,
+        com.dfkef.footballstock.player.service.StatScoreCalculator.class, FixtureSettlementService.class,
+        FixtureRosterService.class, StatIngestService.class, EventIngestService.class, ApiFootballEventProvider.class})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Testcontainers
 class ApiFixtureLifecycleIntegrationTest {
 
     private static final Instant NOW = Instant.parse("2026-09-08T12:00:00Z");
     private static final long EXTERNAL_PLAYER_ID = 276L;
+    private static final String SCHEDULED_PROCESSOR_BEAN_NAME =
+            org.springframework.scheduling.config.TaskManagementConfigUtils.SCHEDULED_ANNOTATION_PROCESSOR_BEAN_NAME;
 
     @Container
     @ServiceConnection
@@ -106,6 +118,27 @@ class ApiFixtureLifecycleIntegrationTest {
     @Autowired
     private PlatformTransactionManager transactionManager;
 
+    @Autowired
+    private org.springframework.context.ApplicationContext applicationContext;
+
+    @Autowired
+    private FixtureSettlementService connectedSettlementService;
+
+    @Autowired
+    private DividendService connectedDividendService;
+
+    @Autowired
+    private ApiFootballFixtureProvider connectedFixtureProvider;
+
+    @Autowired
+    private ApiFootballMatchStatProvider connectedStatProvider;
+
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.dfkef.footballstock.user.service.NotificationService notificationService;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
@@ -113,7 +146,7 @@ class ApiFixtureLifecycleIntegrationTest {
     private ApiFootballMatchStatProvider matchStatProvider;
     private FixtureOddsProvider oddsProvider;
     private DividendService dividendService;
-    private BotContextFactory botContextFactory;
+    private BotInputLifecycle botInputLifecycle;
     private ApplicationEventPublisher eventPublisher;
     private FixtureRosterService rosterService;
     private FixtureSaveService fixtureSaveService;
@@ -124,11 +157,13 @@ class ApiFixtureLifecycleIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        // 직접 폴링·정산하는 테스트에 백그라운드 @Scheduled 호출이 섞이지 않아야 한다.
+        assertFalse(applicationContext.containsBean(SCHEDULED_PROCESSOR_BEAN_NAME));
         fixtureProvider = mock(ApiFootballFixtureProvider.class);
         matchStatProvider = mock(ApiFootballMatchStatProvider.class);
         oddsProvider = mock(FixtureOddsProvider.class);
         dividendService = mock(DividendService.class);
-        botContextFactory = mock(BotContextFactory.class);
+        botInputLifecycle = mock(BotInputLifecycle.class);
         eventPublisher = mock(ApplicationEventPublisher.class);
         FeedAdminAlertService adminAlertService = mock(FeedAdminAlertService.class);
         TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
@@ -141,15 +176,24 @@ class ApiFixtureLifecycleIntegrationTest {
                 matchStatRepository, playerRepository, rosterService);
         EventIngestService eventIngestService = new EventIngestService(
                 eventRepository, fixtureRepository, playerRepository,
-                rosterService, dividendService, clock);
+                rosterService, dividendService,
+                org.mockito.Mockito.mock(com.dfkef.footballstock.economy.repository.DividendEntitlementRepository.class),
+                org.mockito.Mockito.mock(com.dfkef.footballstock.user.service.NotificationService.class), clock);
         eventProvider = new ApiFootballEventProvider(eventRepository, eventIngestService);
+        ApiFootballListingDataProvider listingDataProvider = mock(ApiFootballListingDataProvider.class);
+        when(listingDataProvider.loadCurrentClubSnapshot()).thenReturn(
+                new CurrentClubSnapshot(LocalDate.of(2026, 7, 24), Map.of(39L, 3)));
+        when(listingDataProvider.fetchCurrentClub(anyLong(), any(), any()))
+                .thenThrow(new IllegalStateException("Current club cannot be confirmed"));
         syncService = new APIbasedSyncService(
                 fixtureRepository,
                 fixtureSaveService,
                 playerRepository,
+                mock(com.dfkef.footballstock.player.repository.TeamRepository.class),
                 competitionClassificationRepository,
                 rosterService,
                 fixtureProvider,
+                listingDataProvider,
                 List.of(oddsProvider),
                 adminAlertService,
                 eventPublisher,
@@ -165,7 +209,7 @@ class ApiFixtureLifecycleIntegrationTest {
                 eventProvider,
                 eventIngestService,
                 statIngestService,
-                botContextFactory,
+                botInputLifecycle,
                 syncService,
                 adminAlertService,
                 eventPublisher,
@@ -191,7 +235,6 @@ class ApiFixtureLifecycleIntegrationTest {
                 externalFixtureId,
                 new PlayerSelection(EXTERNAL_PLAYER_ID, MatchSide.HOME)));
 
-        when(fixtureProvider.fetchCandidateTeams(EXTERNAL_PLAYER_ID)).thenReturn(List.of());
         when(oddsProvider.fetchPreKickoff(any(Fixture.class)))
                 .thenReturn(Optional.of(new OddsQuote(2_000L, 3_500L, 4_000L)));
         when(oddsProvider.providerKey()).thenReturn("API_FOOTBALL");
@@ -235,7 +278,7 @@ class ApiFixtureLifecycleIntegrationTest {
                 fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
         assertEquals(1L, eventRepository.count());
         assertEquals(player.getId(), eventRepository.findAll().getFirst().getPlayer().getId());
-        verify(botContextFactory, times(2)).updateRating(
+        verify(botInputLifecycle, times(2)).updateRating(
                 eq(fixtureId), eq(EXTERNAL_PLAYER_ID), eq(50L), eq(7_400),
                 any(String.class), eq(NOW));
         verify(dividendService, never()).onFullTime(anyLong(), anyLong());
@@ -268,7 +311,7 @@ class ApiFixtureLifecycleIntegrationTest {
         assertEquals(MatchSide.AWAY, firstSavedStat.getTeamSide());
         assertEquals(1L, eventRepository.count());
         verify(dividendService).onFullTime(fixtureId, player.getId());
-        verify(botContextFactory).markFixtureClosing(fixtureId, NOW);
+        verify(botInputLifecycle).markFixtureClosing(fixtureId, NOW);
 
         FixtureSettlementService settlementService = settlementService();
         Set<Long> settleable = settlementService.finalCheck(List.of(fixtureId));
@@ -281,6 +324,115 @@ class ApiFixtureLifecycleIntegrationTest {
         assertEquals(FixtureStatus.SETTLED,
                 fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
         verify(dividendService).settle(fixtureId, player.getId());
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void failedApiFinalCheckPaysNothingThenRetriesThroughRealDividendTransaction() {
+        assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(connectedSettlementService));
+        assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(connectedDividendService));
+        Player player = savePlayer(776L, 50L, "Final check player");
+        Fixture fixture = Fixture.builder()
+                .provider("API_FOOTBALL").externalFixtureId("connected-final")
+                .competition("Premier League").homeTeam("Home").awayTeam("Away")
+                .homeExternalTeamId(50L).awayExternalTeamId(42L)
+                .kickoffAt(NOW.minusSeconds(90_000)).status(FixtureStatus.LIVE).build();
+        fixture.snapshotOdds(2_000L, 3_500L, 4_000L, 1_000L, 1_000L, "API_FOOTBALL", NOW.minusSeconds(90_000));
+        fixture.finish(NOW.minusSeconds(86_401));
+        fixtureRepository.saveAndFlush(fixture);
+        long fixtureId = fixture.getId();
+        long memberId = 7_700L;
+        try {
+            listedPlayerRepository.saveAndFlush(FixtureListedPlayer.builder()
+                    .fixtureId(fixtureId).playerId(player.getId()).teamSide(MatchSide.HOME).externalTeamId(50L).build());
+            jdbcTemplate.update("""
+                    INSERT INTO member(id,email,password_hash,nickname,role,created_at)
+                    VALUES (?,'final@test.local','hash','final-check','USER',?)
+                    """, memberId, java.sql.Timestamp.from(NOW));
+            jdbcTemplate.update("INSERT INTO wallet(member_id,balance,locked_balance,version) VALUES (?,0,0,0)", memberId);
+            jdbcTemplate.update("""
+                    INSERT INTO holding(member_id,player_id,quantity,locked_quantity,total_cost,version)
+                    VALUES (?,?,7,3,0,0)
+                    """, memberId, player.getId());
+            matchStatRepository.saveAndFlush(PlayerMatchStat.builder().fixtureId(fixtureId).playerId(player.getId())
+                    .minutes(90).goals(0).assists(0).ratingMilli(6_500).redCards(0).teamSide(MatchSide.HOME).build());
+            connectedDividendService.onFullTime(fixtureId, player.getId());
+            jdbcTemplate.update("UPDATE holding SET quantity=2,locked_quantity=0 WHERE member_id=? AND player_id=?",
+                    memberId, player.getId());
+
+            // 최종 API 실패는 FT 스탯과 보유량을 보존하고 지급하지 않는다.
+            when(connectedFixtureProvider.fetchByIds(List.of("connected-final")))
+                    .thenThrow(new IllegalStateException("API final check unavailable"));
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                    () -> connectedSettlementService.finalCheck(List.of(fixtureId)));
+            assertEquals("API final check unavailable", failure.getMessage());
+            assertEquals(FixtureStatus.FINISHED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+            assertEquals(6_500, matchStatRepository.findByFixtureIdAndPlayerId(fixtureId, player.getId()).orElseThrow().getRatingMilli());
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
+
+            // 장애 해제 후 최종 스탯으로 실제 배당·원장이 한 번만 커밋된다.
+            var emptyEvents = objectMapper.readTree("[]");
+            var response = new FixtureSnapshot("connected-final", 39L, "Premier League", 50L, "Home", 42L, "Away",
+                    fixture.getKickoffAt(), FixtureStatus.FINISHED, emptyEvents, emptyEvents);
+            org.mockito.Mockito.doReturn(Map.of("connected-final", response))
+                    .when(connectedFixtureProvider).fetchByIds(List.of("connected-final"));
+            when(connectedStatProvider.normalize(any(Fixture.class), any(JsonNode.class))).thenReturn(List.of(
+                    new StatLine(776L, 50L, 90, 0, 0, 6_600, 0, MatchSide.HOME)));
+            assertEquals(Set.of(fixtureId), connectedSettlementService.finalCheck(List.of(fixtureId)));
+            connectedSettlementService.settleFixture(fixtureId);
+            connectedSettlementService.settleFixture(fixtureId);
+            assertEquals(FixtureStatus.SETTLED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+            assertEquals(48_000L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
+            assertEquals(10L, jdbcTemplate.queryForObject("SELECT quantity_at_ft FROM dividend_entitlement WHERE fixture_id=? AND member_id=?",
+                    Long.class, fixtureId, memberId));
+            assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT SUM(cash_delta) FROM account_transaction WHERE reason='DIVIDEND'", Long.class));
+            assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(DISTINCT group_id) FROM account_transaction WHERE reason='DIVIDEND'", Long.class));
+        } finally {
+            jdbcTemplate.execute("TRUNCATE TABLE account_transaction");
+            jdbcTemplate.update("DELETE FROM dividend_payout WHERE fixture_id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM dividend_entitlement WHERE fixture_id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM player_match_event WHERE fixture_id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM player_match_stat WHERE fixture_id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM fixture_listed_player WHERE fixture_id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM fixture WHERE id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM holding WHERE member_id=?", memberId);
+            jdbcTemplate.update("DELETE FROM wallet WHERE member_id=?", memberId);
+            jdbcTemplate.update("DELETE FROM member WHERE id=?", memberId);
+            jdbcTemplate.update("DELETE FROM player WHERE id=?", player.getId());
+        }
+    }
+
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    static class FinalCheckConfig {
+        @org.springframework.context.annotation.Bean
+        Clock clock() { return Clock.fixed(NOW, ZoneOffset.UTC); }
+        @org.springframework.context.annotation.Bean
+        ApiFootballFixtureProvider fixtureProvider() { return mock(ApiFootballFixtureProvider.class); }
+        @org.springframework.context.annotation.Bean
+        ApiFootballMatchStatProvider statProvider() { return mock(ApiFootballMatchStatProvider.class); }
+        @org.springframework.context.annotation.Bean
+        APIbasedSyncService syncService() { return mock(APIbasedSyncService.class); }
+        @org.springframework.context.annotation.Bean
+        FeedAdminAlertService alertService() { return mock(FeedAdminAlertService.class); }
+        @org.springframework.context.annotation.Bean
+        MarketConfigService configService() {
+            var config = mock(MarketConfigService.class);
+            when(config.getLong("settlement_grace_minutes")).thenReturn(1_440L);
+            return config;
+        }
+        @org.springframework.context.annotation.Bean
+        TransactionTemplate transactionTemplate(PlatformTransactionManager manager) { return new TransactionTemplate(manager); }
+        @org.springframework.context.annotation.Bean
+        static org.springframework.beans.factory.config.BeanFactoryPostProcessor disableScheduledTicks() {
+            return beanFactory -> {
+                if (beanFactory instanceof org.springframework.beans.factory.support.BeanDefinitionRegistry registry
+                        && registry.containsBeanDefinition(SCHEDULED_PROCESSOR_BEAN_NAME)) {
+                    registry.removeBeanDefinition(SCHEDULED_PROCESSOR_BEAN_NAME);
+                }
+            };
+        }
     }
 
     @Test
@@ -330,6 +482,7 @@ class ApiFixtureLifecycleIntegrationTest {
                 syncService,
                 mock(FeedAdminAlertService.class),
                 new TransactionTemplate(transactionManager),
+                org.mockito.Mockito.mock(com.dfkef.footballstock.user.service.NotificationService.class),
                 clock);
     }
 
@@ -341,7 +494,7 @@ class ApiFixtureLifecycleIntegrationTest {
                 .photoUrl(null)
                 .team("Team " + externalTeamId)
                 .position("FW")
-                .marketValueEurM(100)
+                .marketValueEurK(100_000)
                 .listingPrice(10_000L)
                 .totalShares(10_000L)
                 .es0BaselineMilli(20_000L)

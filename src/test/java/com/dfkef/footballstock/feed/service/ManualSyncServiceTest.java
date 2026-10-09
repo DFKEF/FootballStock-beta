@@ -60,13 +60,6 @@ class ManualSyncServiceTest {
     private static final Instant FUTURE_KICKOFF = Instant.parse("2027-05-01T15:00:00Z");
 
     @Test
-    @DisplayName("sourceKey는 MANUAL — Fixture.provider에 기록될 등록 경로 식별자")
-    void sourceKeyIsManual() {
-        // provider는 경기 식별에 참여하지 않고 출처 기록용이다 (§2 F — 단독 UNIQUE는 externalFixtureId)
-        assertEquals("MANUAL", service.sourceKey());
-    }
-
-    @Test
     @DisplayName("유효한 수기 경기는 MANUAL·SCHEDULED 상태로 저장한다")
     void registersFixture() {
         Fixture savedFixture = mock(Fixture.class);

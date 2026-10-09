@@ -16,6 +16,7 @@ import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingSnapshot;
 import com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot;
 import com.dfkef.footballstock.bot.dto.OrderIntent;
 import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
 import com.dfkef.footballstock.bot.strategy.PanicStrategy;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
@@ -79,6 +80,7 @@ class StoredFixtureRatingFlowTest {
     private final ApiFootballFixtureProvider fixtureProvider = mock(ApiFootballFixtureProvider.class);
     private final MarketConfigService marketConfigService = mock(MarketConfigService.class);
     private BotContextFactory botContextFactory;
+    private BotInputLifecycle lifecycle;
     private Fixture fixture;
 
     @BeforeEach
@@ -102,6 +104,7 @@ class StoredFixtureRatingFlowTest {
         when(fixtureRepository.save(any(Fixture.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(marketConfigService.getLong("live_polling_interval_millis")).thenReturn(300_000L);
 
+        lifecycle = new BotInputLifecycle(mock(com.dfkef.footballstock.bot.repository.BotInputObservationRepository.class), Clock.fixed(NOW, ZoneOffset.UTC));
         botContextFactory = new BotContextFactory(
                 mock(PlayerMatchEventRepository.class),
                 mock(DividendPayoutRepository.class),
@@ -111,9 +114,14 @@ class StoredFixtureRatingFlowTest {
                 marketConfigService,
                 new BotExpectationCalculator(),
                 objectMapper,
-                Clock.fixed(NOW, ZoneOffset.UTC)
-        );
-        botContextFactory.initialize();
+                lifecycle,
+                mock(com.dfkef.footballstock.bot.repository.BotOrderSignalRepository.class),
+                mock(com.dfkef.footballstock.bot.repository.MomentumBotStateRepository.class),
+                mock(com.dfkef.footballstock.bot.repository.PanicBotStateRepository.class),
+                mock(com.dfkef.footballstock.bot.repository.BotInputObservationRepository.class),
+                mock(com.dfkef.footballstock.market.repository.OrderRepository.class),
+                mock(com.dfkef.footballstock.market.repository.PriceCandleRepository.class));
+        lifecycle.initialize();
     }
 
     @Test
@@ -123,7 +131,7 @@ class StoredFixtureRatingFlowTest {
         pollAt("64분.json", NOW);
 
         // Then: Bergvall은 평점 없이 토트넘 소속만 들어오고, 0점이 평점으로 들어가지 않는다.
-        Map<RatingKey, RatingSnapshot> afterMinute64 = botContextFactory.loadTickSnapshot(List.of()).ratingMap();
+        Map<RatingKey, RatingSnapshot> afterMinute64 = botContextFactory.loadTickSnapshot(List.of(), NOW).ratingMap();
         Optional<RatingSnapshot> bergvallAtMinute64 = afterMinute64.entrySet().stream()
                 .filter(entry -> entry.getKey().externalPlayerId() == BERGVALL_EXTERNAL_ID)
                 .map(Map.Entry::getValue)
@@ -136,7 +144,7 @@ class StoredFixtureRatingFlowTest {
         pollAt("66분.json", NOW.plus(Duration.ofMinutes(2)));
 
         // Then: Bergvall의 6.55가 토트넘 소속으로 들어온다.
-        Map<RatingKey, RatingSnapshot> afterMinute66 = botContextFactory.loadTickSnapshot(List.of()).ratingMap();
+        Map<RatingKey, RatingSnapshot> afterMinute66 = botContextFactory.loadTickSnapshot(List.of(), NOW).ratingMap();
         RatingSnapshot bergvallRating = afterMinute66.entrySet().stream()
                 .filter(entry -> entry.getKey().externalPlayerId() == BERGVALL_EXTERNAL_ID)
                 .map(Map.Entry::getValue)
@@ -160,7 +168,7 @@ class StoredFixtureRatingFlowTest {
     void excludedRatingDoesNotDropFixtureTeamForOpponentGoal() {
         // Given: 64분 응답을 폴링했고, Bergvall은 0분·0점이라 평점에서 빠졌다.
         pollAt("64분.json", NOW);
-        Map<RatingKey, RatingSnapshot> ratings = botContextFactory.loadTickSnapshot(List.of()).ratingMap();
+        Map<RatingKey, RatingSnapshot> ratings = botContextFactory.loadTickSnapshot(List.of(), NOW).ratingMap();
 
         // And: 같은 경기에서 상대 팀 에버턴 선수의 골이 저장돼 봇 실행에 들어온다.
         EventSnapshot evertonGoal = new EventSnapshot(
@@ -172,7 +180,7 @@ class StoredFixtureRatingFlowTest {
                 bergvallBot(), tick(NOW.plus(Duration.ofMinutes(10)), List.of(evertonGoal), ratings));
 
         // Then: 평점 제외 때문에 경기·팀 정보가 사라지지 않았다면, 상대 골을 악재로 보고 매도한다.
-        assertEquals(List.of(OrderSide.SELL), new PanicStrategy().evaluate(context).stream()
+        assertEquals(List.of(OrderSide.SELL), new PanicStrategy().evaluate(context).newOrders().stream()
                 .map(OrderIntent::side)
                 .toList());
     }
@@ -204,7 +212,7 @@ class StoredFixtureRatingFlowTest {
                 mock(ApiFootballEventProvider.class),
                 mock(EventIngestService.class),
                 mock(StatIngestService.class),
-                botContextFactory,
+                lifecycle,
                 mock(APIbasedSyncService.class),
                 mock(FeedAdminAlertService.class),
                 mock(ApplicationEventPublisher.class),

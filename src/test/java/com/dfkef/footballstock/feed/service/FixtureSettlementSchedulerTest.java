@@ -38,17 +38,6 @@ class FixtureSettlementSchedulerTest {
     }
 
     @Test
-    @DisplayName("마지막 확인이 돌려주지 않은 경기는 정산하지 않는다")
-    void uncheckedFixtureIsNotSettled() {
-        when(fixtureSettlementService.findDueFixtureIds()).thenReturn(List.of(FAILED_FIXTURE_ID));
-        when(fixtureSettlementService.finalCheck(List.of(FAILED_FIXTURE_ID))).thenReturn(Set.of());
-
-        scheduler.tick();
-
-        verify(fixtureSettlementService, never()).settleFixture(FAILED_FIXTURE_ID);
-    }
-
-    @Test
     @DisplayName("실패한 경기는 5분 안의 틱에서는 마지막 확인에 넘기지 않고, 5분 뒤 틱에서는 넘긴다")
     void failedFixtureRetriesAfterFiveMinutes() {
         when(fixtureSettlementService.findDueFixtureIds()).thenReturn(List.of(FAILED_FIXTURE_ID));

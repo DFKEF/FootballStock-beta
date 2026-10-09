@@ -2,7 +2,12 @@ package com.dfkef.footballstock.player.service;
 
 import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.repository.TradeRepository;
+import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
+import com.dfkef.footballstock.economy.repository.DividendPayoutRepository.PlayerDividendHistory;
+import com.dfkef.footballstock.player.dto.PlayerDividendResponse;
+import org.springframework.data.domain.Pageable;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -16,6 +21,14 @@ import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerStatus;
 import com.dfkef.footballstock.player.domain.BotIntensity;
 import com.dfkef.footballstock.player.domain.Team;
+import com.dfkef.footballstock.player.domain.Competition;
+import com.dfkef.footballstock.player.repository.CompetitionRepository;
+import com.dfkef.footballstock.player.api.PlayerController;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.player.dto.PlayerResponse;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
@@ -29,16 +42,144 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.PageRequest;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * {@link PlayerService} 선수 목록·상세 조회 스펙 테스트.
  * <p>
- * 검증 규칙 (§9.2 선수 카드): 주당 가격 옆에 <b>시가총액(€M 환산)</b>을 동급 노출한다.
- * {@code 1pt ≒ €1} 스케일이므로 시총(pt) ÷ 1,000,000 = 몸값(€M) — "시총 = 살아있는
+ * 검증 규칙 (§9.2 선수 카드): 주당 가격 옆에 <b>시가총액(€k 환산)</b>을 동급 노출한다.
+ * {@code 1pt ≒ €1} 스케일이므로 시총(pt) ÷ 1,000 = 몸값(€k) — "시총 = 살아있는
  * 몸값"으로 읽힌다 (FORMULAS §1). 체결이 없는 종목은 최근 체결가 대신 상장가를
  * 기준으로 표시한다 (DOMAIN-MODEL-MAP §2 D — 상장 직후 화면 규칙).
  */
 class PlayerServiceTest {
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void returnsStoredLeagueListWithoutLoadingPlayerPrices(boolean empty) throws Exception {
+        CompetitionRepository competitionRepository = mock(CompetitionRepository.class);
+        when(competitionRepository.findCurrentLeagues()).thenReturn(empty ? List.of() : List.of(
+                Competition.builder().apiFootballLeagueId(140L).name("La Liga").countryName("Spain").build(),
+                Competition.builder().apiFootballLeagueId(39L).name("Premier League").countryName("England").build()));
+        PlayerService playerService = new PlayerService(playerRepository, tradeRepository,
+                null, null, null, null, competitionRepository, null, Clock.systemUTC());
+
+        MockMvcBuilders.standaloneSetup(new PlayerController(playerService)).build()
+                .perform(get("/api/players/leagues"))
+                .andExpect(status().isOk())
+                .andExpect(content().json(empty ? "[]" : "[{\"leagueId\":140,\"leagueName\":\"La Liga\"},{\"leagueId\":39,\"leagueName\":\"Premier League\"}]"));
+        org.mockito.Mockito.verifyNoInteractions(playerRepository, tradeRepository);
+    }
+
+    @Test
+    void unknownCurrentLeagueKeepsBothResponseFieldsNull() {
+        Player player = mockPlayer(1L, "Player", 20_000L, 10_000L);
+        when(playerRepository.findById(1L)).thenReturn(Optional.of(player));
+        PlayerResponse response = service.getPlayer(1L);
+        org.junit.jupiter.api.Assertions.assertNull(response.leagueId());
+        org.junit.jupiter.api.Assertions.assertNull(response.leagueName());
+    }
+
+    @Test
+    void returnsCurrentLeagueForListDetailAndAdmin() {
+        Player player = mockPlayer(1L, "Player", 20_000L, 10_000L);
+        when(player.getExternalTeamId()).thenReturn(50L);
+        when(player.getBotIntensity()).thenReturn(BotIntensity.HIGH);
+        when(playerRepository.findAll()).thenReturn(List.of(player));
+        when(playerRepository.findById(1L)).thenReturn(Optional.of(player));
+        when(playerRepository.findAll(Sort.by("id"))).thenReturn(List.of(player));
+        Team club = Team.builder().apiFootballTeamId(50L).name("Manchester City").national(false).build();
+        club.updateCurrentLeague(39L);
+        TeamRepository teamRepository = mock(TeamRepository.class);
+        when(teamRepository.findAllById(List.of(50L))).thenReturn(List.of(club));
+        CompetitionRepository competitionRepository = mock(CompetitionRepository.class);
+        when(competitionRepository.findAllById(List.of(39L))).thenReturn(List.of(
+                Competition.builder()
+                        .apiFootballLeagueId(39L).name("Premier League").countryName("England").build()));
+        PlayerService playerService = new PlayerService(playerRepository, tradeRepository,
+                null, null, null, teamRepository, competitionRepository, null, Clock.systemUTC());
+        JsonMapper mapper = JsonMapper.builder().build();
+
+        List<PlayerResponse> responses = List.of(playerService.getPlayers().getFirst(),
+                playerService.getPlayer(1L), playerService.getAdminPlayerInfo().getFirst().player());
+
+        for (PlayerResponse response : responses) {
+            JsonNode json = mapper.readTree(mapper.writeValueAsString(response));
+            assertEquals(39L, json.path("leagueId").asLong());
+            assertEquals("Premier League", json.path("leagueName").asString());
+        }
+    }
+
+    @Test
+    void returnsMarketCapInKForListDetailAndAdmin() {
+        Player player = mockPlayer(1L, "Player", 20_000L, 10_000L);
+        when(player.getBotIntensity()).thenReturn(BotIntensity.HIGH);
+        when(playerRepository.findAll()).thenReturn(List.of(player));
+        when(playerRepository.findById(1L)).thenReturn(Optional.of(player));
+        when(playerRepository.findAll(Sort.by("id"))).thenReturn(List.of(player));
+        JsonMapper mapper = JsonMapper.builder().build();
+        List<PlayerResponse> responses = List.of(
+                service.getPlayers().getFirst(), service.getPlayer(1L),
+                service.getAdminPlayerInfo().getFirst().player());
+
+        for (PlayerResponse response : responses) {
+            JsonNode json = mapper.readTree(mapper.writeValueAsString(response));
+            assertEquals(200_000L, json.path("marketCapEurK").asLong());
+            assertFalse(json.has("marketCapEurM"));
+        }
+    }
+
+    @Test
+    void marketCapInKRoundsDown() {
+        Player player = mockPlayer(1L, "Player", 50L, 10_001L);
+        when(playerRepository.findById(1L)).thenReturn(Optional.of(player));
+        JsonMapper mapper = JsonMapper.builder().build();
+
+        JsonNode json = mapper.readTree(mapper.writeValueAsString(service.getPlayer(1L)));
+
+        assertEquals(500L, json.path("marketCapEurK").asLong());
+    }
+
+    @Test
+    void dividendHistoryIncludesStoredMatchStatsAndKeepsMissingStatsNull() {
+        DividendPayoutRepository payoutRepository = mock(DividendPayoutRepository.class);
+        PlayerDividendHistory played = mock(PlayerDividendHistory.class);
+        PlayerDividendHistory missing = mock(PlayerDividendHistory.class);
+        when(playerRepository.existsById(1L)).thenReturn(true);
+        when(played.getFixtureId()).thenReturn(2L);
+        when(played.getStatScoreMilli()).thenReturn(8_000L);
+        when(played.getPerShareAmountUnit()).thenReturn(20_000L);
+        when(played.getMinutes()).thenReturn(90);
+        when(played.getGoals()).thenReturn(2);
+        when(played.getAssists()).thenReturn(1);
+        when(played.getRedCards()).thenReturn(0);
+        when(missing.getFixtureId()).thenReturn(3L);
+        when(missing.getStatScoreMilli()).thenReturn(0L);
+        when(missing.getPerShareAmountUnit()).thenReturn(0L);
+        when(missing.getMinutes()).thenReturn(null);
+        when(missing.getGoals()).thenReturn(null);
+        when(missing.getAssists()).thenReturn(null);
+        when(missing.getRedCards()).thenReturn(null);
+        when(payoutRepository.findPlayerDividendHistory(1L)).thenReturn(List.of(played, missing));
+        PlayerService dividendService = new PlayerService(playerRepository, tradeRepository,
+                null, payoutRepository, null, null, null, null, Clock.systemUTC());
+
+        List<PlayerDividendResponse> results =
+                dividendService.getPlayerDividends(1L, PlayerService.DividendRange.ALL,
+                        Pageable.unpaged()).getContent();
+
+        assertEquals(90, results.getFirst().minutes());
+        assertEquals(2, results.getFirst().goals());
+        assertEquals(1, results.getFirst().assists());
+        assertEquals(0, results.getFirst().redCards());
+        org.junit.jupiter.api.Assertions.assertNull(results.getLast().minutes());
+        org.junit.jupiter.api.Assertions.assertNull(results.getLast().goals());
+    }
 
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
     private final TradeRepository tradeRepository = mock(TradeRepository.class);
@@ -71,11 +212,11 @@ class PlayerServiceTest {
         assertEquals("LISTED", info.getFirst().player().status());
     }
 
-    @Test
-    @DisplayName("체결 없는 종목: 최근 체결가 자리는 상장가, 시총은 상장가 기준 €M 환산")
-    void listWithoutTradesUsesListingPrice() {
+    @ParameterizedTest
+    @CsvSource({"20000,200000", "500,5000"})
+    void listWithoutTradesUsesListingPrice(long price, long marketCap) {
         // given — 홀란드: 몸값 €200M → 상장가 20,000pt, 발행 10,000주. 아직 체결 0건
-        Player haaland = mockPlayer(1L, "Erling Haaland", 20_000L, 10_000L);
+        Player haaland = mockPlayer(1L, "Erling Haaland", price, 10_000L);
         when(playerRepository.findAll()).thenReturn(List.of(haaland));
 
         // when
@@ -86,27 +227,14 @@ class PlayerServiceTest {
         PlayerResponse response = responses.get(0);
         assertEquals(1L, response.id());
         assertEquals("Erling Haaland", response.name());
-        assertEquals(20_000L, response.listingPricePt());
+        assertEquals(price, response.listingPricePt());
         // 체결 전 현재가는 상장가다 — 0이나 null로 두면 화면이 "가격 없음"이 된다
-        assertEquals(20_000L, response.lastPricePt());
-        // 시총 = 20,000pt × 10,000주 = 200,000,000pt → ÷ 1,000,000 = 200€M (몸값 그대로)
-        assertEquals(200L, response.marketCapEurM());
+        assertEquals(price, response.lastPricePt());
+        // 시총 = 20,000pt × 10,000주 = 200,000,000pt → ÷ 1,000 = 200,000€k (몸값 그대로)
+        assertEquals(marketCap, response.marketCapEurK());
         assertEquals("LISTED", response.status());
-    }
-
-    @Test
-    @DisplayName("저가 종목: €5M 선수도 같은 규칙 — 상장가 500pt, 시총 5€M (§3.2 예시)")
-    void lowValuePlayerScalesTheSameWay() {
-        // given — §3.2 워크드 예시: €5M 선수 → 500pt/주
-        Player prospect = mockPlayer(2L, "Estevao", 500L, 10_000L);
-        when(playerRepository.findAll()).thenReturn(List.of(prospect));
-
-        // when
-        List<PlayerResponse> responses = service.getPlayers();
-
-        // then — 500pt × 10,000주 = 5,000,000pt → ÷ 1,000,000 = 5€M
-        assertEquals(500L, responses.get(0).lastPricePt());
-        assertEquals(5L, responses.get(0).marketCapEurM());
+        when(playerRepository.findById(1L)).thenReturn(Optional.of(haaland));
+        assertEquals(response, service.getPlayer(1L));
     }
 
     @Test
@@ -123,23 +251,24 @@ class PlayerServiceTest {
         PlayerResponse response = service.getPlayers().get(0);
 
         assertEquals(25_000L, response.lastPricePt());
-        assertEquals(250L, response.marketCapEurM());
+        assertEquals(250_000L, response.marketCapEurK());
     }
 
     @Test
-    @DisplayName("상세 조회: 존재하는 선수는 목록과 같은 환산 규칙으로 응답한다")
-    void getPlayerMapsSameRules() {
-        // given
-        Player haaland = mockPlayer(1L, "Erling Haaland", 20_000L, 10_000L);
-        when(playerRepository.findById(1L)).thenReturn(Optional.of(haaland));
+    @DisplayName("선수 상세는 외부 번호와 거래 정지 사유·시각을 반환한다")
+    void includesTradingStopDetails() {
+        Player player = mockPlayer(1L, "Erling Haaland", 20_000L, 10_000L);
+        Instant stoppedAt = Instant.parse("2026-10-06T00:00:00Z");
+        when(player.getExternalPlayerId()).thenReturn(276L);
+        when(player.getTradingStopReason()).thenReturn("경기 자료 수집 불가");
+        when(player.getTradingStoppedAt()).thenReturn(stoppedAt);
+        when(playerRepository.findById(1L)).thenReturn(Optional.of(player));
 
-        // when
         PlayerResponse response = service.getPlayer(1L);
 
-        // then — 목록과 상세가 다른 시총을 보여주면 안 된다
-        assertEquals("Erling Haaland", response.name());
-        assertEquals(20_000L, response.lastPricePt());
-        assertEquals(200L, response.marketCapEurM());
+        assertEquals(276L, response.externalPlayerId());
+        assertEquals("경기 자료 수집 불가", response.tradingStopReason());
+        assertEquals(stoppedAt, response.tradingStoppedAt());
     }
 
     @Test
@@ -155,7 +284,7 @@ class PlayerServiceTest {
         when(teamRepository.findAllById(List.of(50L))).thenReturn(List.of(team));
         PlayerService playerService = new PlayerService(
                 playerRepository, tradeRepository, null, null, null,
-                teamRepository, null, Clock.systemUTC());
+                teamRepository, null, null, Clock.systemUTC());
 
         PlayerResponse response = playerService.getPlayer(1L);
 
@@ -175,25 +304,26 @@ class PlayerServiceTest {
         when(teamRepository.findAllByNameIn(List.of("Bayern München"))).thenReturn(List.of(team));
         PlayerService playerService = new PlayerService(
                 playerRepository, tradeRepository, null, null, null,
-                teamRepository, null, Clock.systemUTC());
+                teamRepository, null, null, Clock.systemUTC());
 
         PlayerResponse response = playerService.getPlayer(1L);
 
         assertEquals("https://media.api-sports.io/football/teams/157.png", response.teamLogoUrl());
     }
 
-    @Test
-    @DisplayName("선수의 가장 가까운 예정 경기를 홈·원정과 상대 팀으로 반환한다")
-    void getsNextFixture() {
+    @ParameterizedTest
+    @EnumSource(MatchSide.class)
+    void getsNextFixture(MatchSide side) {
         Instant kickoffAt = Instant.parse("2026-09-24T12:00:00Z");
         FixtureRepository fixtureRepository = mock(FixtureRepository.class);
         FixtureRepository.NextFixtureRow fixture = mock(FixtureRepository.NextFixtureRow.class);
         Fixture fixtureInfo = mock(Fixture.class);
         when(playerRepository.existsById(1L)).thenReturn(true);
         when(fixture.getFixture()).thenReturn(fixtureInfo);
-        when(fixture.getSide()).thenReturn(MatchSide.HOME);
+        when(fixture.getSide()).thenReturn(side);
         when(fixtureInfo.getCompetition()).thenReturn("Premier League");
         when(fixtureInfo.getAwayTeam()).thenReturn("Arsenal");
+        when(fixtureInfo.getHomeTeam()).thenReturn("City");
         when(fixtureInfo.getKickoffAt()).thenReturn(kickoffAt);
         when(fixtureRepository.findNextFixtures(
                 1L,
@@ -203,15 +333,36 @@ class PlayerServiceTest {
                 .thenReturn(List.of(fixture));
         PlayerService playerService = new PlayerService(
                 playerRepository, tradeRepository, null, null, fixtureRepository,
-                null, null,
+                null, null, null,
                 Clock.fixed(Instant.parse("2026-09-23T00:00:00Z"), ZoneOffset.UTC));
 
         PlayerResponse.NextFixture response = playerService.getNextFixture(1L);
 
         assertEquals("Premier League", response.competition());
-        assertEquals("HOME", response.side());
-        assertEquals("Arsenal", response.opponentTeam());
+        assertEquals(side.name(), response.side());
+        assertEquals(side == MatchSide.HOME ? "Arsenal" : "City", response.opponentTeam());
         assertEquals(kickoffAt, response.kickoffAt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void nextFixtureHandlesMissingPlayerAndEmptySchedule(boolean exists) {
+        FixtureRepository fixtures = mock(FixtureRepository.class);
+        when(playerRepository.existsById(1L)).thenReturn(exists);
+        Instant now = Instant.parse("2026-09-23T00:00:00Z");
+        if (exists) {
+            when(fixtures.findNextFixtures(1L, FixtureStatus.SCHEDULED, now, PageRequest.of(0, 1)))
+                    .thenReturn(List.of());
+        }
+        PlayerService playerService = new PlayerService(playerRepository, tradeRepository, null, null,
+                fixtures, null, null, null, Clock.fixed(now, ZoneOffset.UTC));
+        BusinessException failure = assertThrows(BusinessException.class, () -> playerService.getNextFixture(1L));
+        assertEquals(exists ? ErrorCode.FIXTURE_NOT_FOUND : ErrorCode.PLAYER_NOT_FOUND, failure.getErrorCode());
+        if (exists) {
+            org.mockito.Mockito.verify(fixtures).findNextFixtures(1L, FixtureStatus.SCHEDULED, now, PageRequest.of(0, 1));
+        } else {
+            org.mockito.Mockito.verifyNoInteractions(fixtures);
+        }
     }
 
     @Test

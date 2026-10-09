@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.economy.service.DividendService;
@@ -94,6 +95,7 @@ class StoredFixture1557406FlowTest {
 
     private Fixture fixture;
     private BotContextFactory botContextFactory;
+    private BotInputLifecycle lifecycle;
     private EventIngestService eventIngestService;
 
     @BeforeEach
@@ -124,6 +126,7 @@ class StoredFixture1557406FlowTest {
                 .thenAnswer(invocation -> Map.of(EXTERNAL_FIXTURE_ID, response.get()));
         when(marketConfigService.getLong("live_polling_interval_millis")).thenReturn(300_000L);
 
+        lifecycle = new BotInputLifecycle(mock(com.dfkef.footballstock.bot.repository.BotInputObservationRepository.class), Clock.fixed(STARTED_AT, ZoneOffset.UTC));
         botContextFactory = new BotContextFactory(
                 mock(PlayerMatchEventRepository.class),
                 mock(DividendPayoutRepository.class),
@@ -133,13 +136,20 @@ class StoredFixture1557406FlowTest {
                 marketConfigService,
                 new BotExpectationCalculator(),
                 objectMapper,
-                Clock.fixed(STARTED_AT, ZoneOffset.UTC)
-        );
-        botContextFactory.initialize();
+                lifecycle,
+                mock(com.dfkef.footballstock.bot.repository.BotOrderSignalRepository.class),
+                mock(com.dfkef.footballstock.bot.repository.MomentumBotStateRepository.class),
+                mock(com.dfkef.footballstock.bot.repository.PanicBotStateRepository.class),
+                mock(com.dfkef.footballstock.bot.repository.BotInputObservationRepository.class),
+                mock(com.dfkef.footballstock.market.repository.OrderRepository.class),
+                mock(com.dfkef.footballstock.market.repository.PriceCandleRepository.class));
+        lifecycle.initialize();
 
         eventIngestService = spy(new EventIngestService(
                 mock(PlayerMatchEventRepository.class), fixtureRepository, playerRepository,
-                rosterService, dividendService, Clock.fixed(STARTED_AT.plus(Duration.ofHours(2)), ZoneOffset.UTC)));
+                rosterService, dividendService,
+                org.mockito.Mockito.mock(com.dfkef.footballstock.economy.repository.DividendEntitlementRepository.class),
+                org.mockito.Mockito.mock(com.dfkef.footballstock.user.service.NotificationService.class), Clock.fixed(STARTED_AT.plus(Duration.ofHours(2)), ZoneOffset.UTC)));
     }
 
     @Test
@@ -155,12 +165,26 @@ class StoredFixture1557406FlowTest {
 
             String ratingSnapshotId = "API_FOOTBALL|" + EXTERNAL_FIXTURE_ID
                     + "|" + polledAt.toEpochMilli();
-            Set<Long> actualPlayerIdSet = botContextFactory.loadTickSnapshot(List.of()).ratingMap()
-                    .keySet().stream()
-                    .filter(key -> key.ratingSnapshotId().equals(ratingSnapshotId))
-                    .map(key -> key.externalPlayerId())
+            var currentRatings = botContextFactory.loadTickSnapshot(List.of(), polledAt).ratingMap()
+                    .entrySet().stream()
+                    .filter(entry -> entry.getKey().ratingSnapshotId().equals(ratingSnapshotId))
+                    .collect(java.util.stream.Collectors.toMap(
+                            entry -> entry.getKey().externalPlayerId(), Map.Entry::getValue));
+            Set<Long> actualPlayerIdSet = currentRatings.entrySet().stream()
+                    .filter(entry -> entry.getValue().ratingMilli() != null)
+                    .map(Map.Entry::getKey)
                     .collect(java.util.stream.Collectors.toSet());
             assertEquals(expectedRatedPlayerIdSet(root), actualPlayerIdSet, fileName);
+            Map<Long, CoreStat> rawStats = expectedCoreStatMap(root);
+            assertEquals(rawStats.keySet(), currentRatings.keySet(), fileName + " team contexts");
+            rawStats.forEach((externalPlayerId, stat) -> {
+                var supplied = currentRatings.get(externalPlayerId);
+                Integer expectedRating = stat.minutes() == 0 && Integer.valueOf(0).equals(stat.ratingMilli())
+                        ? null : stat.ratingMilli();
+                assertEquals(expectedRating, supplied.ratingMilli(), fileName + " player=" + externalPlayerId);
+                assertEquals(teamOf(root, externalPlayerId), supplied.externalTeamId(), fileName + " team=" + externalPlayerId);
+                assertEquals(polledAt, supplied.receivedAt(), fileName + " receivedAt=" + externalPlayerId);
+            });
         }
 
         JsonNode fullTime = read("FT.json");
@@ -188,6 +212,7 @@ class StoredFixture1557406FlowTest {
                 dividendService, marketConfigService, fixtureProvider, matchStatProvider,
                 eventProvider, statIngestService, apiBasedSyncService, adminAlertService,
                 executingTransactionTemplate(),
+                org.mockito.Mockito.mock(com.dfkef.footballstock.user.service.NotificationService.class),
                 Clock.fixed(STARTED_AT.plus(Duration.ofDays(1)), ZoneOffset.UTC));
 
         Set<Long> settleableFixtureIdSet = settlementService.finalCheck(List.of(FIXTURE_ID));
@@ -201,7 +226,7 @@ class StoredFixture1557406FlowTest {
     private void pollAt(Instant polledAt) {
         LiveEventPollingScheduler scheduler = new LiveEventPollingScheduler(
                 fixtureRepository, fixtureProvider, matchStatProvider, eventProvider,
-                eventIngestService, statIngestService, botContextFactory,
+                eventIngestService, statIngestService, lifecycle,
                 apiBasedSyncService, adminAlertService, mock(ApplicationEventPublisher.class),
                 executingTransactionTemplate(), Clock.fixed(polledAt, ZoneOffset.UTC), marketConfigService);
         scheduler.initialize();
@@ -223,14 +248,10 @@ class StoredFixture1557406FlowTest {
     }
 
     private Set<Long> expectedRatedPlayerIdSet(JsonNode root) {
-        return root.path("response").path(0).path("players").valueStream()
-                .flatMap(team -> team.path("players").valueStream())
-                .filter(player -> {
-                    JsonNode statistics = player.path("statistics").path(0);
-                    return statistics.path("games").path("minutes").asInt() != 0
-                            || !statistics.path("games").path("rating").asString().equals("0");
-                })
-                .map(player -> player.path("player").path("id").asLong())
+        return expectedCoreStatMap(root).entrySet().stream()
+                .filter(entry -> entry.getValue().ratingMilli() != null)
+                .filter(entry -> entry.getValue().minutes() != 0 || entry.getValue().ratingMilli() != 0)
+                .map(Map.Entry::getKey)
                 .collect(java.util.stream.Collectors.toSet());
     }
 

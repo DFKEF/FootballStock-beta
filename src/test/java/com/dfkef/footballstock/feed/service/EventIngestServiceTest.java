@@ -57,14 +57,20 @@ class EventIngestServiceTest {
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
     private final FixtureRosterService fixtureRosterService = mock(FixtureRosterService.class);
     private final DividendService dividendService = mock(DividendService.class);
-    private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+    private final com.dfkef.footballstock.economy.repository.DividendEntitlementRepository entitlementRepository =
+            mock(com.dfkef.footballstock.economy.repository.DividendEntitlementRepository.class);
+    private final com.dfkef.footballstock.user.service.NotificationService notificationService =
+            mock(com.dfkef.footballstock.user.service.NotificationService.class);
+    private final Clock clock = mock(Clock.class);
 
     private final EventIngestService service = new EventIngestService(
             eventRepository, fixtureRepository, playerRepository, fixtureRosterService,
-            dividendService, clock);
+            dividendService,
+                entitlementRepository, notificationService, clock);
 
     @BeforeEach
     void returnSavedEventFromRepository() {
+        when(clock.instant()).thenReturn(NOW);
         when(eventRepository.save(any(PlayerMatchEvent.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
     }
@@ -250,22 +256,37 @@ class EventIngestServiceTest {
     class OnFullTime {
 
         @Test
-        @DisplayName("이미 FINISHED인 경기의 FT 재수신은 무시한다 — FT 신호도 중복될 수 있다")
-        void repeatedFullTimeIsIgnored() {
-            // given — onFullTime javadoc: "이미 FINISHED면 무시"
-            Fixture finished = mock(Fixture.class);
-            when(finished.getStatus()).thenReturn(FixtureStatus.FINISHED);
-            when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(finished));
-
-            // when — 예외 없이 무시
-            assertDoesNotThrow(() -> service.onFullTime(1L));
-
-            // then — 대상 선수 열거(이벤트 조회)로 내려가지 않는다.
-            // 내려가면 보유 스냅샷(D23)이 두 번 뜰 수 있다 — 상태 확인이 1번 단계인 이유
-            verifyNoInteractions(eventRepository);
+        void fullTimeGroupsTwoSavedPlayersIntoOneMemberNotice() {
+            Fixture fixture = mock(Fixture.class);
+            when(fixture.getStatus()).thenReturn(FixtureStatus.LIVE);
+            when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(fixture));
+            com.dfkef.footballstock.feed.domain.FixtureListedPlayer first =
+                    mock(com.dfkef.footballstock.feed.domain.FixtureListedPlayer.class);
+            com.dfkef.footballstock.feed.domain.FixtureListedPlayer second =
+                    mock(com.dfkef.footballstock.feed.domain.FixtureListedPlayer.class);
+            when(first.getPlayerId()).thenReturn(7L);
+            when(second.getPlayerId()).thenReturn(8L);
+            when(fixtureRosterService.findRoster(1L)).thenReturn(List.of(first, second));
+            com.dfkef.footballstock.user.domain.Member member = mock(com.dfkef.footballstock.user.domain.Member.class);
+            when(member.getId()).thenReturn(5L);
+            Player firstPlayer = mock(Player.class);
+            Player secondPlayer = mock(Player.class);
+            when(entitlementRepository.findByFixtureIdAndPlayerId(1L, 7L)).thenReturn(List.of(
+                    com.dfkef.footballstock.economy.domain.DividendEntitlement.builder()
+                            .member(member).player(firstPlayer).quantityAtFt(2L).build()));
+            when(entitlementRepository.findByFixtureIdAndPlayerId(1L, 8L)).thenReturn(List.of(
+                    com.dfkef.footballstock.economy.domain.DividendEntitlement.builder()
+                            .member(member).player(secondPlayer).quantityAtFt(3L).build()));
+            service.onFullTime(1L);
+            ArgumentCaptor<com.dfkef.footballstock.user.dto.NotificationCreateData> saved =
+                    ArgumentCaptor.forClass(com.dfkef.footballstock.user.dto.NotificationCreateData.class);
+            verify(notificationService).createNotification(saved.capture());
+            assertEquals(2, saved.getValue().playerCount());
+            assertEquals(5L, saved.getValue().memberId());
+            assertEquals("1", saved.getValue().sourceKey());
         }
 
-        @Test
+            @Test
         @DisplayName("정산 보류 중인 경기의 FT 재수신은 보류 상태를 유지한다")
         void fullTimeWhileSettlementHeldIsIgnored() {
             Fixture held = mock(Fixture.class);
@@ -320,6 +341,7 @@ class EventIngestServiceTest {
             when(fixtureRosterService.findRoster(1L)).thenReturn(List.of(rosterEntry));
 
             service.onFullTime(1L);
+            when(clock.instant()).thenReturn(NOW.plusSeconds(60));
             service.onFullTime(1L);
 
             assertEquals(NOW, live.getFinishedAt());

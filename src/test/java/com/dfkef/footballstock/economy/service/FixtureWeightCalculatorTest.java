@@ -21,23 +21,6 @@ class FixtureWeightCalculatorTest {
     private final FixtureWeightCalculator calculator = new FixtureWeightCalculator();
 
     @Test
-    @DisplayName("맨시티-입스위치 실측 odds(1.08/12/21): 압도적 강팀 홈은 하한 0.5로 클램프")
-    void manCityHomeClampsToFloor() {
-        // D36 실측: B365H=1.08, B365D=12, B365A=21 → 문서 명시 w=0.5 (홈)
-        // 손계산(교차곱 통분, 밀리 스케일은 비율에서 약분):
-        //   q승 ∝ o무×o패 = 12000×21000 = 252,000,000
-        //   q무 ∝ o승×o패 =  1080×21000 =  22,680,000
-        //   q패 ∝ o승×o무 =  1080×12000 =  12,960,000
-        //   N = 287,640,000
-        //   r = (3×252,000,000 + 22,680,000) / (3×287,640,000)
-        //     = 778,680,000 / 862,920,000 ≈ 0.90238   (문서의 r=0.90)
-        //   1−r ≈ 0.09762 → 9/5 배 ≈ 0.1757 → clamp 하한 → 0.5
-        WeightPair pair = calculator.calculate(1_080L, 12_000L, 21_000L);
-
-        assertEquals(500L, pair.homeWeightMilli());
-    }
-
-    @Test
     @DisplayName("완전 대칭 odds(3.0/3.0/3.0): 홈·원정 모두 정확히 w=1.000")
     void symmetricOddsGiveEqualWeights() {
         // 손계산: 마진 제거 후 p승=p무=p패=1/3

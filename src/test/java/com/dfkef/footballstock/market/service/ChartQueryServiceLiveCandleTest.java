@@ -13,7 +13,6 @@ import com.dfkef.footballstock.market.event.TradeExecutedEvent;
 import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
-import java.lang.reflect.Method;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -27,7 +26,7 @@ class ChartQueryServiceLiveCandleTest {
 
     @Test
     @DisplayName("DB 확정 봉과 같은 구간의 메모리 수정 봉을 한 ChartResponse로 반환한다")
-    void returnsClosedAndLiveCandlesTogether() throws ReflectiveOperationException {
+    void returnsClosedAndLiveCandlesTogether() {
         PriceCandleRepository priceCandleRepository = mock(PriceCandleRepository.class);
         PriceCandle closedCandle = closedCandle();
         when(priceCandleRepository
@@ -44,32 +43,22 @@ class ChartQueryServiceLiveCandleTest {
                 1_050L,
                 2L,
                 BUCKET_START.plusSeconds(30L)));
-        Object service = createService(
+        ChartQueryService service = new ChartQueryService(
                 priceCandleRepository,
                 liveCandleAggregator,
                 mock(PlayerRepository.class),
                 mock(TradeRepository.class));
 
-        Method getChartMethod = service.getClass().getMethod(
-                "getChart",
-                long.class,
-                CandleInterval.class,
-                Instant.class,
-                Instant.class
-        );
-        Object chartResponse = getChartMethod.invoke(
-                service,
+        ChartResponse chartResponse = service.getChart(
                 PLAYER_ID,
                 CandleInterval.MIN_1,
                 BUCKET_START,
                 BUCKET_START.plusSeconds(60L)
         );
 
-        List<?> closedCandles = (List<?>) readProperty(chartResponse, "closedCandles");
-        List<?> liveCandles = (List<?>) readProperty(chartResponse, "liveCandles");
-        assertEquals(1_000L, readProperty(closedCandles.getFirst(), "closePrice"));
-        assertEquals(1_050L, readProperty(liveCandles.getFirst(), "closePrice"));
-        assertEquals(1L, readProperty(liveCandles.getFirst(), "version"));
+        assertEquals(1_000L, chartResponse.closedCandles().getFirst().closePrice());
+        assertEquals(1_050L, chartResponse.liveCandles().getFirst().closePrice());
+        assertEquals(1L, chartResponse.liveCandles().getFirst().version());
     }
 
     @Test
@@ -121,21 +110,6 @@ class ChartQueryServiceLiveCandleTest {
         assertEquals(List.of(900L, 1_000L, 1_100L), result.getLast().closePrices());
     }
 
-    private Object createService(
-            PriceCandleRepository priceCandleRepository,
-            LiveCandleAggregator liveCandleAggregator,
-            PlayerRepository playerRepository,
-            TradeRepository tradeRepository
-    ) throws ReflectiveOperationException {
-        return ChartQueryService.class
-                .getDeclaredConstructor(
-                        PriceCandleRepository.class,
-                        LiveCandleAggregator.class,
-                        PlayerRepository.class,
-                        TradeRepository.class)
-                .newInstance(priceCandleRepository, liveCandleAggregator, playerRepository, tradeRepository);
-    }
-
     private PriceCandle closedCandle() {
         PriceCandle candle = mock(PriceCandle.class);
         when(candle.getPlayerId()).thenReturn(PLAYER_ID);
@@ -149,12 +123,4 @@ class ChartQueryServiceLiveCandleTest {
         return candle;
     }
 
-    private Object readProperty(Object target, String property) throws ReflectiveOperationException {
-        try {
-            return target.getClass().getMethod(property).invoke(target);
-        } catch (NoSuchMethodException ignored) {
-            String getter = "get" + Character.toUpperCase(property.charAt(0)) + property.substring(1);
-            return target.getClass().getMethod(getter).invoke(target);
-        }
-    }
 }

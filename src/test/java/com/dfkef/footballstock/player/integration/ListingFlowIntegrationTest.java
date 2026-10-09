@@ -1,5 +1,21 @@
 package com.dfkef.footballstock.player.integration;
 
+import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
+import com.dfkef.footballstock.bot.service.MarketMakerOrderManager;
+import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
+import com.dfkef.footballstock.bot.strategy.MarketMakerOrderPlanCalculator;
+import com.dfkef.footballstock.bot.strategy.ValueForecastCalculator;
+import com.dfkef.footballstock.market.service.OrderExecutor;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.user.service.NotificationService;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import tools.jackson.databind.json.JsonMapper;
+
+import com.dfkef.footballstock.bot.domain.BotStrategyType;
+
 import static com.dfkef.footballstock.economy.domain.AccountType.BONUS_POOL;
 import static com.dfkef.footballstock.economy.domain.AccountType.LIQUIDITY_POOL;
 import static com.dfkef.footballstock.economy.domain.AccountType.SHARE_ISSUER;
@@ -30,7 +46,7 @@ import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
 import com.dfkef.footballstock.bot.strategy.PanicStrategy;
 import com.dfkef.footballstock.bot.domain.BotLifecycleStatus;
 import com.dfkef.footballstock.bot.repository.BotConfigRepository;
-import com.dfkef.footballstock.bot.service.BotProvisioningService;
+import com.dfkef.footballstock.bot.service.BotSetupService;
 import com.dfkef.footballstock.economy.domain.AccountTransaction;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
@@ -130,6 +146,7 @@ import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.ObjectMapper;
 
+@ActiveProfiles("test")
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({
@@ -143,16 +160,29 @@ import tools.jackson.databind.ObjectMapper;
         StatScoreCalculator.class,
         HistoricalScoreNormalizer.class,
         Es0Calculator.class,
-        BotProvisioningService.class,
+        BotSetupService.class,
+        MarketMakerOrderPlanCalculator.class,
+        ValueForecastCalculator.class,
+        BotContextFactory.class,
+        BotInputLifecycle.class,
+        BotExpectationCalculator.class,
+        MarketMakerStrategy.class,
+        MarketMakerOrderManager.class,
+        OrderExecutor.class,
         ListingService.class,
         OrderValidator.class,
         TradeSettler.class,
         MatchingEngine.class,
-        OrderService.class
+        OrderService.class,
+        com.dfkef.footballstock.bot.service.BotOrderService.class,
+        com.dfkef.footballstock.bot.service.BotDecisionService.class
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Testcontainers
 class ListingFlowIntegrationTest {
+
+    @MockitoBean
+    private NotificationService notificationService;
 
     private static final long EXTERNAL_PLAYER_ID = 276L;
     private static final long LEAGUE_ID = 39L;
@@ -264,11 +294,18 @@ class ListingFlowIntegrationTest {
 
     @Test
     void duplicateListingDoesNotFundBotsTwice(@TempDir Path tempDir) throws IOException {
-        listPlayerThroughStageThree(tempDir);
-        assertThrows(RuntimeException.class, () -> listingService.listPlayer(new ListingRequest(
+        long playerId = listPlayerThroughStageThree(tempDir);
+        long cashBefore = jdbcTemplate.queryForObject("SELECT SUM(balance) FROM wallet", Long.class);
+        long holdingsBefore = jdbcTemplate.queryForObject("SELECT SUM(quantity) FROM holding", Long.class);
+        long treasuryBefore = accountTransactionService.getTreasuryShares(playerId);
+        BusinessException failure = assertThrows(BusinessException.class, () -> listingService.listPlayer(new ListingRequest(
                 EXTERNAL_PLAYER_ID, "Erling Haaland", "https://media.api-sports.io/football/players/276.png",
-                "Manchester City", "FW", 50), playerSeasonStatsProvider, listingDataProvider));
+                "Manchester City", "FW", 50_000), playerSeasonStatsProvider, listingDataProvider));
 
+        assertEquals(ErrorCode.DUPLICATE_LISTING, failure.getErrorCode());
+        assertEquals(cashBefore, jdbcTemplate.queryForObject("SELECT SUM(balance) FROM wallet", Long.class));
+        assertEquals(holdingsBefore, jdbcTemplate.queryForObject("SELECT SUM(quantity) FROM holding", Long.class));
+        assertEquals(treasuryBefore, accountTransactionService.getTreasuryShares(playerId));
         assertEquals(41L, botConfigRepository.count());
         assertEquals(88L, accountTransactionRepository.count());
         assertEquals(1L, playerRepository.count());
@@ -291,6 +328,10 @@ class ListingFlowIntegrationTest {
             assertEquals(0L, walletRepository.count());
             assertEquals(0L, holdingRepository.count());
             assertEquals(0L, accountTransactionRepository.count());
+            assertEquals(0, memberRepository.findByRole(Role.BOT).size());
+            assertEquals(0L, seasonInputRepository.count());
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM es0_season_competition", Long.class));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM mm_ladder_state", Long.class));
         } finally {
             jdbcTemplate.execute("DROP TRIGGER test_reject_bot_funding");
         }
@@ -305,19 +346,18 @@ class ListingFlowIntegrationTest {
         Member marketMaker = prepareTradingParticipants(listedPlayer);
         long marketMakerId = marketMaker.getId();
         long marketMakerInitialShares = listedPlayer.getTotalShares() * 30L / 100L / 2L;
+        long firstAskPrice = listedPlayer.getListingPrice()
+                + Math.max(1L, listedPlayer.getListingPrice() * 60L / 10_000L);
         assertReplayIsConsistent();
 
-        OrderResponse sellResponse = orderService.placeOrder(
-                marketMakerId,
-                new OrderRequest(playerId, OrderSide.SELL, listedPlayer.getListingPrice(), 4L)
-        );
+        // 사용자 주문 접수 이벤트가 상장 때 저장한 MM 가격표의 지속 호가를 만든다.
         OrderResponse buyResponse = orderService.placeOrder(
                 BUYER_ID,
-                new OrderRequest(playerId, OrderSide.BUY, listedPlayer.getListingPrice() + 30L, 4L)
+                new OrderRequest(playerId, OrderSide.BUY, firstAskPrice + 1L, 4L)
         );
 
         Trade trade = tradeRepository.findAll().getFirst();
-        Order sellOrder = orderRepository.findById(sellResponse.orderId()).orElseThrow();
+        Order sellOrder = orderRepository.findById(trade.getSellOrderId()).orElseThrow();
         Order buyOrder = orderRepository.findById(buyResponse.orderId()).orElseThrow();
         Holding buyerHolding = holdingRepository.findById(
                 new HoldingId(BUYER_ID, playerId)
@@ -327,14 +367,22 @@ class ListingFlowIntegrationTest {
         ).orElseThrow();
 
         assertAll(
+                () -> assertEquals(1L, tradeRepository.count()),
                 () -> assertEquals(playerId, trade.getPlayerId()),
-                () -> assertEquals(listedPlayer.getListingPrice(), trade.getPrice()),
+                () -> assertEquals(marketMakerId, trade.getSellerId()),
+                () -> assertEquals(BUYER_ID, trade.getBuyerId()),
+                () -> assertEquals(firstAskPrice, trade.getPrice()),
                 () -> assertEquals(4L, trade.getQuantity()),
-                () -> assertEquals(OrderStatus.FILLED, sellOrder.getStatus()),
+                () -> assertEquals(OrderStatus.PARTIALLY_FILLED, sellOrder.getStatus()),
+                () -> assertEquals(30L, sellOrder.getQuantity()),
+                () -> assertEquals(26L, sellOrder.getRemainingQuantity()),
                 () -> assertEquals(OrderStatus.FILLED, buyOrder.getStatus()),
                 () -> assertEquals(4L, buyerHolding.getQuantity()),
                 () -> assertEquals(marketMakerInitialShares - 4L,
-                        marketMakerHolding.getQuantity())
+                        marketMakerHolding.getQuantity() + marketMakerHolding.getLockedQuantity()),
+                () -> assertEquals(4L, jdbcTemplate.queryForObject(
+                        "SELECT net_sold_quantity FROM mm_ladder_state WHERE player_id = ?",
+                        Long.class, playerId))
         );
 
         List<AccountTransaction> settlementRows = accountTransactionRepository.findAll().stream()
@@ -355,15 +403,15 @@ class ListingFlowIntegrationTest {
     @Test
     void panicBotSellsInitialSharesIntoMarketMakerBid(@TempDir Path tempDir) throws IOException {
         Player player = playerRepository.findById(listPlayerThroughStageThree(tempDir)).orElseThrow();
-        BotConfig marketMaker = activeBot("MM");
-        BotConfig panic = activeBot("PANIC");
-        OrderIntent bid = new MarketMakerStrategy().evaluate(botContext(marketMaker, player, List.of())).stream()
+        BotConfig marketMaker = activeBot(BotStrategyType.MM);
+        BotConfig panic = activeBot(BotStrategyType.PANIC);
+        OrderIntent bid = new MarketMakerStrategy().evaluate(botContext(marketMaker, player, List.of())).newOrders().stream()
                 .filter(intent -> intent.side() == OrderSide.BUY).findFirst().orElseThrow();
         assertTrue(orderService.placePostOnlyOrder(marketMaker.getBotId(), orderRequest(bid)).isPresent());
 
         BotVisibleEvent injury = new BotVisibleEvent(1L, EventType.INJURY,
                 EXTERNAL_PLAYER_ID, TEAM_ID, null, null);
-        OrderIntent sell = new PanicStrategy().evaluate(botContext(panic, player, List.of(injury))).stream()
+        OrderIntent sell = new PanicStrategy().evaluate(botContext(panic, player, List.of(injury))).newOrders().stream()
                 .filter(intent -> intent.side() == OrderSide.SELL).findFirst().orElseThrow();
         orderService.placeOrder(panic.getBotId(), orderRequest(sell));
 
@@ -377,15 +425,15 @@ class ListingFlowIntegrationTest {
     @Test
     void panicBotBuysWithInitialCashFromMarketMakerAsk(@TempDir Path tempDir) throws IOException {
         Player player = playerRepository.findById(listPlayerThroughStageThree(tempDir)).orElseThrow();
-        BotConfig marketMaker = activeBot("MM");
-        BotConfig panic = activeBot("PANIC");
-        OrderIntent ask = new MarketMakerStrategy().evaluate(botContext(marketMaker, player, List.of())).stream()
+        BotConfig marketMaker = activeBot(BotStrategyType.MM);
+        BotConfig panic = activeBot(BotStrategyType.PANIC);
+        OrderIntent ask = new MarketMakerStrategy().evaluate(botContext(marketMaker, player, List.of())).newOrders().stream()
                 .filter(intent -> intent.side() == OrderSide.SELL).findFirst().orElseThrow();
         assertTrue(orderService.placePostOnlyOrder(marketMaker.getBotId(), orderRequest(ask)).isPresent());
 
         BotVisibleEvent goal = new BotVisibleEvent(1L, EventType.GOAL,
                 EXTERNAL_PLAYER_ID, TEAM_ID, null, null);
-        OrderIntent buy = new PanicStrategy().evaluate(botContext(panic, player, List.of(goal))).stream()
+        OrderIntent buy = new PanicStrategy().evaluate(botContext(panic, player, List.of(goal))).newOrders().stream()
                 .filter(intent -> intent.side() == OrderSide.BUY).findFirst().orElseThrow();
         orderService.placeOrder(panic.getBotId(), orderRequest(buy));
 
@@ -396,9 +444,9 @@ class ListingFlowIntegrationTest {
         assertReplayIsConsistent();
     }
 
-    private BotConfig activeBot(String strategy) {
+    private BotConfig activeBot(BotStrategyType strategy) {
         return botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE).stream()
-                .filter(config -> config.getStrategy().equals(strategy)).findFirst().orElseThrow();
+                .filter(config -> config.getStrategy() == strategy).findFirst().orElseThrow();
     }
 
     private BotContext botContext(BotConfig config, Player player, List<BotVisibleEvent> events) {
@@ -409,7 +457,7 @@ class ListingFlowIntegrationTest {
                 List.of(player.getListingPrice()), player.getListingPrice(), null,
                 wallet.getBalance(), holding.getQuantity(), 25,
                 new ObjectMapper().readTree(config.getParams()), EXTERNAL_PLAYER_ID, TEAM_ID,
-                null, 0, 0, events);
+                null, 0, 0, events, null, null);
     }
 
     private OrderRequest orderRequest(OrderIntent intent) {
@@ -430,8 +478,8 @@ class ListingFlowIntegrationTest {
                 "https://media.api-sports.io/football/players/276.png",
                 "Manchester City",
                 "FW",
-                50
-        ), playerSeasonStatsProvider, listingDataProvider);
+                50_000
+        ), playerSeasonStatsProvider, listingDataProvider).playerId();
     }
 
     private Player assertCurrentStageThreeState(long playerId) {
@@ -458,7 +506,7 @@ class ListingFlowIntegrationTest {
                 .filter(holding -> holding.getPlayerId().equals(playerId))
                 .collect(Collectors.toMap(Holding::getMemberId, holding -> holding));
         BotConfig marketMakerConfig = botConfigs.stream()
-                .filter(botConfig -> botConfig.getStrategy().equals("MM"))
+                .filter(botConfig -> botConfig.getStrategy() == BotStrategyType.MM)
                 .findFirst()
                 .orElseThrow();
         long marketMakerId = marketMakerConfig.getBotId();
@@ -488,6 +536,7 @@ class ListingFlowIntegrationTest {
                 () -> assertEquals(5_000L, player.getListingPrice()),
                 () -> assertEquals(TOTAL_SHARES, player.getTotalShares()),
                 () -> assertEquals(10_000L, player.getEs0BaselineMilli()),
+                () -> assertEquals(1_000_000L, player.getParticipationBaselinePpm()),
                 () -> assertEquals(1_000L, player.getDividendUnit()),
                 () -> assertEquals(BotIntensity.HIGH, player.getBotIntensity()),
                 () -> assertEquals(PlayerStatus.LISTED, player.getStatus()),
@@ -497,6 +546,9 @@ class ListingFlowIntegrationTest {
         assertEquals(2, inputs.size());
         assertSeasonInput(inputs.get(0), 2023);
         assertSeasonInput(inputs.get(1), 2024);
+        assertEquals(List.of(2023, 2024), jdbcTemplate.queryForList(
+                "SELECT season_year FROM es0_season_competition WHERE player_id = ? AND league_id = ? ORDER BY season_year",
+                Integer.class, playerId, LEAGUE_ID));
 
         AccountTransaction issuer = issueRows.stream()
                 .filter(row -> row.getAccountType() == SHARE_ISSUER)
@@ -527,7 +579,7 @@ class ListingFlowIntegrationTest {
                 () -> assertEquals(41, walletBalanceByMemberId.size()),
                 () -> assertEquals(41, botConfigs.size()),
                 () -> assertEquals(1L, botConfigs.stream()
-                        .filter(botConfig -> botConfig.getStrategy().equals("MM")).count()),
+                        .filter(botConfig -> botConfig.getStrategy() == BotStrategyType.MM).count()),
                 () -> assertEquals(5L, botConfigs.stream()
                         .filter(botConfig -> botConfig.getParams().contains("\"alpha\": 0.1,")).count()),
                 () -> assertEquals(8L, botConfigs.stream()
@@ -535,9 +587,9 @@ class ListingFlowIntegrationTest {
                 () -> assertEquals(3L, botConfigs.stream()
                         .filter(botConfig -> botConfig.getParams().contains("\"alpha\": 0.25,")).count()),
                 () -> assertEquals(14L, botConfigs.stream()
-                        .filter(botConfig -> botConfig.getStrategy().equals("MOMENTUM")).count()),
+                        .filter(botConfig -> botConfig.getStrategy() == BotStrategyType.MOMENTUM).count()),
                 () -> assertEquals(10L, botConfigs.stream()
-                        .filter(botConfig -> botConfig.getStrategy().equals("PANIC")).count()),
+                        .filter(botConfig -> botConfig.getStrategy() == BotStrategyType.PANIC).count()),
                 () -> assertEquals(marketMakerShares, marketMakerHolding.getQuantity()),
                 () -> assertEquals(0L, marketMakerHolding.getTotalCost()),
                 () -> assertEquals(marketMakerFunding, walletBalanceByMemberId.get(marketMakerId)),
@@ -546,14 +598,14 @@ class ListingFlowIntegrationTest {
                 () -> assertEquals(directionalFunding, directionalCash + directionalShares * listingPriceUnit),
                 () -> assertEquals((10L + marketMakerMaxShares) * listingPriceUnit,
                         marketMakerFunding + marketMakerShares * listingPriceUnit),
-                () -> assertEquals(TOTAL_SHARES, TOTAL_SHARES - marketMakerShares - directionalShares
+                () -> assertEquals(TOTAL_SHARES, accountTransactionService.getTreasuryShares(playerId)
                         + holdingByMemberId.values().stream().mapToLong(Holding::getQuantity).sum()),
                 () -> assertEquals(0L, orderRepository.count()),
                 () -> assertEquals(0L, tradeRepository.count()),
                 () -> assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM price_candle", Integer.class))
         );
         for (BotConfig config : botConfigs) {
-            if (!config.getStrategy().equals("MM")) {
+            if (config.getStrategy() != BotStrategyType.MM) {
                 Holding holding = holdingByMemberId.get(config.getBotId());
                 long cash = walletBalanceByMemberId.get(config.getBotId());
                 assertEquals(holding.getQuantity() * listingPriceUnit, holding.getTotalCost());
@@ -599,6 +651,7 @@ class ListingFlowIntegrationTest {
                 () -> assertEquals(season, input.getSeasonYear()),
                 () -> assertEquals(380_000L, input.getAdjustedScoreSumMilli()),
                 () -> assertEquals(38, input.getTeamGames()),
+                () -> assertEquals(38, input.getAppearances()),
                 () -> assertEquals("API_FOOTBALL", input.getStatsProvider()),
                 () -> assertEquals("OPTA", input.getStrengthSource()),
                 () -> assertEquals(STRENGTH_DATE, input.getStrengthSourceAsOfDate())
@@ -618,7 +671,7 @@ class ListingFlowIntegrationTest {
 
         BotConfig marketMakerConfig = botConfigRepository
                 .findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE).stream()
-                .filter(botConfig -> botConfig.getStrategy().equals("MM"))
+                .filter(botConfig -> botConfig.getStrategy() == BotStrategyType.MM)
                 .findFirst()
                 .orElseThrow();
         Member marketMaker = memberRepository.findById(marketMakerConfig.getBotId()).orElseThrow();
@@ -687,11 +740,21 @@ class ListingFlowIntegrationTest {
     private void clearDatabase() {
         jdbcTemplate.execute("TRUNCATE TABLE account_transaction");
         List.of(
+                "bot_input_observation",
+                "bot_order_signal",
+                "momentum_bot_state",
+                "panic_bot_state",
+                "value_trading_cycle_order",
+                "value_trading_cycle",
+                "value_bot_state",
+                "mm_ladder_state",
                 "bot_config",
+                "price_candle",
                 "trade",
                 "orders",
                 "holding",
                 "wallet",
+                "es0_season_competition",
                 "es0_season_input",
                 "fixture_listed_player",
                 "player_match_stat",
@@ -741,6 +804,11 @@ class ListingFlowIntegrationTest {
 
     @TestConfiguration(proxyBeanMethods = false)
     static class TestClockAndHttpConfig {
+
+        @Bean
+        ObjectMapper objectMapper() {
+            return JsonMapper.builder().build();
+        }
 
         @Bean
         Clock clock() {
@@ -821,7 +889,9 @@ class ListingFlowIntegrationTest {
                             "Erling Haaland",
                             "https://media.api-sports.io/football/players/276.png",
                             "Manchester City",
-                            "FW"
+                            "FW",
+                            TEAM_ID,
+                            null
                     );
                 }
 

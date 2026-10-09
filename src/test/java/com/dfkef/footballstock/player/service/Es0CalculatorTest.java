@@ -35,6 +35,11 @@ class Es0CalculatorTest {
     }
 
     @Test
+    void doesNotCapAHighBaseline() {
+        assertEquals(50_000L, calculator.calculateMilli(500_000L, 10, 500_000L, 10));
+    }
+
+    @Test
     @DisplayName("두 시즌 경기 수는 모두 양수여야 한다")
     void rejectsNonPositiveTeamGames() {
         assertThrows(IllegalArgumentException.class,

@@ -288,7 +288,7 @@ public class ReplayProvider implements MatchEventProvider {
                         fixtureId,
                         statLine.externalPlayerId(),
                         statLine.externalTeamId(),
-                        statLine.ratingMilli(),
+                        statLine.ratingMilliForBot(),
                         ratingSnapshot.ratingSnapshotId(),
                         receivedAt));
             }

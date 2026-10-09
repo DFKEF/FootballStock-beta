@@ -3,6 +3,7 @@ package com.dfkef.footballstock.global.auth;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -11,6 +12,12 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.io.Decoders;
+import io.jsonwebtoken.security.Keys;
 
 /**
  * {@link JwtTokenProvider} 스펙 테스트 (TDD RED) — 순수 단위, Spring 없이 검증한다.
@@ -46,21 +53,30 @@ class JwtTokenProviderTest {
         assertEquals(42L, provider.getMemberId(token));
     }
 
-    @Test
-    @DisplayName("페이로드 규칙: subject=memberId, role claim, 만료 시간(exp)이 모두 담긴다")
-    void payloadContainsSubjectRoleAndExpiry() {
-        // given
-        String token = provider.createAccessToken(42L, "USER");
+    @ParameterizedTest
+    @CsvSource({"ACCESS, 3600", "REFRESH, 1209600"})
+    @DisplayName("각 토큰은 정확한 발급·만료 시각과 종류를 담고 자기 용도로만 유효하다")
+    void payloadContainsSubjectRoleAndExpiry(String tokenType, long ttlSeconds) {
+        String token = tokenType.equals("ACCESS")
+                ? provider.createAccessToken(42L, "USER")
+                : provider.createRefreshToken(42L, "USER");
+        Claims claims = Jwts.parser().verifyWith(Keys.hmacShaKeyFor(Decoders.BASE64.decode(SECRET)))
+                .clock(() -> java.util.Date.from(CLOCK.instant())).build().parseSignedClaims(token).getPayload();
 
-        // when — JWT는 header.payload.signature 3조각. 가운데를 Base64URL 디코딩하면 claim JSON
-        String[] parts = token.split("\\.");
-        assertEquals(3, parts.length);
-        String payload = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+        assertEquals("42", claims.getSubject());
+        assertEquals("USER", claims.get("role", String.class));
+        assertEquals(tokenType, claims.get("tokenType", String.class));
+        assertEquals(CLOCK.instant(), claims.getIssuedAt().toInstant());
+        assertEquals(CLOCK.instant().plusSeconds(ttlSeconds), claims.getExpiration().toInstant());
+        assertEquals(tokenType.equals("ACCESS"), provider.validateAccessToken(token));
+        assertEquals(tokenType.equals("REFRESH"), provider.validateRefreshToken(token));
 
-        // then — subject에 memberId, role claim, 만료 시간
-        assertTrue(payload.contains("\"sub\":\"42\""), "subject must carry memberId, payload=" + payload);
-        assertTrue(payload.contains("\"role\":\"USER\""), "role claim missing, payload=" + payload);
-        assertTrue(payload.contains("\"exp\""), "expiry claim missing, payload=" + payload);
+        JwtTokenProvider beforeExpiry = providerAt(CLOCK.instant().plusSeconds(ttlSeconds - 1));
+        JwtTokenProvider afterExpiry = providerAt(CLOCK.instant().plusSeconds(ttlSeconds + 1));
+        assertEquals(tokenType.equals("ACCESS"), beforeExpiry.validateAccessToken(token));
+        assertEquals(tokenType.equals("REFRESH"), beforeExpiry.validateRefreshToken(token));
+        assertFalse(afterExpiry.validateAccessToken(token));
+        assertFalse(afterExpiry.validateRefreshToken(token));
     }
 
     @Test
@@ -81,13 +97,16 @@ class JwtTokenProviderTest {
     }
 
     @Test
-    @DisplayName("위조 검증: 서명 끝 한 글자만 달라져도 거부된다")
+    @DisplayName("위조 검증: 서명 바이트 하나가 달라져도 거부된다")
     void tamperedSignatureIsRejected() {
         // given — 서명(마지막 조각)의 끝 문자 하나를 뒤집는다
         String token = provider.createAccessToken(7L, "USER");
-        char last = token.charAt(token.length() - 1);
-        char flipped = (last == 'A') ? 'B' : 'A';
-        String forged = token.substring(0, token.length() - 1) + flipped;
+        // 첫 서명 바이트를 바꾼다. Base64URL 끝의 미사용 비트 변화와 구분한다.
+        String[] parts = token.split("\\.");
+        byte[] signature = Base64.getUrlDecoder().decode(parts[2]);
+        signature[0] ^= 1;
+        String forged = parts[0] + "." + parts[1] + "."
+                + Base64.getUrlEncoder().withoutPadding().encodeToString(signature);
 
         // when · then
         assertFalse(provider.validateAccessToken(forged));
@@ -115,5 +134,22 @@ class JwtTokenProviderTest {
         // then — role이 USER로 뭉개지면 D42(봇 보너스 거부) 같은 role 검사가 전부 무력화된다
         assertTrue(payload.contains("\"role\":\"BOT\""), "payload=" + payload);
         assertEquals(1_001L, provider.getMemberId(token));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, USER", "-1, USER", "42, UNKNOWN"})
+    void signedTokensWithInvalidIdentityAreRejected(long memberId, String role) {
+        assertFalse(provider.validateAccessToken(provider.createAccessToken(memberId, role)));
+        assertFalse(provider.validateRefreshToken(provider.createRefreshToken(memberId, role)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, 1209600", "-1, 1209600", "3600, 0", "3600, -1"})
+    void nonPositiveExpirationSettingsAreRejected(long accessTtl, long refreshTtl) {
+        assertThrows(IllegalStateException.class, () -> new JwtTokenProvider(SECRET, accessTtl, refreshTtl, CLOCK));
+    }
+
+    private JwtTokenProvider providerAt(Instant instant) {
+        return new JwtTokenProvider(SECRET, 3_600L, 1_209_600L, Clock.fixed(instant, ZoneOffset.UTC));
     }
 }

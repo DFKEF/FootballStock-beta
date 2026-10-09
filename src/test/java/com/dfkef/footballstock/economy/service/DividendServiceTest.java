@@ -78,9 +78,53 @@ import org.mockito.ArgumentCaptor;
  */
 class DividendServiceTest {
 
+    @Test
+    void previewUsesStoredRosterStatsWithoutPaying() {
+        Fixture fixture = mock(Fixture.class);
+        when(fixtureRepository.findById(1L)).thenReturn(Optional.of(fixture));
+        Player player = mock(Player.class);
+        when(player.getId()).thenReturn(10L);
+        when(player.getName()).thenReturn("Player");
+        when(player.getDividendUnit()).thenReturn(4_000L);
+        when(fixture.getHomeDifficultyWeightMilli()).thenReturn(500L);
+        when(fixtureListedPlayerRepository.findByFixtureIdOrderByPlayerIdAsc(1L)).thenReturn(List.of(
+                com.dfkef.footballstock.feed.domain.FixtureListedPlayer.builder()
+                        .fixtureId(1L).playerId(10L).teamSide(MatchSide.HOME).externalTeamId(30L).build()));
+        when(playerRepository.findAllById(List.of(10L))).thenReturn(List.of(player));
+        when(playerMatchStatRepository.findByFixtureIdAndPlayerIdIn(1L, List.of(10L)))
+                .thenReturn(List.of(matchStat(MatchSide.HOME, 89, 3, 0, 9_300, 0)));
+
+        var preview = service.getFixtureDividendPreview(1L);
+        assertEquals(30_600L, preview.getFirst().statScoreMilli());
+        assertEquals(61_200L, preview.getFirst().perShareAmountUnit());
+        verifyNoInteractions(walletRepository, payoutRepository, accountTransactionService, entitlementRepository);
+    }
+
+    @Test
+    void previewKeepsUncollectedStatsUnknown() {
+        Fixture fixture = mock(Fixture.class);
+        Player player = mock(Player.class);
+        when(player.getId()).thenReturn(10L);
+        when(player.getDividendUnit()).thenReturn(120L);
+        when(fixtureRepository.findById(1L)).thenReturn(Optional.of(fixture));
+        when(fixture.getHomeDifficultyWeightMilli()).thenReturn(1_000L);
+        when(fixtureListedPlayerRepository.findByFixtureIdOrderByPlayerIdAsc(1L)).thenReturn(List.of(
+                com.dfkef.footballstock.feed.domain.FixtureListedPlayer.builder()
+                        .fixtureId(1L).playerId(10L).teamSide(MatchSide.HOME).externalTeamId(30L).build()));
+        when(playerRepository.findAllById(List.of(10L))).thenReturn(List.of(player));
+
+        var preview = service.getFixtureDividendPreview(1L).getFirst();
+        org.junit.jupiter.api.Assertions.assertNull(preview.minutes());
+        org.junit.jupiter.api.Assertions.assertNull(preview.statScoreMilli());
+        org.junit.jupiter.api.Assertions.assertNull(preview.perShareAmountUnit());
+        verifyNoInteractions(walletRepository, payoutRepository, accountTransactionService, entitlementRepository);
+    }
+
     private static final Instant FIXED_NOW = Instant.parse("2026-07-23T12:00:00Z");
 
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
+    private final com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository fixtureListedPlayerRepository =
+            mock(com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository.class);
     private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
     private final PlayerMatchStatRepository playerMatchStatRepository = mock(PlayerMatchStatRepository.class);
     private final HoldingRepository holdingRepository = mock(HoldingRepository.class);
@@ -101,7 +145,7 @@ class DividendServiceTest {
             payoutRepository,
             accountTransactionService,
             new StatScoreCalculator(),   // 순수 계산기 — mock 불필요
-            Clock.fixed(FIXED_NOW, ZoneOffset.UTC));
+            Clock.fixed(FIXED_NOW, ZoneOffset.UTC), fixtureListedPlayerRepository);
 
     @Test
     @DisplayName("이중 정산 방지: 이미 정산된 선수·경기면 예외 없이 스킵하고 아무것도 저장하지 않는다 (§5)")
@@ -117,18 +161,8 @@ class DividendServiceTest {
         verify(payoutRepository).existsByFixtureIdAndPlayerId(1L, 10L);
         verify(payoutRepository, never()).save(any());
         verify(payoutRepository, never()).saveAll(any());
-    }
-
-    @Test
-    @DisplayName("멱등 확인이 첫 단계: 스킵 경로에서는 선수 조회도 스냅샷 접근도 없어야 한다")
-    void settleChecksIdempotencyBeforeTouchingAnythingElse() {
-        // settle javadoc의 순서 ①이 exists 확인이다. 스킵인데 선수 락(FOR UPDATE)이나
-        // 스냅샷 조회부터 잡는 구현은 불필요한 락 경합을 만든다.
-        when(payoutRepository.existsByFixtureIdAndPlayerId(1L, 10L)).thenReturn(true);
-
-        assertDoesNotThrow(() -> service.settle(1L, 10L));
-
-        verifyNoInteractions(playerRepository, entitlementRepository);
+        verifyNoInteractions(playerRepository, fixtureRepository, entitlementRepository,
+                walletRepository, accountTransactionService);
     }
 
     @Test
@@ -142,8 +176,8 @@ class DividendServiceTest {
         when(fixtureRepository.findById(1L)).thenReturn(Optional.of(fixture));
         when(holdingRepository.findHoldersForDividendSnapshot(10L)).thenReturn(List.of(holding));
         when(holding.getMemberId()).thenReturn(20L);
-        when(holding.getQuantity()).thenReturn(0L);
-        when(holding.getLockedQuantity()).thenReturn(10L);
+        when(holding.getQuantity()).thenReturn(7L);
+        when(holding.getLockedQuantity()).thenReturn(3L);
         when(memberRepository.getReferenceById(20L)).thenReturn(member);
 
         service.onFullTime(1L, 10L);
@@ -155,45 +189,7 @@ class DividendServiceTest {
         assertEquals(player, entitlement.getPlayer());
         assertEquals(member, entitlement.getMember());
         assertEquals(10L, entitlement.getQuantityAtFt());
-    }
-
-    @Test
-    @DisplayName("FT에서는 보유량만 확정하고 임시 배당을 지갑이나 지급 기록에 반영하지 않는다")
-    void fullTimeSnapshotDoesNotPayProvisionalDividend() {
-        Player player = mock(Player.class);
-        Fixture fixture = mock(Fixture.class);
-        Holding holding = mock(Holding.class);
-        Member member = mock(Member.class);
-        when(playerRepository.findWithLockById(10L)).thenReturn(Optional.of(player));
-        when(fixtureRepository.findById(1L)).thenReturn(Optional.of(fixture));
-        when(holdingRepository.findHoldersForDividendSnapshot(10L)).thenReturn(List.of(holding));
-        when(holding.getMemberId()).thenReturn(20L);
-        when(holding.getQuantity()).thenReturn(10L);
-        when(holding.getLockedQuantity()).thenReturn(0L);
-        when(memberRepository.getReferenceById(20L)).thenReturn(member);
-
-        service.onFullTime(1L, 10L);
-
-        verify(entitlementRepository).saveAll(any());
         verifyNoInteractions(walletRepository, payoutRepository, accountTransactionService);
-    }
-
-    @Test
-    @DisplayName("FT 처리는 당시 스탯을 읽고 지갑·거래 기록은 건드리지 않는다")
-    void fullTimeReadsCurrentStatsWithoutPaying() {
-        Player player = mock(Player.class);
-        Fixture fixture = mock(Fixture.class);
-        when(playerRepository.findWithLockById(10L)).thenReturn(Optional.of(player));
-        when(fixtureRepository.findById(1L)).thenReturn(Optional.of(fixture));
-        when(holdingRepository.findHoldersForDividendSnapshot(10L)).thenReturn(List.of());
-        when(playerMatchStatRepository.findByFixtureIdAndPlayerId(1L, 10L))
-                .thenReturn(Optional.of(matchStat(MatchSide.HOME, 90, 0, 0, 6_500, 0)));
-
-        service.onFullTime(1L, 10L);
-
-        // 현재 생성자 계약에서는 임시 계산을 하려면 FT 스탯을 읽어야 한다.
-        verify(playerMatchStatRepository).findByFixtureIdAndPlayerId(1L, 10L);
-        verifyNoInteractions(walletRepository, accountTransactionService);
     }
 
     @Test

@@ -44,6 +44,7 @@ class FixtureSettlementServiceSupplementTest {
     private PlayerRepository playerRepository;
     private PlayerMatchStatRepository matchStatRepository;
     private DividendService dividendService;
+    private com.dfkef.footballstock.user.service.NotificationService notificationService;
     private FixtureSettlementService service;
 
     @BeforeEach
@@ -53,6 +54,7 @@ class FixtureSettlementServiceSupplementTest {
         playerRepository = mock(PlayerRepository.class);
         matchStatRepository = mock(PlayerMatchStatRepository.class);
         dividendService = mock(DividendService.class);
+        notificationService = mock(com.dfkef.footballstock.user.service.NotificationService.class);
         service = new FixtureSettlementService(
                 fixtureRepository,
                 listedPlayerRepository,
@@ -67,7 +69,39 @@ class FixtureSettlementServiceSupplementTest {
                 mock(APIbasedSyncService.class),
                 mock(FeedAdminAlertService.class),
                 mock(TransactionTemplate.class),
+                notificationService,
                 Clock.systemUTC());
+    }
+
+    @Test
+    void settledSupplementAddsOnlyActualPaidAmountToExistingNotice() {
+        stubSupplementableFixture(FixtureStatus.SETTLED);
+        when(dividendService.settle(FIXTURE_ID, PLAYER_ID)).thenReturn(java.util.Map.of(5L, 120L));
+        service.supplementPlayer(FIXTURE_ID, PLAYER_ID, MatchSide.HOME);
+        verify(notificationService).supplementDividend(5L, FIXTURE_ID, 120L);
+    }
+
+    @Test
+    void fixtureSettlementCombinesActualAmountsAcrossPlayers() {
+        stubSupplementableFixture(FixtureStatus.FINISHED);
+        FixtureListedPlayer first = mock(FixtureListedPlayer.class);
+        FixtureListedPlayer second = mock(FixtureListedPlayer.class);
+        when(first.getPlayerId()).thenReturn(20L);
+        when(second.getPlayerId()).thenReturn(21L);
+        when(listedPlayerRepository.findByFixtureIdOrderByPlayerIdAsc(FIXTURE_ID))
+                .thenReturn(java.util.List.of(first, second));
+        when(dividendService.settle(FIXTURE_ID, 20L)).thenReturn(java.util.Map.of(5L, 120L));
+        when(dividendService.settle(FIXTURE_ID, 21L)).thenReturn(java.util.Map.of(5L, 80L));
+        when(playerRepository.findById(20L)).thenReturn(Optional.of(
+                mock(com.dfkef.footballstock.player.domain.Player.class)));
+        when(playerRepository.findById(21L)).thenReturn(Optional.of(
+                mock(com.dfkef.footballstock.player.domain.Player.class)));
+        service.settleFixture(FIXTURE_ID);
+        ArgumentCaptor<com.dfkef.footballstock.user.dto.NotificationCreateData> saved =
+                ArgumentCaptor.forClass(com.dfkef.footballstock.user.dto.NotificationCreateData.class);
+        verify(notificationService).createNotification(saved.capture());
+        assertEquals(200L, saved.getValue().amountUnit());
+        assertEquals(2, saved.getValue().playerCount());
     }
 
     @ParameterizedTest(name = "{0}")

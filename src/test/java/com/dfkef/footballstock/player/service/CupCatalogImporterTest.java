@@ -19,6 +19,10 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.mock.web.MockMultipartFile;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 
@@ -40,7 +44,7 @@ class CupCatalogImporterTest {
                 .thenReturn(expected);
         CupCatalogImporter importer = new CupCatalogImporter(catalogSync);
 
-        CatalogSyncResult actual = importer.importCatalog(csv);
+        CatalogSyncResult actual = importer.importCatalog(new MockMultipartFile("cupCsv", "cups.csv", "text/csv", Files.readAllBytes(csv)));
 
         assertEquals(expected, actual);
         ArgumentCaptor<Set<CompetitionType>> typeCaptor = ArgumentCaptor.forClass(Set.class);
@@ -70,6 +74,23 @@ class CupCatalogImporterTest {
 
         assertEquals(true, exception.getMessage().endsWith(":2"));
         verifyNoInteractions(catalogSync);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"unknown", "duplicate", "empty"})
+    void rejectsInvalidCatalogBeforeSync(String variant) throws Exception {
+        String header = "api_football_league_id,competition_type,country_name,api_football_cup_name,players_statistics,fixtures_players\n";
+        String valid = "73,DOMESTIC_CUP_PRIMARY,Brazil,Copa,TRUE,TRUE\n";
+        String rows = switch (variant) {
+            case "unknown" -> "73,UNKNOWN,Brazil,Copa,TRUE,TRUE\n";
+            case "duplicate" -> valid + valid;
+            default -> "";
+        };
+        CompetitionCatalogSync sync = mock(CompetitionCatalogSync.class);
+        var importer = new CupCatalogImporter(sync);
+        Path csv = writeCsv(header + rows);
+        assertThrows(IllegalStateException.class, () -> importer.importCatalog(csv));
+        verifyNoInteractions(sync);
     }
 
     private Path writeCsv(String content) throws Exception {

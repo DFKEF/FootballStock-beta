@@ -16,6 +16,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -23,12 +25,14 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 @DataJpaTest
+@ActiveProfiles("test")
 @Testcontainers
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({CandleAggregator.class, CandleAggregatorTest.TestClockConfig.class})
@@ -131,16 +135,29 @@ class CandleAggregatorTest {
     @Test
     @DisplayName("일봉은 UTC 자정, 주봉은 ISO 월요일 UTC 자정을 구간 시작으로 사용한다")
     void usesUtcDayAndIsoWeekBoundaries() {
-        // given — 수요일 UTC 자정 직전 체결과 다음 주 월요일 시각을 준비한다.
-        clock.setInstant(Instant.parse("2026-07-27T00:01:00Z"));
-        insertTrade(1L, 1_000L, 5L, "2026-07-22T23:59:59Z");
+        // given — 일요일 마지막 체결과 월요일 첫 체결의 가격·수량을 다르게 둔다.
+        insertTrade(1L, 1_000L, 2L, "2026-07-26T23:59:58Z");
+        insertTrade(2L, 900L, 3L, "2026-07-26T23:59:59Z");
+        insertTrade(3L, 1_200L, 5L, "2026-07-27T00:00:00Z");
+        insertTrade(4L, 1_300L, 7L, "2026-07-27T00:00:01Z");
 
-        // when — 닫힌 상위 구간을 집계한다.
+        // when — 두 일봉을 먼저 확정하고 다음 주가 시작되면 두 주봉을 확정한다.
+        clock.setInstant(Instant.parse("2026-07-28T00:01:00Z"));
+        candleAggregator.aggregateRecentBuckets();
+        clock.setInstant(Instant.parse("2026-08-03T00:01:00Z"));
         candleAggregator.aggregateRecentBuckets();
 
-        // then — 일봉과 주봉 시작은 UTC 규칙을 따른다.
-        findCandle(CandleInterval.DAY_1, Instant.parse("2026-07-22T00:00:00Z"));
-        findCandle(CandleInterval.WEEK_1, Instant.parse("2026-07-20T00:00:00Z"));
+        // then — UTC 자정과 ISO 월요일 경계 양쪽을 서로 섞지 않는다.
+        List<PriceCandle> days = findCandles(
+                CandleInterval.DAY_1, "2026-07-20T00:00:00Z", "2026-08-03T00:00:00Z");
+        List<PriceCandle> weeks = findCandles(
+                CandleInterval.WEEK_1, "2026-07-20T00:00:00Z", "2026-08-03T00:00:00Z");
+        assertEquals(2, days.size());
+        assertEquals(2, weeks.size());
+        assertCandle(days.get(0), "2026-07-26T00:00:00Z", 1_000L, 1_000L, 900L, 900L, 5L);
+        assertCandle(days.get(1), "2026-07-27T00:00:00Z", 1_200L, 1_300L, 1_200L, 1_300L, 12L);
+        assertCandle(weeks.get(0), "2026-07-20T00:00:00Z", 1_000L, 1_000L, 900L, 900L, 5L);
+        assertCandle(weeks.get(1), "2026-07-27T00:00:00Z", 1_200L, 1_300L, 1_200L, 1_300L, 12L);
     }
 
     @Test
@@ -171,6 +188,16 @@ class CandleAggregatorTest {
                 "2026-07-14T23:59:59Z",
                 "2026-07-14T23:59:59Z"
         ).size());
+    }
+
+    private void assertCandle(PriceCandle candle, String bucketStart,
+            long open, long high, long low, long close, long volume) {
+        assertEquals(Instant.parse(bucketStart), candle.getBucketStart());
+        assertEquals(open, candle.getOpenPrice());
+        assertEquals(high, candle.getHighPrice());
+        assertEquals(low, candle.getLowPrice());
+        assertEquals(close, candle.getClosePrice());
+        assertEquals(volume, candle.getVolume());
     }
 
     private PriceCandle findCandle(CandleInterval interval, Instant bucketStart) {
@@ -214,10 +241,10 @@ class CandleAggregatorTest {
         jdbcTemplate.update(
                 """
                 INSERT INTO player
-                    (id, name, team, position, market_value_eur_m, listing_price,
+                    (id, name, team, position, market_value_eur_k, listing_price,
                      total_shares, es0_baseline_milli, dividend_unit,
                      bot_intensity, status, listed_at)
-                VALUES (?, 'player', 'team', 'FW', 100, 1000,
+                VALUES (?, 'player', 'team', 'FW', 100000, 1000,
                         10000, 1000, 10, 'HIGH', 'LISTED', ?)
                 """,
                 PLAYER_ID,
@@ -279,6 +306,16 @@ class CandleAggregatorTest {
 
     @TestConfiguration(proxyBeanMethods = false)
     static class TestClockConfig {
+
+        @Bean
+        static BeanFactoryPostProcessor disableScheduledInvocations() {
+            return beanFactory -> {
+                String name = org.springframework.scheduling.config.TaskManagementConfigUtils.SCHEDULED_ANNOTATION_PROCESSOR_BEAN_NAME;
+                if (beanFactory instanceof BeanDefinitionRegistry registry && registry.containsBeanDefinition(name)) {
+                    registry.removeBeanDefinition(name);
+                }
+            };
+        }
 
         @Bean
         MutableClock clock() {

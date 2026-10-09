@@ -37,7 +37,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * FT 보유량 기록부터 하루 뒤 최종 지급까지를 실제 {@link DividendService}로 이어서 검증한다.
+ * FT 보유량 기록과 최종 지급의 수량·중복 방지를 실제 {@link DividendService}로 검증한다.
  * <p>
  * 저장소는 상태를 들고 있는 가짜로 둔다. 한 번 저장한 보유량·지급 기록을 다음 호출이 그대로 보므로,
  * "한 번만 지급"은 테스트가 미리 정한 값이 아니라 서비스의 실제 중복 방지로 확인된다.
@@ -124,15 +124,18 @@ class DividendPayoutFlowTest {
                 payoutRepository,
                 accountTransactionService,
                 new StatScoreCalculator(),
-                Clock.fixed(SETTLED_AT, ZoneOffset.UTC)
+                Clock.fixed(SETTLED_AT, ZoneOffset.UTC),
+                mock(com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository.class)
         );
     }
 
     @Test
-    @DisplayName("FT에 10주를 적어 두고 7주를 판 뒤, 하루 뒤 최종 주당 120으로 1,200을 한 번만 지급한다")
+    @DisplayName("FT의 가용 7주·잠금 3주를 고정하고 현재 3주여도 최종 주당 120으로 한 번 지급한다")
     void paysFinalDividendOnceFromFullTimeQuantity() {
         // Given: FT 시점 10주 보유, FT 스탯은 90분·평점 6.5 (임시 주당 배당 100)
-        currentHoldingList = List.of(holding(10L));
+        Holding fullTimeHolding = holding(10L);
+        fullTimeHolding.reserve(3L);
+        currentHoldingList = List.of(fullTimeHolding);
         currentStat = stat(6_500);
 
         // When: 경기 종료 처리
@@ -147,6 +150,9 @@ class DividendPayoutFlowTest {
         // Given: FT 뒤 7주를 팔아 3주만 남았고, 하루 뒤 최종 자료로 평점이 6.6으로 정정됐다.
         currentHoldingList = List.of(holding(3L));
         currentStat = stat(6_600);
+        service.onFullTime(FIXTURE_ID, PLAYER_ID);
+        assertEquals(1, savedEntitlementList.size());
+        assertEquals(10L, savedEntitlementList.getFirst().getQuantityAtFt());
 
         // When: 최종 정산이 두 번 돈다 (재시도·중복 실행).
         service.settle(FIXTURE_ID, PLAYER_ID);

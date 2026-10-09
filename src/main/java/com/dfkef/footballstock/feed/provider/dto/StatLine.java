@@ -37,4 +37,8 @@ public record StatLine(
         int redCards,
         MatchSide teamSide
 ) {
+    /** 봇 평점 판단에서는 미출전 0점만 제외한다. 스탯 원본과 경기·팀 정보는 그대로 유지한다. */
+    public Integer ratingMilliForBot() {
+        return minutes == 0 && Integer.valueOf(0).equals(ratingMilli) ? null : ratingMilli;
+    }
 }

@@ -20,6 +20,7 @@ import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 @DataJpaTest
+@org.springframework.test.context.ActiveProfiles("test")
 @Testcontainers
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 class FixtureRepositoryTest {
@@ -98,10 +99,10 @@ class FixtureRepositoryTest {
         jdbcTemplate.update(
                 """
                 INSERT INTO player
-                    (id, name, team, position, market_value_eur_m, listing_price,
+                    (id, name, team, position, market_value_eur_k, listing_price,
                      total_shares, es0_baseline_milli, dividend_unit,
                      bot_intensity, status, listed_at)
-                VALUES (1, 'Player', 'Home', 'FW', 100, 1000,
+                VALUES (1, 'Player', 'Home', 'FW', 100000, 1000,
                         10000, 1000, 10, 'HIGH', 'LISTED', ?)
                 """,
                 NOW.minusSeconds(86_400));

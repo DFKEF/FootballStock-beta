@@ -11,7 +11,7 @@ import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
 import com.dfkef.footballstock.market.repository.OrderRepository;
-import com.dfkef.footballstock.market.service.OrderService;
+import com.dfkef.footballstock.bot.service.BotOrderService;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -20,21 +20,21 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link BotOrderTtlSweeper} — 봇 주문 TTL 60초 계약을 검증한다 (§7.1b 주문 위생).
+ * {@link BotOrderCleanupScheduler} — 봇 주문 TTL 60초 계약을 검증한다 (§7.1b 주문 위생).
  * <p>
  * {@code BotEngine}은 매 틱 cancel-replace로 자기 주문을 갈아치우지만, OFF·RETIRED로
  * 순회에서 빠진 봇의 주문은 아무도 걷지 않는다. 이 청소기가 그 안전망이다.
  */
-class BotOrderTtlSweeperTest {
+class BotOrderCleanupSchedulerTest {
 
     private static final Instant NOW = Instant.parse("2026-08-13T12:00:00Z");
 
     private final OrderRepository orderRepository = mock(OrderRepository.class);
-    private final OrderService orderService = mock(OrderService.class);
+    private final BotOrderService botOrderService = mock(BotOrderService.class);
     private final MarketConfigService marketConfigService = mock(MarketConfigService.class);
-    private final BotOrderTtlSweeper sweeper = new BotOrderTtlSweeper(
+    private final BotOrderCleanupScheduler sweeper = new BotOrderCleanupScheduler(
             orderRepository,
-            orderService,
+            botOrderService,
             marketConfigService,
             Clock.fixed(NOW, ZoneOffset.UTC)
     );
@@ -51,8 +51,8 @@ class BotOrderTtlSweeperTest {
 
         sweeper.tick();
 
-        verify(orderService).cancelActiveOrders(41L, 7L);
-        verify(orderService).cancelActiveOrders(42L, 8L);
+        verify(botOrderService).cancelExpiredBotOrders(41L, 7L, NOW.minusSeconds(60L));
+        verify(botOrderService).cancelExpiredBotOrders(42L, 8L, NOW.minusSeconds(60L));
     }
 
     @Test
@@ -64,7 +64,7 @@ class BotOrderTtlSweeperTest {
 
         sweeper.tick();
 
-        verify(orderService, never()).cancelActiveOrders(anyLong(), anyLong());
+        verify(botOrderService, never()).cancelExpiredBotOrders(anyLong(), anyLong(), org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -77,10 +77,10 @@ class BotOrderTtlSweeperTest {
                         new OrderRepository.BotOrderOwner(42L, 8L)
                 ));
         doThrow(new BusinessException(ErrorCode.PLAYER_NOT_FOUND))
-                .when(orderService).cancelActiveOrders(41L, 7L);
+                .when(botOrderService).cancelExpiredBotOrders(41L, 7L, NOW.minusSeconds(60L));
 
         sweeper.tick();
 
-        verify(orderService).cancelActiveOrders(42L, 8L);
+        verify(botOrderService).cancelExpiredBotOrders(42L, 8L, NOW.minusSeconds(60L));
     }
 }

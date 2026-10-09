@@ -45,6 +45,7 @@ class ApiFootballMatchStatProviderTest {
                 """);
 
         var result = provider.normalize(fixture(), playerStats);
+        assertEquals("API_FOOTBALL", provider.providerKey());
 
         assertEquals(2, result.size());
         assertEquals(MatchSide.HOME, result.get(0).teamSide());

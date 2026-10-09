@@ -1,18 +1,20 @@
 package com.dfkef.footballstock.feed.integration;
 
+import com.dfkef.footballstock.bot.domain.BotStrategyType;
+
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.domain.BotLifecycleStatus;
 import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.bot.engine.BotEngine;
 import com.dfkef.footballstock.bot.repository.BotConfigRepository;
-import com.dfkef.footballstock.bot.service.BotProvisioningService;
+import com.dfkef.footballstock.bot.service.BotSetupService;
 import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
 import com.dfkef.footballstock.bot.strategy.FairValueCalculator;
 import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
@@ -36,6 +38,7 @@ import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.domain.PlayerMatchEvent;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureFileReader;
+import com.dfkef.footballstock.feed.provider.ReplayFixtureFileNormalizer;
 import com.dfkef.footballstock.feed.provider.ApiFootballEventProvider;
 import com.dfkef.footballstock.feed.provider.ApiFootballMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
@@ -56,7 +59,6 @@ import com.dfkef.footballstock.feed.service.ReplayBasedSyncService;
 import com.dfkef.footballstock.feed.service.ReplayFixtureFileService;
 import com.dfkef.footballstock.feed.service.StatIngestService;
 import com.dfkef.footballstock.global.common.MarketConfigService;
-import com.dfkef.footballstock.global.common.Money;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.HoldingId;
 import com.dfkef.footballstock.market.domain.Trade;
@@ -88,7 +90,6 @@ import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
 import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
 import com.dfkef.footballstock.player.provider.dto.ListingData.TeamSeasonFixture;
 import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
-import com.dfkef.footballstock.player.dto.StatScoreData.Stat;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -144,10 +145,11 @@ import tools.jackson.databind.ObjectMapper;
  *   <li>배당 — 정정 유예가 지난 뒤 {@code S × D × w}가 지급되고 거래 기록이 맞아떨어진다
  * </ol>
  * 리플레이는 결정론이어야 하므로 (D31) 시계를 테스트가 직접 밀고 스케줄러 틱도 직접 호출한다.
- * 경기 1분이 실제 10초가 되도록 6배속으로 재생하기 때문에, 봇 반응 대기 60초는 경기 6분에 해당한다 —
- * 이벤트 사이 간격이 그보다 넓어야 한 틱에 두 사건이 겹치지 않는다.
+ * 경기 1분이 실제 10초가 되도록 6배속으로 재생한다. 봇 대기 때문에 목표 경기 분을 이미 지나쳤으면
+ * 시계를 되돌리지 않고 현재 시점까지의 입력을 공급한다.
  */
 @DataJpaTest
+@org.springframework.test.context.ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({
         ReplayMarketFlowIntegrationTest.TestClockAndProviderConfig.class,
@@ -157,12 +159,19 @@ import tools.jackson.databind.ObjectMapper;
         StatScoreCalculator.class,
         HistoricalScoreNormalizer.class,
         Es0Calculator.class,
-        BotProvisioningService.class,
+        BotSetupService.class,
+        com.dfkef.footballstock.bot.strategy.MarketMakerOrderPlanCalculator.class,
+        com.dfkef.footballstock.bot.strategy.ValueForecastCalculator.class,
+        com.dfkef.footballstock.bot.service.MarketMakerOrderManager.class,
+        com.dfkef.footballstock.bot.service.ValueTradingCycleService.class,
+        com.dfkef.footballstock.market.service.OrderExecutor.class,
         ListingService.class,
         OrderValidator.class,
         TradeSettler.class,
         MatchingEngine.class,
         OrderService.class,
+        com.dfkef.footballstock.bot.service.BotOrderService.class,
+        com.dfkef.footballstock.bot.service.BotDecisionService.class,
         BotExpectationCalculator.class,
         FairValueCalculator.class,
         ValueInvestorStrategy.class,
@@ -170,6 +179,7 @@ import tools.jackson.databind.ObjectMapper;
         PanicStrategy.class,
         MarketMakerStrategy.class,
         BotContextFactory.class,
+        BotInputLifecycle.class,
         BotEngine.class,
         FixtureWeightCalculator.class,
         DividendService.class,
@@ -178,6 +188,7 @@ import tools.jackson.databind.ObjectMapper;
         EventIngestService.class,
         com.dfkef.footballstock.feed.service.FeedAdminAlertService.class,
         ReplayFixtureFileReader.class,
+        ReplayFixtureFileNormalizer.class,
         ApiFootballEventProvider.class,
         ReplayFixtureOddsProvider.class,
         ReplayMatchStatProvider.class,
@@ -211,15 +222,15 @@ class ReplayMarketFlowIntegrationTest {
     /** 경기 1분에 해당하는 실제 초. */
     private static final long SECONDS_PER_MATCH_MINUTE = 60L / SPEED_MULTIPLIER;
 
-    /** 봇 반응 지연(최대 20초)과 결정론적 지터(최대 29초)를 모두 넘기는 대기 시간. */
-    private static final Duration REACTION_WINDOW = Duration.ofSeconds(60);
+    /** 상장 시드의 최대 반응 지연 120초와 현재 결정론적 지터 0~59초를 모두 넘긴다. */
+    private static final Duration REACTION_WINDOW = Duration.ofSeconds(180);
 
-    /** 정정 유예 30분(D23)을 확실히 넘기는 대기 시간. */
-    private static final Duration GRACE_WINDOW = Duration.ofMinutes(31);
+    /** 기본 하루 유예가 지난 첫 초를 재현한다. */
+    private static final Duration GRACE_WINDOW = Duration.ofMinutes(1_440).plusSeconds(1);
 
     /** {@code @EnableScheduling}이 등록하는 내부 후처리기 빈 이름 — 이 테스트는 이 빈을 걷어낸다. */
     private static final String SCHEDULED_PROCESSOR_BEAN_NAME =
-            "org.springframework.context.annotation.internalScheduledAnnotationProcessor";
+            org.springframework.scheduling.config.TaskManagementConfigUtils.SCHEDULED_ANNOTATION_PROCESSOR_BEAN_NAME;
 
     /*
         V1이 account_transaction append-only 트리거를 만드는데, 컨테이너 기본 설정은
@@ -260,7 +271,10 @@ class ReplayMarketFlowIntegrationTest {
     private FixtureSettlementScheduler fixtureSettlementScheduler;
 
     @Autowired
-    private StatScoreCalculator statScoreCalculator;
+    private DividendService dividendService;
+
+    @Autowired
+    private FixtureSettlementService fixtureSettlementService;
 
     @Autowired
     private TransactionReplayVerifier replayVerifier;
@@ -310,8 +324,24 @@ class ReplayMarketFlowIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private org.springframework.context.ApplicationContext applicationContext;
+
+    @Autowired
+    private OrderService orderService;
+
+    @Autowired
+    private EventIngestService eventIngestService;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.dfkef.footballstock.user.service.NotificationService notificationService;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private AccountTransactionService accountTransactionService;
+
     @BeforeEach
     void setUp() {
+        assertFalse(applicationContext.containsBean(SCHEDULED_PROCESSOR_BEAN_NAME));
         clock.moveTo(BASE_TIME);
         clearDatabase();
         insertMarketConfigSeed();
@@ -332,19 +362,21 @@ class ReplayMarketFlowIntegrationTest {
                 "https://media.api-sports.io/football/players/276.png",
                 "Manchester City",
                 "FW",
-                50
-        ), playerSeasonStatsProvider, listingDataProvider);
+                50_000
+        ), playerSeasonStatsProvider, listingDataProvider).playerId();
         Player listedPlayer = playerRepository.findById(playerId).orElseThrow();
         List<BotConfig> activeBotList = botConfigRepository
                 .findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE);
         long marketMakerId = marketMakerId(activeBotList);
         long marketMakerInitialShares =
-                listedPlayer.getTotalShares() * MARKET_MAKER_SHARE_PERCENT / 100L;
+                listedPlayer.getTotalShares() * MARKET_MAKER_SHARE_PERCENT / 100L / 2L;
 
         assertAll("상장",
                 () -> assertEquals(PlayerStatus.LISTED, listedPlayer.getStatus()),
                 () -> assertEquals(LISTING_PRICE_PT, listedPlayer.getListingPrice()),
                 () -> assertEquals(TOTAL_SHARES, listedPlayer.getTotalShares()),
+                () -> assertEquals(10_000L, listedPlayer.getEs0BaselineMilli()),
+                () -> assertEquals(1_000L, listedPlayer.getDividendUnit()),
                 () -> assertEquals(41, activeBotList.size()),
                 () -> assertEquals(marketMakerInitialShares, holdingQuantity(marketMakerId, playerId))
         );
@@ -364,8 +396,8 @@ class ReplayMarketFlowIntegrationTest {
                 () -> assertEquals(FIXTURE_FILE, storedFixtureFileName),
                 () -> assertEquals(FixtureStatus.SCHEDULED, registeredFixture.getStatus()),
                 () -> assertEquals("REPLAY", registeredFixture.getOddsSource()),
-                () -> assertNotNull(registeredFixture.getHomeDifficultyWeightMilli()),
-                () -> assertNotNull(registeredFixture.getAwayDifficultyWeightMilli())
+                () -> assertEquals(507L, registeredFixture.getHomeDifficultyWeightMilli()),
+                () -> assertEquals(1_421L, registeredFixture.getAwayDifficultyWeightMilli())
         );
 
         /*
@@ -374,6 +406,9 @@ class ReplayMarketFlowIntegrationTest {
          */
         fixtureRosterService.register(fixtureId, List.of(
                 new RosterEntry(EXTERNAL_PLAYER_ID, TEAM_ID, MatchSide.HOME)));
+        // 첫 엔진 틱에서 근거 관리 시작 시각을 저장한다. 이후 들어온 사건만 새 기회로 판단하는 현재 계약이다.
+        botEngine.tick();
+        assertEquals(0L, tradeRepository.count());
         Instant replayStartedAt = clock.instant();
         replayProvider.start(fixtureId, SPEED_MULTIPLIER);
 
@@ -460,7 +495,9 @@ class ReplayMarketFlowIntegrationTest {
                 () -> assertEquals(clock.instant(), finishedFixture.getFinishedAt()),
                 () -> assertEquals(0, finalStat.getGoals()),
                 () -> assertEquals(1, finalStat.getAssists()),
+                () -> assertEquals(90, finalStat.getMinutes()),
                 () -> assertEquals(7_800, finalStat.getRatingMilli()),
+                () -> assertEquals(0, finalStat.getRedCards()),
                 () -> assertEquals(MatchSide.HOME, finalStat.getTeamSide()),
                 () -> assertFalse(entitlementList.isEmpty()),
                 () -> assertEquals(heldSharesAtFullTime, entitlementList.stream()
@@ -468,12 +505,57 @@ class ReplayMarketFlowIntegrationTest {
                         .sum())
         );
 
+        // 잠긴 매도 주식도 지급 대상에 포함하며, 반복 FT는 첫 스냅샷을 바꾸지 않는다.
+        assertTrue(holdingRepository.findHoldersForDividendSnapshot(playerId).stream()
+                .anyMatch(holding -> holding.getLockedQuantity() > 0L));
+        Map<Long, Long> ftQuantityByMember = entitlementList.stream().collect(Collectors.toMap(
+                entitlement -> entitlement.getMember().getId(), DividendEntitlement::getQuantityAtFt));
+        long changedMemberId = activeBotList.stream()
+                .filter(bot -> bot.getStrategy() != BotStrategyType.MM)
+                .mapToLong(BotConfig::getBotId).filter(id -> holdingQuantity(id, playerId) > 0L)
+                .findFirst().orElseThrow();
+        orderService.cancelActiveOrders(changedMemberId, playerId);
+        long quantityBeforeTrade = holdingQuantity(changedMemberId, playerId);
+        long marketAsk = jdbcTemplate.queryForObject(
+                "SELECT MIN(price) FROM orders WHERE player_id=? AND side='SELL' AND status IN ('NEW','PARTIALLY_FILLED')",
+                Long.class, playerId);
+        orderService.placeOrder(changedMemberId, new com.dfkef.footballstock.market.dto.OrderRequest(
+                playerId, com.dfkef.footballstock.market.domain.OrderSide.BUY, marketAsk, 1L));
+        assertEquals(quantityBeforeTrade + 1L, holdingQuantity(changedMemberId, playerId));
+        eventIngestService.onFullTime(fixtureId);
+        assertEquals(finishedFixture.getFinishedAt(), fixtureRepository.findById(fixtureId).orElseThrow().getFinishedAt());
+        assertEquals(ftQuantityByMember, entitlementRepository.findByFixtureIdAndPlayerId(fixtureId, playerId).stream()
+                .collect(Collectors.toMap(entitlement -> entitlement.getMember().getId(), DividendEntitlement::getQuantityAtFt)));
+
         /*
             9단계: 정정 유예가 지난 뒤 정산 스케줄러를 돌린다.
                   최종 스탯의 S에 난이도 w와 배당 단가 D를 곱한 금액이 FT 보유량만큼 지급된다
          */
         Map<Long, Long> cashBeforeSettlementMap = walletCashMap(entitlementList);
-        clock.advance(GRACE_WINDOW);
+        clock.moveTo(finishedFixture.getFinishedAt().plus(Duration.ofMinutes(1_440)).minusSeconds(1));
+        fixtureSettlementScheduler.tick();
+        assertEquals(FixtureStatus.FINISHED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+        assertEquals(0L, payoutRepository.count());
+        assertEquals(cashBeforeSettlementMap, walletCashMap(entitlementList));
+
+        clock.moveTo(finishedFixture.getFinishedAt().plus(GRACE_WINDOW));
+        long ledgerRowsBefore = accountTransactionRepository.count();
+        java.util.concurrent.atomic.AtomicBoolean failOnce = new java.util.concurrent.atomic.AtomicBoolean(true);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            Object result = invocation.callRealMethod();
+            List<com.dfkef.footballstock.economy.dto.EntryLine> lines = invocation.getArgument(1);
+            if (lines.stream().anyMatch(line -> line.reason() == TransactionReason.DIVIDEND)
+                    && failOnce.getAndSet(false)) {
+                throw new IllegalStateException("dividend ledger write failed after insert");
+            }
+            return result;
+        }).when(accountTransactionService).record(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyList());
+        fixtureSettlementScheduler.tick();
+        assertEquals(FixtureStatus.FINISHED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+        assertEquals(0L, payoutRepository.count());
+        assertEquals(ledgerRowsBefore, accountTransactionRepository.count());
+        assertEquals(cashBeforeSettlementMap, walletCashMap(entitlementList));
+        clock.moveTo(clock.instant().plus(Duration.ofMinutes(5)));
         fixtureSettlementScheduler.tick();
 
         Fixture settledFixture = fixtureRepository.findById(fixtureId).orElseThrow();
@@ -482,18 +564,10 @@ class ReplayMarketFlowIntegrationTest {
                 .filter(row -> Objects.equals(playerId, row.getPlayerId()))
                 .findFirst()
                 .orElseThrow();
-        long expectedStatScoreMilli = statScoreCalculator.calculateMilli(new Stat(
-                finalStat.getMinutes(),
-                finalStat.getGoals(),
-                finalStat.getAssists(),
-                finalStat.getRatingMilli(),
-                finalStat.getRedCards()
-        )).totalMilli();
-        long expectedPerShareAmount = Money.dividendPerShareFloorUnit(
-                Math.floorDiv(
-                        expectedStatScoreMilli * settledFixture.getHomeDifficultyWeightMilli(),
-                        1_000L),
-                listedPlayer.getDividendUnit());
+        // 출전 1,000 + 도움 5,000 + (7,800 - 6,500) × 2 = 8,600milli.
+        // floor(8,600 × 홈 w 507 / 1,000) = 4,360milli, D 1,000unit이므로 주당 4,360unit.
+        long expectedStatScoreMilli = 8_600L;
+        long expectedPerShareAmount = 4_360L;
         Map<Long, Long> cashAfterSettlementMap = walletCashMap(entitlementList);
         List<AccountTransaction> dividendRowList = accountTransactionRepository.findAll().stream()
                 .filter(row -> row.getReason() == TransactionReason.DIVIDEND)
@@ -524,6 +598,13 @@ class ReplayMarketFlowIntegrationTest {
                         .allMatch(row -> payout.getId().equals(row.getRefId())))
         );
 
+        fixtureSettlementScheduler.tick();
+        eventIngestService.onFullTime(fixtureId);
+        assertEquals(1L, payoutRepository.count());
+        assertEquals(cashAfterSettlementMap, walletCashMap(entitlementList));
+        assertEquals(dividendRowList.size(), accountTransactionRepository.findAll().stream()
+                .filter(row -> row.getReason() == TransactionReason.DIVIDEND).count());
+
         /*
             10단계: 상장부터 배당까지 쌓인 거래 기록이 실제 자산과 어긋나지 않는지 재생 검증한다.
          */
@@ -531,9 +612,135 @@ class ReplayMarketFlowIntegrationTest {
         assertTrue(report.consistent(), () -> "mismatches=" + report.mismatches());
     }
 
+    @Test
+    @DisplayName("같은 경기의 두 번째 선수 지급 실패는 첫 지급까지 롤백하고 5분 뒤 한 번만 재정산한다")
+    void secondPlayerLedgerFailureRollsBackWholeFixtureBeforeIdempotentRetry() {
+        assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(fixtureSettlementService));
+        assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(dividendService));
+        assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(accountTransactionService));
+        long firstPlayerId = 7_101L;
+        long secondPlayerId = 7_102L;
+        long firstMemberId = 7_201L;
+        long secondMemberId = 7_202L;
+        insertDividendPlayer(firstPlayerId, 50L, 2_000L);
+        insertDividendPlayer(secondPlayerId, 42L, 3_000L);
+        for (long memberId : List.of(firstMemberId, secondMemberId)) {
+            jdbcTemplate.update("""
+                    INSERT INTO member(id,email,password_hash,nickname,role,created_at)
+                    VALUES (?,?,'hash',?,'USER',?)
+                    """, memberId, "dividend-" + memberId + "@test.local", "dividend-" + memberId,
+                    Timestamp.from(BASE_TIME));
+            jdbcTemplate.update("INSERT INTO wallet(member_id,balance,locked_balance,version) VALUES (?,?,0,0)",
+                    memberId, memberId == firstMemberId ? 1_000L : 2_000L);
+        }
+        jdbcTemplate.update("""
+                INSERT INTO holding(member_id,player_id,quantity,locked_quantity,total_cost,version)
+                VALUES (?,?,2,1,0,0),(?,?,4,1,0,0)
+                """, firstMemberId, firstPlayerId, secondMemberId, secondPlayerId);
+        Fixture fixture = Fixture.builder().provider("REPLAY").externalFixtureId("two-player-rollback")
+                .competition("Premier League").homeTeam("Home").awayTeam("Away")
+                .homeExternalTeamId(50L).awayExternalTeamId(42L)
+                .kickoffAt(BASE_TIME.minusSeconds(5_400)).status(FixtureStatus.LIVE).build();
+        fixture.snapshotOdds(2_000L, 3_500L, 4_000L, 1_000L, 1_000L, "REPLAY", BASE_TIME.minusSeconds(5_401));
+        fixtureRepository.saveAndFlush(fixture);
+        long fixtureId = fixture.getId();
+        fixtureRosterService.register(fixtureId, List.of(
+                new RosterEntry(firstPlayerId, 50L, MatchSide.HOME),
+                new RosterEntry(secondPlayerId, 42L, MatchSide.AWAY)));
+        playerMatchStatRepository.saveAllAndFlush(List.of(
+                PlayerMatchStat.builder().fixtureId(fixtureId).playerId(firstPlayerId)
+                        .minutes(90).goals(0).assists(0).ratingMilli(6_600).redCards(0).teamSide(MatchSide.HOME).build(),
+                PlayerMatchStat.builder().fixtureId(fixtureId).playerId(secondPlayerId)
+                        .minutes(90).goals(1).assists(0).ratingMilli(6_500).redCards(0).teamSide(MatchSide.AWAY).build()));
+        eventIngestService.onFullTime(fixtureId);
+        List<Map<String, Object>> entitlementsBefore = jdbcTemplate.queryForList("""
+                SELECT fixture_id,player_id,member_id,quantity_at_ft FROM dividend_entitlement
+                WHERE fixture_id=? ORDER BY player_id,member_id
+                """, fixtureId);
+        assertEquals(2, entitlementsBefore.size());
+        assertEquals(3L, entitlementRepository.findByFixtureIdAndPlayerId(fixtureId, firstPlayerId).getFirst().getQuantityAtFt());
+        assertEquals(5L, entitlementRepository.findByFixtureIdAndPlayerId(fixtureId, secondPlayerId).getFirst().getQuantityAtFt());
+        Map<Long, Long> cashBefore = Map.of(firstMemberId, 1_000L, secondMemberId, 2_000L);
+        long ledgerRowsBefore = accountTransactionRepository.count();
+        java.util.concurrent.atomic.AtomicInteger dividendWrites = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicBoolean failOnce = new java.util.concurrent.atomic.AtomicBoolean(true);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            Object result = invocation.callRealMethod();
+            List<com.dfkef.footballstock.economy.dto.EntryLine> lines = invocation.getArgument(1);
+            if (lines.stream().anyMatch(line -> line.reason() == TransactionReason.DIVIDEND)) {
+                int writeNumber = dividendWrites.incrementAndGet();
+                if (writeNumber == 2 && failOnce.getAndSet(false)) {
+                    // 오류 전에 두 실제 지급과 원장 INSERT가 같은 트랜잭션 안에 존재했음을 확인한다.
+                    assertEquals(Map.of(firstMemberId, 8_200L, secondMemberId, 137_000L),
+                            walletCashMap(entitlementRepository.findAll()));
+                    assertEquals(ledgerRowsBefore + 4L, accountTransactionRepository.count());
+                    assertEquals(2L, payoutRepository.count());
+                    throw new IllegalStateException("second player ledger failed after both payouts were written");
+                }
+            }
+            return result;
+        }).when(accountTransactionService).record(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyList());
+
+        clock.moveTo(BASE_TIME.plus(GRACE_WINDOW));
+        fixtureSettlementScheduler.tick();
+        assertEquals(2, dividendWrites.get());
+        assertEquals(FixtureStatus.FINISHED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+        assertEquals(cashBefore, walletCashMap(entitlementRepository.findAll()));
+        assertEquals(ledgerRowsBefore, accountTransactionRepository.count());
+        assertEquals(0L, payoutRepository.count());
+        assertEquals(entitlementsBefore, jdbcTemplate.queryForList("""
+                SELECT fixture_id,player_id,member_id,quantity_at_ft FROM dividend_entitlement
+                WHERE fixture_id=? ORDER BY player_id,member_id
+                """, fixtureId));
+
+        clock.advance(Duration.ofMinutes(5).minusSeconds(1));
+        fixtureSettlementScheduler.tick();
+        assertEquals(2, dividendWrites.get());
+        assertEquals(cashBefore, walletCashMap(entitlementRepository.findAll()));
+        clock.advance(Duration.ofSeconds(1));
+        fixtureSettlementScheduler.tick();
+        // 첫 선수 S=1,200milli, D=2,000 → 2,400unit × FT3. 둘째 S=9,000, D=3,000 → 27,000unit × FT5.
+        Map<Long, Long> cashAfter = Map.of(firstMemberId, 8_200L, secondMemberId, 137_000L);
+        assertEquals(cashAfter, walletCashMap(entitlementRepository.findAll()));
+        assertEquals(FixtureStatus.SETTLED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+        assertEquals(4, dividendWrites.get());
+        assertEquals(2L, payoutRepository.count());
+        assertEquals(Map.of(firstPlayerId, 2_400L, secondPlayerId, 27_000L), payoutRepository.findAll().stream()
+                .collect(Collectors.toMap(DividendPayout::getPlayerId, DividendPayout::getPerShareAmount)));
+        assertEquals(ledgerRowsBefore + 4L, accountTransactionRepository.count());
+        assertEquals(0L, jdbcTemplate.queryForObject("SELECT SUM(cash_delta) FROM account_transaction", Long.class));
+        assertEquals(2L, jdbcTemplate.queryForObject("SELECT COUNT(DISTINCT group_id) FROM account_transaction", Long.class));
+        assertEquals(List.of(0L, 0L), jdbcTemplate.queryForList(
+                "SELECT SUM(cash_delta) FROM account_transaction GROUP BY group_id", Long.class));
+
+        fixtureSettlementScheduler.tick();
+        fixtureSettlementService.settleFixture(fixtureId);
+        eventIngestService.onFullTime(fixtureId);
+        assertEquals(cashAfter, walletCashMap(entitlementRepository.findAll()));
+        assertEquals(4, dividendWrites.get());
+        assertEquals(2L, payoutRepository.count());
+        assertEquals(ledgerRowsBefore + 4L, accountTransactionRepository.count());
+        assertEquals(entitlementsBefore, jdbcTemplate.queryForList("""
+                SELECT fixture_id,player_id,member_id,quantity_at_ft FROM dividend_entitlement
+                WHERE fixture_id=? ORDER BY player_id,member_id
+                """, fixtureId));
+    }
+
+    private void insertDividendPlayer(long playerId, long externalTeamId, long dividendUnit) {
+        jdbcTemplate.update("""
+                INSERT INTO player(id,external_player_id,external_team_id,name,team,position,market_value_eur_k,
+                    listing_price,total_shares,es0_baseline_milli,dividend_unit,bot_intensity,status,listed_at)
+                VALUES (?,?,?,?,'team','FW',100000,6000,100,10000,?,'OFF','LISTED',?)
+                """, playerId, playerId, externalTeamId, "dividend-player-" + playerId, dividendUnit,
+                Timestamp.from(BASE_TIME.minusSeconds(86_400)));
+    }
+
     /** 재생을 목표 경기 분까지 진행시켜 그 시점까지의 평점·이벤트 큐를 비운다. */
     private void replayToMatchMinute(Instant replayStartedAt, long matchMinute) {
-        clock.moveTo(replayStartedAt.plusSeconds(matchMinute * SECONDS_PER_MATCH_MINUTE));
+        Instant target = replayStartedAt.plusSeconds(matchMinute * SECONDS_PER_MATCH_MINUTE);
+        if (target.isAfter(clock.instant())) {
+            clock.moveTo(target);
+        }
         replayProvider.tick();
     }
 
@@ -557,10 +764,10 @@ class ReplayMarketFlowIntegrationTest {
         }
     }
 
-    /** 시장조성 봇의 회원 ID — 상장 직후 유일하게 재고를 배정받은 봇이다. */
+    /** 상장 시 만든 시장조성 봇의 회원 ID. */
     private long marketMakerId(List<BotConfig> activeBotList) {
         return activeBotList.stream()
-                .filter(botConfig -> botConfig.getStrategy().equals("MM"))
+                .filter(botConfig -> botConfig.getStrategy() == BotStrategyType.MM)
                 .findFirst()
                 .orElseThrow()
                 .getBotId();
@@ -592,7 +799,7 @@ class ReplayMarketFlowIntegrationTest {
     private void insertMarketConfigSeed() {
         insertMarketConfig("total_shares_value", Long.toString(TOTAL_SHARES));
         insertMarketConfig("fee_rate_bp", "25");
-        insertMarketConfig("settlement_grace_minutes", "30");
+        insertMarketConfig("settlement_grace_minutes", "1440");
         insertMarketConfig("bot_low_tick_divisor", "2");
         insertMarketConfig("bot_low_quantity_percent", "50");
         insertMarketConfig("DOMESTIC_LEAGUE", "1000");
@@ -607,8 +814,8 @@ class ReplayMarketFlowIntegrationTest {
     private void insertCompetitionCatalog() {
         jdbcTemplate.update(
                 """
-                INSERT INTO competition (api_football_league_id, country_name, name)
-                VALUES (?, 'England', 'Premier League')
+                INSERT INTO competition (api_football_league_id, country_name, name, listing_supported, fixture_supported)
+                VALUES (?, 'England', 'Premier League', TRUE, TRUE)
                 """,
                 LEAGUE_ID
         );
@@ -621,12 +828,10 @@ class ReplayMarketFlowIntegrationTest {
         );
         jdbcTemplate.update(
                 """
-                INSERT INTO league_ranking_support_snapshot
-                    (source, league_id, source_as_of_date, opta_rank, country_name, league_name,
-                     opta_overall_rating_milli, strength_multiplier_milli,
-                     players_statistics, fixtures_players_statistics, fetched_at)
-                VALUES ('OPTA', ?, ?, 1, 'England', 'Premier League',
-                        92000, 1000, TRUE, TRUE, ?)
+                INSERT INTO league_strength_snapshot
+                    (source, league_id, source_as_of_date, league_rank,
+                     raw_source_score_milli, strength_multiplier_milli, fetched_at)
+                VALUES ('OPTA', ?, ?, 1, 92000, 1000, ?)
                 """,
                 LEAGUE_ID,
                 java.sql.Date.valueOf(STRENGTH_DATE),
@@ -649,11 +854,20 @@ class ReplayMarketFlowIntegrationTest {
         List.of(
                 "dividend_entitlement",
                 "dividend_payout",
+                "value_trading_cycle_order",
+                "value_trading_cycle",
+                "value_bot_state",
+                "bot_order_signal",
+                "bot_input_observation",
+                "panic_bot_state",
+                "momentum_bot_state",
+                "mm_ladder_state",
                 "bot_config",
                 "trade",
                 "orders",
                 "holding",
                 "wallet",
+                "es0_season_competition",
                 "es0_season_input",
                 "player_match_stat",
                 "fixture_listed_player",
@@ -661,7 +875,7 @@ class ReplayMarketFlowIntegrationTest {
                 "fixture",
                 "player",
                 "team",
-                "league_ranking_support_snapshot",
+                "league_strength_snapshot",
                 "competition_classification",
                 "competition",
                 "member",
@@ -796,7 +1010,9 @@ class ReplayMarketFlowIntegrationTest {
                             "Erling Haaland",
                             "https://media.api-sports.io/football/players/276.png",
                             "Manchester City",
-                            "FW"
+                            "FW",
+                            TEAM_ID,
+                            null
                     );
                 }
 

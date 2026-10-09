@@ -162,10 +162,7 @@ public class LiveEventPollingScheduler {
                 result.statLineList().stream()
                         .forEach(statLine -> {
                             // 출전 0분인데 평점이 0으로 온 행은 평점 없음(null)으로 넘긴다.
-                            Integer ratingMilliForBot = statLine.minutes() == 0
-                                    && Integer.valueOf(0).equals(statLine.ratingMilli())
-                                    ? null
-                                    : statLine.ratingMilli();
+                            Integer ratingMilliForBot = statLine.ratingMilliForBot();
                             botInputLifecycle.updateRating(
                                     fixture.getId(),
                                     statLine.externalPlayerId(),

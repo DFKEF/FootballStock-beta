@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.feed.provider;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.http.HttpMethod.GET;
 import static org.springframework.test.web.client.ExpectedCount.once;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
@@ -22,6 +23,14 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
 class ApiFootballFixtureProviderTest {
+
+    @Test
+    void rejectsMissingCandidateArrayInsteadOfReturningNoTeams() {
+        server.expect(once(), requestTo("/players/squads?player=1"))
+                .andRespond(withSuccess("{\"errors\":[]}", MediaType.APPLICATION_JSON));
+
+        assertThrows(IllegalStateException.class, () -> provider.fetchCandidateTeams(1L));
+    }
 
     private MockRestServiceServer server;
     private ApiFootballFixtureProvider provider;

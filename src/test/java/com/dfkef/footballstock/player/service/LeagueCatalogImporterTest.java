@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -26,6 +27,8 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 
@@ -95,6 +98,13 @@ class LeagueCatalogImporterTest {
         assertEquals(92_331L, first.getRawSourceScoreMilli());
         assertEquals(1_000L, first.getStrengthMultiplierMilli());
         assertEquals(FETCHED_AT, first.getFetchedAt());
+        LeagueStrengthSnapshot second = snapshotCaptor.getValue().stream()
+                .filter(snapshot -> snapshot.getLeagueId() == 78L).findFirst().orElseThrow();
+        assertEquals(86_990L, second.getRawSourceScoreMilli());
+        assertEquals(752L, second.getStrengthMultiplierMilli());
+        var order = inOrder(catalogSync, snapshotRepository);
+        order.verify(catalogSync).sync(eq(Set.of(DOMESTIC_LEAGUE)), anyList());
+        order.verify(snapshotRepository).saveAll(anyList());
     }
 
     @Test
@@ -112,6 +122,29 @@ class LeagueCatalogImporterTest {
                 () -> importer.importCatalog(csv));
 
         assertEquals(true, exception.getMessage().contains("missingLeagueIds=[39]"));
+        verify(snapshotRepository, never()).saveAll(anyList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sameDaySnapshotCanOnlyBeReusedWithoutChangingItsValues(boolean changed) throws Exception {
+        Path csv = writeCsv("""
+                api_football_league_id,opta_rank,country,league_name,opta_overall_rating,players_statistics,fixtures_players_statistics
+                39,1,England,Premier League,92.33129608,TRUE,TRUE
+                """);
+        when(catalogSync.sync(eq(Set.of(DOMESTIC_LEAGUE)), anyList()))
+                .thenReturn(new CatalogSyncResult(0, 0, 0, List.of()));
+        when(competitionRepository.findAllById(Set.of(39L))).thenReturn(List.of(
+                competition(39L, "England", "Premier League", true, true)));
+        when(snapshotRepository.findAllBySourceAndSourceAsOfDate("OPTA", UPLOAD_DATE)).thenReturn(List.of(
+                LeagueStrengthSnapshot.builder().source("OPTA").leagueId(39L).sourceAsOfDate(UPLOAD_DATE)
+                        .leagueRank(1).rawSourceScoreMilli(changed ? 92_000L : 92_331L)
+                        .strengthMultiplierMilli(1_000L).fetchedAt(FETCHED_AT.minusSeconds(60)).build()));
+        if (changed) {
+            assertThrows(IllegalStateException.class, () -> importer.importCatalog(csv));
+        } else {
+            assertEquals(0, importer.importCatalog(csv).strengthRows());
+        }
         verify(snapshotRepository, never()).saveAll(anyList());
     }
 

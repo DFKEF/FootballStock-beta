@@ -147,7 +147,7 @@ def brace_body(src, open_idx):
 MOD = r"(?:public|protected|private|static|final|synchronized|abstract|default)\s+"
 SIG = re.compile(
     r"(?:(/\*\*(?:(?!\*/).)*\*/)\s*)?"             # 1 javadoc (자기 것만)
-    r"((?:@\w+(?:\([^)]*\))?\s*)*)"                # 2 annotations
+    r"((?:@\w+(?:\((?:[^()]|\([^()]*\))*\))?\s*)*)"  # 2 annotations — @Operation(security = @X(...))처럼 괄호 한 겹 중첩까지
     r"((?:" + MOD + r")*)"                          # 3 modifiers
     r"([\w.<>\[\], ?]+?)\s+"                        # 4 return type
     r"(\w+)\s*\(((?:[^()]|\([^()]*\))*)\)\s*"                       # 5 name  6 args
@@ -185,8 +185,32 @@ def field_types(src, known):
             out.setdefault(m.group(2), m.group(1))
     return out
 
+def mapping_path(args):
+    """@XxxMapping(...) 괄호 안에서 경로를 꺼낸다. "..." · value = "..." · path = "..." 모두 받고, 없으면 빈 문자열."""
+    if not args:
+        return ""
+    named = re.search(r"\b(?:value|path)\s*=\s*\{?\s*\"([^\"]*)\"", args)
+    if named:
+        return named.group(1)
+    bare = re.match(r"\s*\{?\s*\"([^\"]*)\"", args)
+    return bare.group(1) if bare else ""
+
+def class_prefix(raw):
+    """
+    클래스에 붙은 @RequestMapping 경로. 메서드 경로 앞에 붙여야 실제 주소가 된다.
+    class 선언보다 앞에 있는 것만 본다(메서드에 붙은 @RequestMapping과 섞지 않기 위해).
+    """
+    decl = re.search(r"\b(class|interface|record|enum)\s+\w+", blank_noise(raw))
+    if not decl:
+        return ""
+    m = re.search(r"@RequestMapping\s*\(([^)]*)\)", raw[:decl.start()])
+    return mapping_path(m.group(1)) if m else ""
+
 def parse(src, cls, known):
     """클래스 안의 메서드들을 뽑는다."""
+    # 경로 문자열은 원문에서 읽는다 — blank_noise가 문자열 리터럴을 공백으로 비우기 때문이다(길이는 같다)
+    raw = src
+    prefix = class_prefix(raw)
     src = blank_noise(src)
     fieldType = receiver_types(src, known)
     fields = field_types(src, known)
@@ -248,7 +272,7 @@ def parse(src, cls, known):
         uses = sorted({t for f, t in fields.items()
                        if t != cls and t not in called
                        and re.search(r"(?:(?<![\w.])|(?<=this\.))" + f + r"\b(?!\s*[.(])", sb)})
-        http = re.search(r"@(Get|Post|Put|Patch|Delete)Mapping\(\s*\"?([^\")]*)", ann or "")
+        http = re.search(r"@(Get|Post|Put|Patch|Delete)Mapping\b(?:\s*\(([^)]*)\))?", raw[m.start(2):m.end(2)])
         sched = "@Scheduled" in (ann or "")
         out.append({
             "name": name,
@@ -258,7 +282,7 @@ def parse(src, cls, known):
             "doc": clean_doc(doc[3:-2]) if doc else "",
             "calls": uniq,
             "uses": uses,
-            "http": (http.group(1).upper() + " " + http.group(2)) if http else "",
+            "http": (http.group(1).upper() + " " + ((prefix + mapping_path(http.group(2))) or "/")) if http else "",
             "scheduled": sched,
             "tx": "@Transactional" in (ann or ""),
         })

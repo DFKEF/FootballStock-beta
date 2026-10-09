@@ -18,8 +18,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 관리자 입력을 기존 상장 Provider 계약({@code PlayerSeasonStatsProvider}·{@code ListingDataProvider})으로 제공한다.
  *
- * <p>Spring 싱글턴 Bean이라 요청마다 새로 생성되지는 않는다. {@code ManualListingService.listPlayer}가 요청마다
- * {@link #setData}로 조회용 Map을 통째로 바꿔 넣은 뒤, 같은 요청 안에서 이 객체를 {@code ListingService.listPlayer}에 넘긴다.</p>
+ * <p>{@code ManualListingService.listPlayer}가 요청마다 별도 인스턴스를 만들고
+ * {@link #setData}로 조회용 Map을 넣은 뒤, 같은 요청 안에서 이 객체를 {@code ListingService.listPlayer}에 넘긴다.</p>
  *
  * <p>중첩 Map의 목록까지는 변경할 수 없는 복사본으로 보관하고, 나머지 Map은 받은 객체를 그대로 보관한다
  * (현재 호출부는 {@code Map.of}·{@code toUnmodifiableMap}으로 만든 값을 넘긴다).

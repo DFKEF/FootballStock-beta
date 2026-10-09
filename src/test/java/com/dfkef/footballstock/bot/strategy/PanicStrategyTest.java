@@ -1,15 +1,31 @@
 package com.dfkef.footballstock.bot.strategy;
 
+import com.dfkef.footballstock.bot.domain.BotObservationType;
+
+import com.dfkef.footballstock.bot.domain.BotDecisionReason;
+
+import com.dfkef.footballstock.bot.domain.BotOrderSignalStatus;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.dfkef.footballstock.bot.dto.BotContext;
 import com.dfkef.footballstock.bot.dto.BotVisibleEvent;
+import com.dfkef.footballstock.bot.dto.BotDecisionData.Decision;
+import com.dfkef.footballstock.bot.dto.BotDecisionData.Observation;
+import com.dfkef.footballstock.bot.dto.BotDecisionData.Signal;
+import com.dfkef.footballstock.bot.dto.BotDecisionData.SignalSnapshot;
+import com.dfkef.footballstock.bot.dto.PanicData;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.market.domain.OrderSide;
+import com.dfkef.footballstock.market.domain.OrderStatus;
 import com.dfkef.footballstock.bot.dto.OrderIntent;
 import java.util.List;
+import java.time.Instant;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -34,8 +50,8 @@ class PanicStrategyTest {
     private static final long AVAILABLE_BALANCE_UNIT = 408_000_000L;
     private static final long RATING_BALANCE_UNIT = 1_020_000_000L;
     private static final long AVAILABLE_QUANTITY = 40L;
-    private static final int INITIAL_BUY_WATERMARK_MILLI = 7_500;
-    private static final int INITIAL_SELL_WATERMARK_MILLI = 6_000;
+    private static final int INITIAL_BUY_RATING_UPPER_BOUND_MILLI = 7_500;
+    private static final int INITIAL_SELL_RATING_LOWER_BOUND_MILLI = 6_000;
     private static final JsonNode PARAMS = new ObjectMapper().readTree("""
             {"dumpRate":0.05,"dumpPortion":0.5,"buyPortion":0.05}
             """);
@@ -51,7 +67,7 @@ class PanicStrategyTest {
     void nonTradingEventCreatesNoIntent(EventType eventType) {
         BotContext ctx = contextWith(List.of(eventOf(eventType)));
 
-        assertTrue(strategy.evaluate(ctx).isEmpty());
+        assertTrue(strategy.evaluate(ctx).newOrders().isEmpty());
     }
 
     @Test
@@ -61,7 +77,7 @@ class PanicStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 20L)),
-                strategy.evaluate(ctx)
+                strategy.evaluate(ctx).newOrders()
         );
     }
 
@@ -73,7 +89,7 @@ class PanicStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 20L)),
-                strategy.evaluate(ctx)
+                strategy.evaluate(ctx).newOrders()
         );
     }
 
@@ -85,7 +101,7 @@ class PanicStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 2L)),
-                strategy.evaluate(ctx)
+                strategy.evaluate(ctx).newOrders()
         );
     }
 
@@ -97,7 +113,7 @@ class PanicStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 20L)),
-                strategy.evaluate(contextWith(List.of(opponentGoal)))
+                strategy.evaluate(contextWith(List.of(opponentGoal))).newOrders()
         );
     }
 
@@ -107,7 +123,7 @@ class PanicStrategyTest {
         BotVisibleEvent teammateGoal = eventOf(
                 EventType.GOAL, OTHER_EXTERNAL_PLAYER_ID, PLAYER_TEAM_ID, null, null);
 
-        assertTrue(strategy.evaluate(contextWith(List.of(teammateGoal))).isEmpty());
+        assertTrue(strategy.evaluate(contextWith(List.of(teammateGoal))).newOrders().isEmpty());
     }
 
     @ParameterizedTest
@@ -117,7 +133,7 @@ class PanicStrategyTest {
         BotVisibleEvent event = eventOf(
                 eventType, OTHER_EXTERNAL_PLAYER_ID, OPPONENT_TEAM_ID, null, null);
 
-        assertTrue(strategy.evaluate(contextWith(List.of(event))).isEmpty());
+        assertTrue(strategy.evaluate(contextWith(List.of(event))).newOrders().isEmpty());
     }
 
     @ParameterizedTest
@@ -130,7 +146,7 @@ class PanicStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 20L)),
-                strategy.evaluate(contextWith(List.of(cancellation)))
+                strategy.evaluate(contextWith(List.of(cancellation))).newOrders()
         );
     }
 
@@ -141,7 +157,7 @@ class PanicStrategyTest {
                 EventType.VAR_CANCEL, ASSIGNED_EXTERNAL_PLAYER_ID, PLAYER_TEAM_ID,
                 EventType.RED_CARD, ASSIGNED_EXTERNAL_PLAYER_ID);
 
-        assertTrue(strategy.evaluate(contextWith(List.of(cancellation))).isEmpty());
+        assertTrue(strategy.evaluate(contextWith(List.of(cancellation))).newOrders().isEmpty());
     }
 
     @Test
@@ -151,7 +167,7 @@ class PanicStrategyTest {
                 EventType.VAR_CANCEL, OTHER_EXTERNAL_PLAYER_ID, PLAYER_TEAM_ID,
                 EventType.GOAL, ASSIGNED_EXTERNAL_PLAYER_ID);
 
-        assertTrue(strategy.evaluate(contextWith(List.of(cancellation))).isEmpty());
+        assertTrue(strategy.evaluate(contextWith(List.of(cancellation))).newOrders().isEmpty());
     }
 
     @Test
@@ -163,7 +179,7 @@ class PanicStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 20L)),
-                strategy.evaluate(contextWith(List.of(scoringPlayerChange)))
+                strategy.evaluate(contextWith(List.of(scoringPlayerChange))).newOrders()
         );
     }
 
@@ -177,7 +193,7 @@ class PanicStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 4L)),
-                strategy.evaluate(ctx)
+                strategy.evaluate(ctx).newOrders()
         );
     }
 
@@ -191,7 +207,7 @@ class PanicStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 40L)),
-                strategy.evaluate(ctx)
+                strategy.evaluate(ctx).newOrders()
         );
     }
 
@@ -206,7 +222,7 @@ class PanicStrategyTest {
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 4L)),
-                strategy.evaluate(ctx)
+                strategy.evaluate(ctx).newOrders()
         );
     }
 
@@ -214,7 +230,7 @@ class PanicStrategyTest {
     @DisplayName("6.8을 본 뒤 7.5가 되면 기준가보다 2% 높게 매수한다")
     void ratingSevenPointFiveAfterSixPointEightCreatesBuy() {
         List<OrderIntent> intentList = strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 7_500, 100L, 6_800, 6_800));
+                BOT_MEMBER_ID, 7_500, 100L, 6_800, 6_800)).newOrders();
 
         assertEquals(OrderSide.BUY, intentList.getFirst().side());
         assertEquals(10_200L, intentList.getFirst().price());
@@ -224,9 +240,9 @@ class PanicStrategyTest {
     @DisplayName("6.8을 본 뒤 8.0이면 7.5일 때보다 많이 매수한다")
     void ratingEightCreatesMoreBuyThanSevenPointFive() {
         long atSevenPointFive = strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 7_500, 100L, 6_800, 6_800)).getFirst().quantity();
+                BOT_MEMBER_ID, 7_500, 100L, 6_800, 6_800)).newOrders().getFirst().quantity();
         long atEight = strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 8_000, 100L, 6_800, 6_800)).getFirst().quantity();
+                BOT_MEMBER_ID, 8_000, 100L, 6_800, 6_800)).newOrders().getFirst().quantity();
 
         assertTrue(atEight > atSevenPointFive);
     }
@@ -235,7 +251,7 @@ class PanicStrategyTest {
     @DisplayName("6.8을 본 뒤 6.2가 되면 기준가보다 2% 낮게 매도한다")
     void ratingSixPointTwoAfterSixPointEightCreatesSell() {
         List<OrderIntent> intentList = strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 6_200, 100L, 6_800, 6_800));
+                BOT_MEMBER_ID, 6_200, 100L, 6_800, 6_800)).newOrders();
 
         assertEquals(OrderSide.SELL, intentList.getFirst().side());
         assertEquals(9_800L, intentList.getFirst().price());
@@ -245,9 +261,9 @@ class PanicStrategyTest {
     @DisplayName("6.8을 본 뒤 5.5면 6.2일 때보다 많이 매도한다")
     void ratingFivePointFiveCreatesMoreSellThanSixPointTwo() {
         long atSixPointTwo = strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 6_200, 100L, 6_800, 6_800)).getFirst().quantity();
+                BOT_MEMBER_ID, 6_200, 100L, 6_800, 6_800)).newOrders().getFirst().quantity();
         long atFivePointFive = strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 5_500, 100L, 6_800, 6_800)).getFirst().quantity();
+                BOT_MEMBER_ID, 5_500, 100L, 6_800, 6_800)).newOrders().getFirst().quantity();
 
         assertTrue(atFivePointFive > atSixPointTwo);
     }
@@ -257,7 +273,7 @@ class PanicStrategyTest {
     @DisplayName("6.8을 본 뒤 1인분 구간 안에서는 주문하지 않는다")
     void ratingInNeutralRangeCreatesNoIntent(int ratingMilli) {
         assertTrue(strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, ratingMilli, 100L, 6_800, 6_800)).isEmpty());
+                BOT_MEMBER_ID, ratingMilli, 100L, 6_800, 6_800)).newOrders().isEmpty());
     }
 
     @Test
@@ -267,7 +283,7 @@ class PanicStrategyTest {
                 "{\"dumpPortion\":0.30,\"buyPortion\":0.05}");
 
         assertThrows(JsonNodeException.class, () -> strategy.evaluate(
-                contextWithParams(List.of(eventOf(EventType.INJURY)), missingDumpRate)));
+                contextWithParams(List.of(eventOf(EventType.INJURY)), missingDumpRate)).newOrders());
     }
 
     @ParameterizedTest(name = "평점 {0} → {1}")
@@ -280,7 +296,7 @@ class PanicStrategyTest {
     @DisplayName("평점 경계는 6.5 미만 bad, 6.5 이상 7.0 미만 중립, 7.0 이상 good이다")
     void ratingBoundariesProduceRequiredDirection(int ratingMilli, String expectedDirection) {
         List<OrderIntent> intents = strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, ratingMilli, 100L, 6_500, 6_500));
+                BOT_MEMBER_ID, ratingMilli, 100L, 6_500, 6_500)).newOrders();
 
         if ("NONE".equals(expectedDirection)) {
             assertTrue(intents.isEmpty());
@@ -293,35 +309,35 @@ class PanicStrategyTest {
     @DisplayName("평점 6.8→7.8→6.8→6.0은 관망→매수→관망→매도 판단을 만든다")
     void reactsToRatingRiseReturnAndFall() {
         assertTrue(strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 6_800, 100L, 6_800, 6_800)).isEmpty());
+                BOT_MEMBER_ID, 6_800, 100L, 6_800, 6_800)).newOrders().isEmpty());
 
         List<OrderIntent> buyIntents = strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 7_800, 100L, 6_800, 6_800));
+                BOT_MEMBER_ID, 7_800, 100L, 6_800, 6_800)).newOrders();
         assertEquals(OrderSide.BUY, buyIntents.getFirst().side());
 
         assertTrue(strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 6_800, 100L, 7_800, 6_800)).isEmpty());
+                BOT_MEMBER_ID, 6_800, 100L, 7_800, 6_800)).newOrders().isEmpty());
 
         List<OrderIntent> sellIntents = strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 6_000, 100L, 7_800, 6_800));
+                BOT_MEMBER_ID, 6_000, 100L, 7_800, 6_800)).newOrders();
         assertEquals(OrderSide.SELL, sellIntents.getFirst().side());
     }
 
     @Test
     @DisplayName("평점이 없으면 밸브와 워터마크를 멈춘다")
     void nullRatingStopsValveAndWatermark() {
-        assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, null, 100L)).isEmpty());
+        assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, null, 100L)).newOrders().isEmpty());
 
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 2L)),
-                strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_600, 100L))
+                strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_600, 100L)).newOrders()
         );
     }
 
     @Test
     @DisplayName("매도 계단을 계산해도 수량이 0주면 조용히 생략한다")
     void zeroQuantitySellStepIsSkipped() {
-        assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, 5_900, 49L)).isEmpty());
+        assertTrue(strategy.evaluate(ratingContext(BOT_MEMBER_ID, 5_900, 49L)).newOrders().isEmpty());
     }
 
     @Test
@@ -329,14 +345,14 @@ class PanicStrategyTest {
     void buyWatermarkOnlyAddsNewSteps() {
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 6L)),
-                strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_800, 100L))
+                strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_800, 100L)).newOrders()
         );
         assertTrue(strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 7_500, 100L, 7_800, 6_000)).isEmpty());
+                BOT_MEMBER_ID, 7_500, 100L, 7_800, 6_000)).newOrders().isEmpty());
         assertEquals(
                 List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 2L)),
                 strategy.evaluate(ratingContext(
-                        BOT_MEMBER_ID, 7_900, 100L, 7_800, 6_000))
+                        BOT_MEMBER_ID, 7_900, 100L, 7_800, 6_000)).newOrders()
         );
     }
 
@@ -346,32 +362,8 @@ class PanicStrategyTest {
         List<OrderIntent> expected = List.of(
                 new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 6L));
 
-        assertEquals(expected, strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_800, 100L)));
-        assertEquals(expected, strategy.evaluate(ratingContext(OTHER_BOT_MEMBER_ID, 7_800, 100L)));
-    }
-
-    @Test
-    @DisplayName("같은 틱에 악재와 매수 밸브가 겹치면 악재만 내고 밸브 워터마크는 전진한다")
-    void badEventWinsOverBuyValveAndAdvancesWatermark() {
-        BotContext sameTick = context(
-                BOT_MEMBER_ID,
-                RATING_BALANCE_UNIT,
-                100L,
-                8_000,
-                List.of(assignedPlayerEvent(EventType.INJURY))
-        );
-
-        assertEquals(
-                List.of(new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 50L)),
-                strategy.evaluate(sameTick)
-        );
-        assertTrue(strategy.evaluate(ratingContext(
-                BOT_MEMBER_ID, 8_000, 100L, 8_000, 6_000)).isEmpty());
-        assertEquals(
-                List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 2L)),
-                strategy.evaluate(ratingContext(
-                        BOT_MEMBER_ID, 8_100, 100L, 8_000, 6_000))
-        );
+        assertEquals(expected, strategy.evaluate(ratingContext(BOT_MEMBER_ID, 7_800, 100L)).newOrders());
+        assertEquals(expected, strategy.evaluate(ratingContext(OTHER_BOT_MEMBER_ID, 7_800, 100L)).newOrders());
     }
 
     @Test
@@ -390,7 +382,7 @@ class PanicStrategyTest {
                         new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 5L),
                         new OrderIntent(PLAYER_ID, OrderSide.BUY, 10_200L, 9L)
                 ),
-                strategy.evaluate(sameTick)
+                strategy.evaluate(sameTick).newOrders()
         );
     }
 
@@ -410,8 +402,386 @@ class PanicStrategyTest {
                         new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_500L, 50L),
                         new OrderIntent(PLAYER_ID, OrderSide.SELL, 9_800L, 5L)
                 ),
-                strategy.evaluate(sameTick)
+                strategy.evaluate(sameTick).newOrders()
         );
+    }
+
+    private static final Instant PANIC_NOW = Instant.parse("2026-10-01T05:00:00Z");
+
+    private static PanicData.State savedState(int rating, int buyWatermark, int sellWatermark) {
+        return new PanicData.State(10L, true, rating, buyWatermark, sellWatermark, PLAYER_TEAM_ID);
+    }
+
+    private static PanicData.Input persistentInput(String ratingKey, PanicData.State state,
+                                                   List<SignalSnapshot> signals, List<PanicData.EventBasis> active,
+                                                   List<Observation> observations, boolean allow) {
+        return new PanicData.Input(PANIC_NOW, 10L, ratingKey, state, signals, active, observations, allow);
+    }
+
+    private static BotContext persistentContext(Integer rating, List<BotVisibleEvent> events, PanicData.Input input) {
+        return new BotContext(BOT_MEMBER_ID, PLAYER_ID, REFERENCE_PRICE_PT, List.of(REFERENCE_PRICE_PT),
+                REFERENCE_PRICE_PT, null, RATING_BALANCE_UNIT, 100, 0, PARAMS,
+                ASSIGNED_EXTERNAL_PLAYER_ID, PLAYER_TEAM_ID, rating, 6800, 6800, events, null, input);
+    }
+
+    private static SignalSnapshot ratingOrder(long id, OrderSide side, long fixture) {
+        PanicData.Basis basis = new PanicData.Basis(fixture, "rating-old-" + id,
+                side == OrderSide.BUY ? 7800 : 6000, List.of());
+        Signal signal = new Signal("PANIC:RATING:" + fixture + ":old-" + id,
+                new OrderIntent(PLAYER_ID, side, 10000, 3), side == OrderSide.BUY ? 30_000_000 : 0,
+                null, basis, BotOrderSignalStatus.PLACED, null);
+        return new SignalSnapshot(id, signal, 100L + id, OrderStatus.PARTIALLY_FILLED, 2);
+    }
+
+    private static PanicData.EventBasis basisEvent(long id, EventType type) {
+        return new PanicData.EventBasis(id, 10L, type, ASSIGNED_EXTERNAL_PLAYER_ID, PLAYER_TEAM_ID);
+    }
+
+    private static SignalSnapshot eventOrder(long id, OrderSide side, List<PanicData.EventBasis> events) {
+        Signal signal = new Signal("PANIC:EVENT:old-" + id,
+                new OrderIntent(PLAYER_ID, side, 10000, 3), 0, null,
+                new PanicData.Basis(10L, null, null, events), BotOrderSignalStatus.PLACED, null);
+        return new SignalSnapshot(id, signal, 100L + id, OrderStatus.NEW, 3);
+    }
+
+    @Test void persistentFirstRatingEstablishesBaselineAndObservationWithoutValveOrder() {
+        Observation observed = new Observation(BotObservationType.RATING, "rating-first", 10L, PANIC_NOW);
+        Decision decision = strategy.evaluate(persistentContext(7800, List.of(),
+                persistentInput("rating-first", null, List.of(), List.of(), List.of(observed), true)));
+        assertTrue(decision.newOrders().isEmpty());
+        assertNotNull(decision.panicState());
+        assertTrue(decision.panicState().baselineSeen());
+        assertEquals(7800, decision.panicState().buyRatingUpperBoundMilli());
+        assertEquals(7800, decision.panicState().sellRatingLowerBoundMilli());
+        assertEquals(List.of(observed), decision.observations());
+        assertNull(decision.momentumState());
+    }
+
+    @Test void persistentNullRatingDoesNotEstablishBaseline() {
+        Decision decision = strategy.evaluate(persistentContext(null, List.of(),
+                persistentInput(null, null, List.of(), List.of(), List.of(), true)));
+        assertNotNull(decision.panicState());
+        assertFalse(decision.panicState().baselineSeen());
+        assertNull(decision.panicState().lastRatingMilli());
+    }
+
+    @Test void persistentRatingReturnsFixedSignalAndAdvancesSavedWatermarks() {
+        Decision decision = strategy.evaluate(persistentContext(7800, List.of(),
+                persistentInput("rating-7800", savedState(6800,6800,6800), List.of(), List.of(), List.of(), true)));
+        assertEquals(List.of(new OrderIntent(PLAYER_ID, OrderSide.BUY, 10200, 18)), decision.newOrders());
+        assertEquals(BotOrderSignalStatus.PENDING, decision.signals().getFirst().status());
+        assertEquals(decision.newOrders().getFirst(), decision.signals().getFirst().intent());
+        assertEquals("rating-7800", decision.signals().getFirst().panicBasis().ratingSnapshotId());
+        assertEquals(7800, decision.panicState().buyRatingUpperBoundMilli());
+        assertEquals(6800, decision.panicState().sellRatingLowerBoundMilli());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {6999,6800,6500})
+    void buyRatingInvalidatesIndependentlyOfOppositeValveAndLowParticipation(int rating) {
+        Decision decision = strategy.evaluate(persistentContext(rating, List.of(),
+                persistentInput("rating-low", savedState(7800,7800,6000), List.of(ratingOrder(1, OrderSide.BUY,10)), List.of(), List.of(), false)));
+        assertEquals(List.of(101L), decision.cancelOrderIds());
+        assertEquals(BotOrderSignalStatus.INVALIDATED, decision.signals().getFirst().status());
+        assertTrue(decision.newOrders().isEmpty());
+    }
+
+    @Test void sellRatingInvalidatesAt6500EvenWithoutNewBuyStep() {
+        Decision decision = strategy.evaluate(persistentContext(6500, List.of(),
+                persistentInput("rating-neutral", savedState(6000,7800,6000), List.of(ratingOrder(2, OrderSide.SELL,10)), List.of(), List.of(), false)));
+        assertEquals(List.of(102L), decision.cancelOrderIds());
+        assertTrue(decision.newOrders().isEmpty());
+    }
+
+    @Test void ratingBoundaryEqualityAndOtherFixtureOrderRemainValid() {
+        Decision decision = strategy.evaluate(persistentContext(7000, List.of(),
+                persistentInput("rating-7000", savedState(7800,7800,6000), List.of(ratingOrder(1, OrderSide.BUY,10), ratingOrder(2,OrderSide.SELL,11)), List.of(), List.of(), false)));
+        assertTrue(decision.cancelOrderIds().isEmpty());
+        Decision sell = strategy.evaluate(persistentContext(6499, List.of(),
+                persistentInput("rating-6499", savedState(6000,7800,6000), List.of(ratingOrder(2,OrderSide.SELL,10)), List.of(), List.of(), false)));
+        assertTrue(sell.cancelOrderIds().isEmpty());
+    }
+
+    @Test void newOppositeEventCancelsOldBuyRemainderBeforeSellIntent() {
+        SignalSnapshot oldBuy = eventOrder(4, OrderSide.BUY, List.of(basisEvent(8, EventType.GOAL)));
+        BotVisibleEvent injury = eventOf(9, EventType.INJURY);
+        Decision decision = strategy.evaluate(persistentContext(null, List.of(injury),
+                persistentInput(null, savedState(7800, 7800, 6800), List.of(oldBuy),
+                        List.of(basisEvent(8, EventType.GOAL), basisEvent(9, EventType.INJURY)), List.of(), true)));
+
+        assertEquals(List.of(104L), decision.cancelOrderIds());
+        assertEquals(OrderSide.SELL, decision.newOrders().getFirst().side());
+        assertTrue(decision.signals().stream().anyMatch(signal -> oldBuy.signal().key().equals(signal.key())
+                && signal.status() == BotOrderSignalStatus.INVALIDATED));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void oppositeEventInvalidatesOldOrderEvenWhenNewSellIsSkipped(boolean allowNewOrders) {
+        SignalSnapshot oldBuy = eventOrder(4, OrderSide.BUY, List.of(basisEvent(8, EventType.GOAL)));
+        BotVisibleEvent injury = eventOf(9, EventType.INJURY);
+        PanicData.Input input = persistentInput(null, savedState(7800, 7800, 6800), List.of(oldBuy),
+                List.of(basisEvent(8, EventType.GOAL), basisEvent(9, EventType.INJURY)), List.of(), allowNewOrders);
+        BotContext context = new BotContext(BOT_MEMBER_ID, PLAYER_ID, REFERENCE_PRICE_PT, List.of(REFERENCE_PRICE_PT),
+                REFERENCE_PRICE_PT, null, RATING_BALANCE_UNIT, 0L, 0, PARAMS,
+                ASSIGNED_EXTERNAL_PLAYER_ID, PLAYER_TEAM_ID, null, 7800, 6800, List.of(injury), null, input);
+
+        Decision decision = strategy.evaluate(context);
+
+        assertEquals(List.of(104L), decision.cancelOrderIds());
+        assertTrue(decision.newOrders().isEmpty());
+    }
+
+    @Test void sameDirectionNewBasisKeepsOldOrderAndAddsOneBelowCap() {
+        Decision decision = strategy.evaluate(persistentContext(7900, List.of(),
+                persistentInput("rating-7900", savedState(7800,7800,6800), List.of(ratingOrder(1,OrderSide.BUY,10)), List.of(), List.of(), true)));
+        assertTrue(decision.cancelOrderIds().isEmpty());
+        assertEquals(List.of(new OrderIntent(PLAYER_ID,OrderSide.BUY,10200,2)), decision.newOrders());
+        assertEquals(1, decision.signals().size());
+    }
+
+    @Test void threeActiveSameDirectionOrdersConsumeNewOpportunityWithoutReplacement() {
+        Decision decision = strategy.evaluate(persistentContext(7900, List.of(),
+                persistentInput("rating-cap", savedState(7800,7800,6800),
+                        List.of(ratingOrder(1,OrderSide.BUY,10),ratingOrder(2,OrderSide.BUY,10),ratingOrder(3,OrderSide.BUY,10)), List.of(), List.of(), true)));
+        assertTrue(decision.newOrders().isEmpty());
+        assertTrue(decision.cancelOrderIds().isEmpty());
+        assertEquals(BotOrderSignalStatus.SKIPPED, decision.signals().getFirst().status());
+        assertNull(decision.signals().getFirst().intent());
+        assertEquals(7900, decision.panicState().buyRatingUpperBoundMilli());
+    }
+
+    @Test void badEventSuppressionStillAdvancesRatingWatermarkAndObservations() {
+        BotVisibleEvent injury = eventOf(9,EventType.INJURY);
+        Observation eventSeen = new Observation(BotObservationType.EVENT,"9",10L,PANIC_NOW);
+        Observation ratingSeen = new Observation(BotObservationType.RATING,"rating-suppressed",10L,PANIC_NOW);
+        Decision decision = strategy.evaluate(persistentContext(7800,List.of(injury),
+                persistentInput("rating-suppressed", savedState(6800,6800,6800), List.of(),List.of(basisEvent(9,EventType.INJURY)),List.of(eventSeen,ratingSeen),true)));
+        assertEquals(1, decision.newOrders().size());
+        assertEquals(OrderSide.SELL, decision.newOrders().getFirst().side());
+        assertEquals(7800, decision.panicState().buyRatingUpperBoundMilli());
+        assertTrue(decision.signals().stream().anyMatch(s -> s.status() == BotOrderSignalStatus.SKIPPED && s.panicBasis().ratingSnapshotId() != null));
+        assertEquals(List.of(eventSeen,ratingSeen),decision.observations());
+    }
+
+    @Test void retainedFtStateDoesNotResetAndDoesNotRepeatOldRating() {
+        PanicData.State state = savedState(7800,7800,6800);
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(),
+                persistentInput(null,state,List.of(ratingOrder(1,OrderSide.BUY,10)),List.of(),List.of(),true)));
+        assertEquals(state, decision.panicState());
+        assertTrue(decision.cancelOrderIds().isEmpty());
+        assertTrue(decision.newOrders().isEmpty());
+    }
+
+    @Test void repeatedRatingSignalNeverProducesDuplicateIntentEvenWithStaleState() {
+        SignalSnapshot old = ratingOrder(1,OrderSide.BUY,10);
+        Decision first = strategy.evaluate(persistentContext(7800,List.of(),
+                persistentInput("rating-repeat",savedState(6800,6800,6800),List.of(),List.of(),List.of(),true)));
+        SignalSnapshot previous = new SignalSnapshot(9,first.signals().getFirst(),null,null,0);
+        Decision repeated = strategy.evaluate(persistentContext(7800,List.of(),
+                persistentInput("rating-repeat",savedState(6800,6800,6800),List.of(previous,old),List.of(),List.of(),true)));
+        assertTrue(repeated.newOrders().isEmpty());
+    }
+
+    @Test void correctedEventBasisCancelsPendingAndPlacedRemainderOnLowTick() {
+        SignalSnapshot original = eventOrder(4,OrderSide.BUY,List.of(basisEvent(8,EventType.GOAL)));
+        SignalSnapshot pending = new SignalSnapshot(5,original.signal(),null,null,0);
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(),
+                persistentInput(null,savedState(6800,6800,6800),List.of(original,pending),List.of(basisEvent(18,EventType.VAR_CANCEL)),List.of(),false)));
+        assertEquals(List.of(104L),decision.cancelOrderIds());
+        assertEquals(BotOrderSignalStatus.INVALIDATED,decision.signals().getFirst().status());
+        assertTrue(decision.newOrders().isEmpty());
+    }
+
+    @Test void eventJointBasisUsesOneSignalWithOriginalEventEvidence() {
+        List<BotVisibleEvent> events = List.of(eventOf(8,EventType.GOAL),eventOf(9,EventType.ASSIST));
+        Decision decision = strategy.evaluate(persistentContext(null,events,
+                persistentInput(null,savedState(6800,6800,6800),List.of(),List.of(basisEvent(8,EventType.GOAL),basisEvent(9,EventType.ASSIST)),List.of(),true)));
+        assertEquals(1,decision.newOrders().size());
+        assertEquals(10,decision.newOrders().getFirst().quantity());
+        assertEquals(2,decision.signals().getFirst().panicBasis().events().size());
+        assertEquals(102_000_000,decision.signals().getFirst().budgetUnit());
+    }
+
+    @Test void oneCorrectedJointEventCancelsWholeOriginalOrderWithoutRebudgetingSurvivors() {
+        SignalSnapshot original = eventOrder(4,OrderSide.BUY,List.of(basisEvent(8,EventType.GOAL),basisEvent(9,EventType.ASSIST)));
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(),
+                persistentInput(null,savedState(6800,6800,6800),List.of(original),
+                        List.of(basisEvent(8,EventType.GOAL),basisEvent(19,EventType.VAR_CANCEL)),List.of(),true)));
+        assertEquals(List.of(104L),decision.cancelOrderIds());
+        assertTrue(decision.newOrders().isEmpty());
+    }
+
+    @Test void canonicalProviderReplacementWithIdenticalMeaningKeepsOrder() {
+        SignalSnapshot original = eventOrder(4,OrderSide.BUY,List.of(basisEvent(8,EventType.GOAL)));
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(),
+                persistentInput(null,savedState(6800,6800,6800),List.of(original),List.of(basisEvent(18,EventType.GOAL)),List.of(),false)));
+        assertTrue(decision.cancelOrderIds().isEmpty());
+    }
+
+    @Test void noRevalidationMemoryAloneDoesNotCancelEventOrder() {
+        SignalSnapshot original = eventOrder(4,OrderSide.BUY,List.of(basisEvent(8,EventType.GOAL)));
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(),
+                persistentInput(null,savedState(6800,6800,6800),List.of(original),List.of(),List.of(),false)));
+        assertTrue(decision.cancelOrderIds().isEmpty());
+    }
+
+    @Test void correctedJointOrderDoesNotRebudgetAlreadyConsumedSurvivingEvent() {
+        SignalSnapshot original = eventOrder(4,OrderSide.BUY,List.of(basisEvent(8,EventType.GOAL),basisEvent(9,EventType.ASSIST)));
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(eventOf(8,EventType.GOAL)),
+                persistentInput(null,savedState(6800,6800,6800),List.of(original),
+                        List.of(basisEvent(8,EventType.GOAL),basisEvent(19,EventType.VAR_CANCEL)),List.of(),true)));
+        assertEquals(List.of(104L),decision.cancelOrderIds());
+        assertTrue(decision.newOrders().isEmpty());
+    }
+
+    @Test void standaloneNewsEventWithNullFixtureKeepsItsOriginalBasis() {
+        PanicData.EventBasis news = new PanicData.EventBasis(12,null,EventType.RETURN,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID);
+        Observation observed = new Observation(BotObservationType.EVENT,"12",null,PANIC_NOW);
+        PanicData.Input input = new PanicData.Input(PANIC_NOW,null,null,null,List.of(),List.of(news),List.of(observed),true);
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(eventOf(12,EventType.RETURN)),input));
+        assertEquals(1,decision.newOrders().size());
+        assertNull(decision.panicState());
+        assertNull(decision.signals().getFirst().panicBasis().fixtureId());
+        assertNull(decision.signals().getFirst().panicBasis().events().getFirst().fixtureId());
+        assertEquals(List.of(observed),decision.observations());
+    }
+
+    @Test void originalEventRowSemanticChangeCannotBeMaskedByAnotherIdenticalGoal() {
+        SignalSnapshot original = eventOrder(4,OrderSide.BUY,List.of(basisEvent(8,EventType.GOAL)));
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(),
+                persistentInput(null,savedState(6800,6800,6800),List.of(original),
+                        List.of(basisEvent(8,EventType.VAR_CANCEL),basisEvent(18,EventType.GOAL)),List.of(),false)));
+        assertEquals(List.of(104L),decision.cancelOrderIds());
+    }
+
+    @Test void pendingCountsTowardCapAndEventGetsOnlyRemainingSlotBeforeValve() {
+        SignalSnapshot placed = ratingOrder(1,OrderSide.BUY,10);
+        Signal old = ratingOrder(2,OrderSide.BUY,10).signal();
+        Signal pendingSignal = new Signal(old.key(),old.intent(),old.budgetUnit(),null,old.panicBasis(),BotOrderSignalStatus.PENDING,null);
+        SignalSnapshot pending = new SignalSnapshot(2,pendingSignal,null,null,0);
+        Decision decision = strategy.evaluate(persistentContext(7900,List.of(eventOf(20,EventType.GOAL)),
+                persistentInput("rating-slot",savedState(7800,7800,6800),List.of(placed,pending),
+                        List.of(basisEvent(20,EventType.GOAL)),List.of(),true)));
+        assertEquals(1,decision.newOrders().size());
+        assertEquals(5,decision.newOrders().getFirst().quantity());
+        assertEquals(1,decision.signals().stream().filter(s -> s.status() == BotOrderSignalStatus.PENDING).count());
+        assertEquals(1,decision.signals().stream().filter(s -> s.status() == BotOrderSignalStatus.SKIPPED).count());
+        assertEquals(7900,decision.panicState().buyRatingUpperBoundMilli());
+    }
+
+    @Test void laterGoalAtDifferentMinuteCannotReplaceCanceledOriginalEvent() {
+        PanicData.EventBasis first = new PanicData.EventBasis(8,10L,EventType.GOAL,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID,null,null,30,null);
+        PanicData.EventBasis later = new PanicData.EventBasis(18,10L,EventType.GOAL,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID,null,null,40,null);
+        SignalSnapshot original = eventOrder(4,OrderSide.BUY,List.of(first));
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(),
+                persistentInput(null,savedState(6800,6800,6800),List.of(original),List.of(later),List.of(),false)));
+        assertEquals(List.of(104L),decision.cancelOrderIds());
+    }
+
+    @Test void explicitSupersedingCancellationWinsOverCanonicalLookalike() {
+        PanicData.EventBasis first = new PanicData.EventBasis(8,10L,EventType.GOAL,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID,null,null,30,null);
+        PanicData.EventBasis duplicate = new PanicData.EventBasis(18,10L,EventType.GOAL,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID,null,null,30,null);
+        PanicData.EventBasis canceled = new PanicData.EventBasis(19,10L,EventType.VAR_CANCEL,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID,EventType.GOAL,ASSIGNED_EXTERNAL_PLAYER_ID,30,8L);
+        SignalSnapshot original = eventOrder(4,OrderSide.BUY,List.of(first));
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(),
+                persistentInput(null,savedState(6800,6800,6800),List.of(original),List.of(duplicate,canceled),List.of(),false)));
+        assertEquals(List.of(104L),decision.cancelOrderIds());
+    }
+
+    @Test void lowNonParticipatingRatingStillConsumesObservationAndWatermark() {
+        Observation seen = new Observation(BotObservationType.RATING,"rating-low-tick",10L,PANIC_NOW);
+        Decision decision = strategy.evaluate(persistentContext(7900,List.of(),
+                persistentInput("rating-low-tick",savedState(7800,7800,6800),List.of(),List.of(),List.of(seen),false)));
+        assertTrue(decision.newOrders().isEmpty());
+        assertEquals(BotOrderSignalStatus.SKIPPED,decision.signals().getFirst().status());
+        assertEquals(BotDecisionReason.NOT_PARTICIPATING,decision.signals().getFirst().reason());
+        assertEquals(7900,decision.panicState().buyRatingUpperBoundMilli());
+        assertEquals(List.of(seen),decision.observations());
+    }
+
+    @Test void firstRatingBaselineDoesNotSuppressIndependentEventOrder() {
+        Decision decision = strategy.evaluate(persistentContext(8000,List.of(eventOf(20,EventType.GOAL)),
+                persistentInput("rating-first-event",null,List.of(),List.of(basisEvent(20,EventType.GOAL)),List.of(),true)));
+        assertEquals(List.of(new OrderIntent(PLAYER_ID,OrderSide.BUY,10200,5)),decision.newOrders());
+        assertEquals(1,decision.signals().size());
+        assertEquals(8000,decision.panicState().buyRatingUpperBoundMilli());
+        assertEquals(8000,decision.panicState().sellRatingLowerBoundMilli());
+    }
+
+    @Test void otherFixtureStateEstablishesNewFixtureBaseline() {
+        PanicData.State another = new PanicData.State(11,true,6800,7800,6000,PLAYER_TEAM_ID);
+        Decision decision = strategy.evaluate(persistentContext(8000,List.of(),
+                persistentInput("rating-new-fixture",another,List.of(),List.of(),List.of(),true)));
+        assertTrue(decision.newOrders().isEmpty());
+        assertEquals(10,decision.panicState().fixtureId());
+        assertEquals(8000,decision.panicState().buyRatingUpperBoundMilli());
+        assertEquals(8000,decision.panicState().sellRatingLowerBoundMilli());
+    }
+
+    @Test void pendingRatingInvalidationEndsKeyWithoutInventingOrderId() {
+        Signal old = ratingOrder(1,OrderSide.BUY,10).signal();
+        Signal pending = new Signal(old.key(),old.intent(),old.budgetUnit(),null,old.panicBasis(),BotOrderSignalStatus.PENDING,null);
+        Decision decision = strategy.evaluate(persistentContext(6800,List.of(),
+                persistentInput("rating-pending-invalid",savedState(7800,7800,6800),
+                        List.of(new SignalSnapshot(1,pending,null,null,0)),List.of(),List.of(),false)));
+        assertTrue(decision.cancelOrderIds().isEmpty());
+        assertEquals(BotOrderSignalStatus.INVALIDATED,decision.signals().getFirst().status());
+        assertEquals(old.key(),decision.signals().getFirst().key());
+    }
+
+    @Test void newValidOppositeRatingCancelsOldRemainderAndFixesOneNewIntent() {
+        Decision decision = strategy.evaluate(persistentContext(6000,List.of(),
+                persistentInput("rating-new-sell",savedState(7800,7800,6800),
+                        List.of(ratingOrder(1,OrderSide.BUY,10)),List.of(),List.of(),true)));
+        assertEquals(List.of(101L),decision.cancelOrderIds());
+        assertEquals(List.of(new OrderIntent(PLAYER_ID,OrderSide.SELL,9800,10)),decision.newOrders());
+        assertEquals(1,decision.signals().stream().filter(s -> s.status() == BotOrderSignalStatus.PENDING).count());
+    }
+
+    @Test void knownMinuteCanonicalReplacementKeepsOrderAndPreservesBasisTime() {
+        PanicData.EventBasis first = new PanicData.EventBasis(8,10L,EventType.GOAL,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID,null,null,30,null);
+        PanicData.EventBasis duplicate = new PanicData.EventBasis(18,10L,EventType.GOAL,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID,null,null,30,null);
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(),
+                persistentInput(null,savedState(6800,6800,6800),List.of(eventOrder(4,OrderSide.BUY,List.of(first))),List.of(duplicate),List.of(),false)));
+        assertTrue(decision.cancelOrderIds().isEmpty());
+    }
+
+    @Test void zeroAssetsConsumesRatingAndEventOpportunitiesWithoutPendingIntent() {
+        PanicData.Input input = persistentInput("rating-empty",savedState(6800,6800,6800),List.of(),
+                List.of(basisEvent(20,EventType.GOAL)),List.of(),true);
+        BotContext empty = new BotContext(BOT_MEMBER_ID,PLAYER_ID,REFERENCE_PRICE_PT,List.of(REFERENCE_PRICE_PT),
+                REFERENCE_PRICE_PT,null,0,0,25,PARAMS,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID,
+                7800,6800,6800,List.of(eventOf(20,EventType.GOAL)),null,input);
+        Decision decision = strategy.evaluate(empty);
+        assertTrue(decision.newOrders().isEmpty());
+        assertEquals(2,decision.signals().size());
+        assertTrue(decision.signals().stream().allMatch(s -> s.status() == BotOrderSignalStatus.SKIPPED && s.intent() == null));
+        assertEquals(7800,decision.panicState().buyRatingUpperBoundMilli());
+    }
+
+    @Test void varCancellationOriginalScoringMetadataSurvivesInFixedEventBasis() {
+        BotVisibleEvent cancellation = eventOf(EventType.VAR_CANCEL,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID,
+                EventType.GOAL,ASSIGNED_EXTERNAL_PLAYER_ID);
+        PanicData.EventBasis current = new PanicData.EventBasis(1,10L,EventType.VAR_CANCEL,
+                ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID,EventType.GOAL,ASSIGNED_EXTERNAL_PLAYER_ID,30,8L);
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(cancellation),
+                persistentInput(null,savedState(6800,6800,6800),List.of(),List.of(current),List.of(),true)));
+        PanicData.EventBasis basis = decision.signals().getFirst().panicBasis().events().getFirst();
+        assertEquals(EventType.GOAL,basis.supersededEventType());
+        assertEquals(ASSIGNED_EXTERNAL_PLAYER_ID,basis.supersededExternalPlayerId());
+        assertEquals(30,basis.minute());
+        assertEquals(8L,basis.supersedesEventId());
+        assertEquals(OrderSide.SELL,decision.newOrders().getFirst().side());
+    }
+
+    @Test void standaloneNewsBasisDoesNotInheritRetainedFtFixture() {
+        PanicData.EventBasis news = new PanicData.EventBasis(12,null,EventType.RETURN,ASSIGNED_EXTERNAL_PLAYER_ID,PLAYER_TEAM_ID);
+        Decision decision = strategy.evaluate(persistentContext(null,List.of(eventOf(12,EventType.RETURN)),
+                persistentInput(null,savedState(7800,7800,6800),List.of(),List.of(news),List.of(),true)));
+        assertEquals(10,decision.panicState().fixtureId());
+        assertNull(decision.signals().getFirst().panicBasis().fixtureId());
+        assertNull(decision.signals().getFirst().panicBasis().events().getFirst().fixtureId());
     }
 
     private static BotContext contextWith(List<BotVisibleEvent> events) {
@@ -433,28 +803,28 @@ class PanicStrategyTest {
                 ASSIGNED_EXTERNAL_PLAYER_ID,
                 PLAYER_TEAM_ID,
                 null,
-                INITIAL_BUY_WATERMARK_MILLI,
-                INITIAL_SELL_WATERMARK_MILLI,
+                INITIAL_BUY_RATING_UPPER_BOUND_MILLI,
+                INITIAL_SELL_RATING_LOWER_BOUND_MILLI,
                 events
-        );
+        , null, null);
     }
 
     private static BotContext ratingContext(long botMemberId, Integer ratingMilli, long quantity) {
         return ratingContext(
                 botMemberId, ratingMilli, quantity,
-                INITIAL_BUY_WATERMARK_MILLI, INITIAL_SELL_WATERMARK_MILLI);
+                INITIAL_BUY_RATING_UPPER_BOUND_MILLI, INITIAL_SELL_RATING_LOWER_BOUND_MILLI);
     }
 
     private static BotContext ratingContext(
             long botMemberId,
             Integer ratingMilli,
             long quantity,
-            int buyWatermarkMilli,
-            int sellWatermarkMilli
+            int buyRatingUpperBoundMilli,
+            int sellRatingLowerBoundMilli
     ) {
         return context(
                 botMemberId, RATING_BALANCE_UNIT, quantity, ratingMilli,
-                buyWatermarkMilli, sellWatermarkMilli, List.of());
+                buyRatingUpperBoundMilli, sellRatingLowerBoundMilli, List.of());
     }
 
     private static BotContext context(
@@ -466,7 +836,7 @@ class PanicStrategyTest {
     ) {
         return context(
                 botMemberId, availableBalanceUnit, availableQuantity, ratingMilli,
-                INITIAL_BUY_WATERMARK_MILLI, INITIAL_SELL_WATERMARK_MILLI, events);
+                INITIAL_BUY_RATING_UPPER_BOUND_MILLI, INITIAL_SELL_RATING_LOWER_BOUND_MILLI, events);
     }
 
     private static BotContext context(
@@ -474,8 +844,8 @@ class PanicStrategyTest {
             long availableBalanceUnit,
             long availableQuantity,
             Integer ratingMilli,
-            int buyWatermarkMilli,
-            int sellWatermarkMilli,
+            int buyRatingUpperBoundMilli,
+            int sellRatingLowerBoundMilli,
             List<BotVisibleEvent> events
     ) {
         return new BotContext(
@@ -492,10 +862,10 @@ class PanicStrategyTest {
                 ASSIGNED_EXTERNAL_PLAYER_ID,
                 PLAYER_TEAM_ID,
                 ratingMilli,
-                buyWatermarkMilli,
-                sellWatermarkMilli,
+                buyRatingUpperBoundMilli,
+                sellRatingLowerBoundMilli,
                 events
-        );
+        , null, null);
     }
 
     private static BotVisibleEvent assignedPlayerEvent(EventType type) {

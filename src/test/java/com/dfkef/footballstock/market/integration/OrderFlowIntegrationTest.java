@@ -1,13 +1,20 @@
 package com.dfkef.footballstock.market.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.economy.domain.AccountTransaction;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
 import com.dfkef.footballstock.economy.service.AccountTransactionService;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.config.ClockConfig;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.HoldingId;
 import com.dfkef.footballstock.market.domain.Order;
@@ -16,27 +23,43 @@ import com.dfkef.footballstock.market.domain.OrderStatus;
 import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.dto.OrderRequest;
 import com.dfkef.footballstock.market.dto.OrderResponse;
+import com.dfkef.footballstock.market.dto.OrderModifyRequest;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.market.service.MatchingEngine;
 import com.dfkef.footballstock.market.service.OrderService;
+import com.dfkef.footballstock.market.service.OrderExecutor;
 import com.dfkef.footballstock.market.service.OrderValidator;
 import com.dfkef.footballstock.market.service.TradeSettler;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.repository.WalletRepository;
+import com.dfkef.footballstock.user.service.NotificationService;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.testcontainers.junit.jupiter.Container;
@@ -45,6 +68,7 @@ import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 @DataJpaTest
+@ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({
         ClockConfig.class,
@@ -53,6 +77,8 @@ import org.testcontainers.utility.DockerImageName;
         OrderValidator.class,
         TradeSettler.class,
         MatchingEngine.class,
+        OrderExecutor.class,
+        NotificationService.class,
         OrderService.class
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -94,13 +120,22 @@ class OrderFlowIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @MockitoBean
+    private Clock clock;
+
+    @MockitoSpyBean
+    private AccountTransactionService accountTransactionService;
+
     @BeforeEach
     void setUp() {
+        when(clock.instant()).thenReturn(BASE_TIME);
+        when(clock.getZone()).thenReturn(ZoneOffset.UTC);
         // 이전 테스트의 실제 커밋 결과를 지운 뒤 동일한 초기 자산을 준비한다.
         jdbcTemplate.execute("TRUNCATE TABLE account_transaction");
         jdbcTemplate.execute("DELETE FROM trade");
         jdbcTemplate.execute("DELETE FROM orders");
         jdbcTemplate.execute("DELETE FROM holding");
+        jdbcTemplate.execute("DELETE FROM notification");
         jdbcTemplate.execute("DELETE FROM wallet");
         jdbcTemplate.execute("DELETE FROM player");
         jdbcTemplate.execute("DELETE FROM member");
@@ -242,6 +277,180 @@ class OrderFlowIntegrationTest {
         assertEquals(3L, orderRepository.findById(resting.orderId()).orElseThrow().getRemainingQuantity());
     }
 
+    @Test
+    @DisplayName("분할 체결 수수료를 각각 올린 뒤 잔량 취소는 실제 남은 예약액만 해제한다")
+    void partialFillsThenCancellationPreserveCashAndShares() {
+        OrderResponse buy = orderService.placeOrder(BUYER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.BUY, 5_003L, 3L));
+        orderService.placeOrder(SELLER_ID, new OrderRequest(PLAYER_ID, OrderSide.SELL, 5_003L, 1L));
+        orderService.placeOrder(SELLER_ID, new OrderRequest(PLAYER_ID, OrderSide.SELL, 5_003L, 1L));
+
+        Order partial = orderRepository.findById(buy.orderId()).orElseThrow();
+        assertEquals(OrderStatus.PARTIALLY_FILLED, partial.getStatus());
+        assertEquals(1L, partial.getRemainingQuantity());
+        // 3주 예약 수수료 37,523; 1주씩 두 체결은 각각 12,508을 소모한다.
+        assertEquals(5_015_507L, walletRepository.findById(BUYER_ID).orElseThrow().getLockedBalance());
+
+        orderService.cancelOrder(BUYER_ID, buy.orderId());
+
+        Wallet buyer = walletRepository.findById(BUYER_ID).orElseThrow();
+        Wallet seller = walletRepository.findById(SELLER_ID).orElseThrow();
+        assertEquals(89_968_984L, buyer.getBalance());
+        assertEquals(0L, buyer.getLockedBalance());
+        assertEquals(10_980_984L, seller.getBalance());
+        assertEquals(OrderStatus.CANCELLED, orderRepository.findById(buy.orderId()).orElseThrow().getStatus());
+        assertEquals(2L, tradeRepository.count());
+        assertEquals(2L, holdingRepository.findById(new HoldingId(BUYER_ID, PLAYER_ID)).orElseThrow().getQuantity());
+        assertEquals(8L, holdingRepository.findById(new HoldingId(SELLER_ID, PLAYER_ID)).orElseThrow().getQuantity());
+        List<AccountTransaction> ledger = accountTransactionRepository.findAll();
+        assertEquals(10, ledger.size());
+        assertEquals(0L, ledger.stream().mapToLong(AccountTransaction::getCashDelta).sum());
+        assertEquals(0L, ledger.stream().mapToLong(AccountTransaction::getShareDelta).sum());
+        assertEquals(2L, ledger.stream().map(AccountTransaction::getGroupId).distinct().count());
+    }
+
+    @Test
+    void failedReplacementPreservesOriginalOrderAndReservation() {
+        OrderResponse original = orderService.placeOrder(BUYER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.BUY, 5_000L, 2L));
+
+        BusinessException failure = assertThrows(BusinessException.class,
+                () -> orderService.modifyOrder(BUYER_ID, original.orderId(), new OrderModifyRequest(5_000L, 50L)));
+
+        assertEquals(ErrorCode.INSUFFICIENT_BALANCE, failure.getErrorCode());
+        Order unchanged = orderRepository.findById(original.orderId()).orElseThrow();
+        assertEquals(OrderStatus.NEW, unchanged.getStatus());
+        assertEquals(2L, unchanged.getRemainingQuantity());
+        assertEquals(BASE_TIME, unchanged.getCreatedAt());
+        assertEquals(1L, orderRepository.count());
+        assertEquals(89_975_000L, walletRepository.findById(BUYER_ID).orElseThrow().getBalance());
+        assertEquals(10_025_000L, walletRepository.findById(BUYER_ID).orElseThrow().getLockedBalance());
+        assertEquals(0L, tradeRepository.count());
+        assertEquals(0L, accountTransactionRepository.count());
+    }
+
+    @Test
+    void replacementGetsNewPriorityAndOnlyItsOwnReservation() {
+        OrderResponse original = orderService.placeOrder(BUYER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.BUY, 5_000L, 2L));
+        when(clock.instant()).thenReturn(BASE_TIME.plusSeconds(60));
+
+        OrderResponse replacement = orderService.modifyOrder(BUYER_ID, original.orderId(),
+                new OrderModifyRequest(5_001L, 1L));
+
+        assertNotEquals(original.orderId(), replacement.orderId());
+        assertEquals(BASE_TIME.plusSeconds(60), replacement.createdAt());
+        assertEquals(OrderStatus.CANCELLED, orderRepository.findById(original.orderId()).orElseThrow().getStatus());
+        assertEquals(94_986_497L, walletRepository.findById(BUYER_ID).orElseThrow().getBalance());
+        assertEquals(5_013_503L, walletRepository.findById(BUYER_ID).orElseThrow().getLockedBalance());
+        assertEquals(2L, orderRepository.count());
+    }
+
+    @Test
+    void ledgerFailureRollsBackMatchingAndRetryCommitsOnce() {
+        OrderResponse maker = orderService.placeOrder(SELLER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.SELL, 5_000L, 1L));
+        AtomicBoolean failOnce = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            Object groupId = invocation.callRealMethod();
+            assertEquals(5, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM account_transaction", Integer.class));
+            if (failOnce.getAndSet(false)) {
+                throw new IllegalStateException("failure after real ledger write");
+            }
+            return groupId;
+        }).when(accountTransactionService).record(any(), any());
+
+        assertThrows(IllegalStateException.class, () -> orderService.placeOrder(BUYER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.BUY, 5_000L, 1L)));
+
+        assertEquals(1L, orderRepository.count());
+        Order preservedMaker = orderRepository.findById(maker.orderId()).orElseThrow();
+        assertEquals(OrderStatus.NEW, preservedMaker.getStatus());
+        assertEquals(1L, preservedMaker.getRemainingQuantity());
+        assertEquals(0L, tradeRepository.count());
+        assertEquals(0L, accountTransactionRepository.count());
+        assertEquals(BUYER_INITIAL_BALANCE, walletRepository.findById(BUYER_ID).orElseThrow().getBalance());
+        assertEquals(0L, walletRepository.findById(BUYER_ID).orElseThrow().getLockedBalance());
+        assertEquals(SELLER_INITIAL_BALANCE, walletRepository.findById(SELLER_ID).orElseThrow().getBalance());
+        Holding seller = holdingRepository.findById(new HoldingId(SELLER_ID, PLAYER_ID)).orElseThrow();
+        assertEquals(9L, seller.getQuantity());
+        assertEquals(1L, seller.getLockedQuantity());
+        assertEquals(SELLER_INITIAL_COST, seller.getTotalCost());
+        assertTrue(holdingRepository.findById(new HoldingId(BUYER_ID, PLAYER_ID)).isEmpty());
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM notification", Integer.class));
+
+        orderService.placeOrder(BUYER_ID, new OrderRequest(PLAYER_ID, OrderSide.BUY, 5_000L, 1L));
+        assertEquals(1L, tradeRepository.count());
+        assertEquals(5L, accountTransactionRepository.count());
+        assertEquals(OrderStatus.FILLED, orderRepository.findById(maker.orderId()).orElseThrow().getStatus());
+    }
+
+    @Test
+    void concurrentOrdersForDifferentPlayersCannotOverspendOneWallet() throws Exception {
+        insertPlayer(2L);
+        jdbcTemplate.update("UPDATE wallet SET balance = 7500000 WHERE member_id = ?", BUYER_ID);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Object>> results = new ArrayList<>();
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            for (long playerId : List.of(PLAYER_ID, 2L)) {
+                results.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("concurrent start timed out");
+                    }
+                    try {
+                        return orderService.placeOrder(BUYER_ID,
+                                new OrderRequest(playerId, OrderSide.BUY, 5_000L, 1L));
+                    } catch (BusinessException failure) {
+                        return failure.getErrorCode();
+                    }
+                }));
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            List<Object> outcomes = List.of(results.get(0).get(20, TimeUnit.SECONDS),
+                    results.get(1).get(20, TimeUnit.SECONDS));
+            assertEquals(1L, outcomes.stream().filter(OrderResponse.class::isInstance).count());
+            assertEquals(1L, outcomes.stream().filter(ErrorCode.INSUFFICIENT_BALANCE::equals).count());
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+        Wallet wallet = walletRepository.findById(BUYER_ID).orElseThrow();
+        assertEquals(2_487_500L, wallet.getBalance());
+        assertEquals(5_012_500L, wallet.getLockedBalance());
+        assertEquals(7_500_000L, wallet.getBalance() + wallet.getLockedBalance());
+        assertEquals(1L, orderRepository.count());
+        assertEquals(0L, tradeRepository.count());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, BUY", "false, SELL", "true, BUY", "true, SELL"})
+    void nativeWithdrawalCheckRejectsBeforeReservation(boolean withdrawn, OrderSide side) {
+        if (withdrawn) {
+            jdbcTemplate.update("UPDATE member SET withdrawn_at = ? WHERE id = ?", Timestamp.from(BASE_TIME), SELLER_ID);
+            BusinessException failure = assertThrows(BusinessException.class, () -> orderService.placeOrder(SELLER_ID,
+                    new OrderRequest(PLAYER_ID, side, 5_000L, 1L)));
+            assertEquals(ErrorCode.MEMBER_NOT_FOUND, failure.getErrorCode());
+            assertEquals(0L, orderRepository.count());
+            assertEquals(0L, walletRepository.findById(SELLER_ID).orElseThrow().getLockedBalance());
+            assertEquals(0L, holdingRepository.findById(new HoldingId(SELLER_ID, PLAYER_ID)).orElseThrow().getLockedQuantity());
+        } else {
+            jdbcTemplate.update("UPDATE wallet SET balance = 10000000 WHERE member_id = ?", SELLER_ID);
+            OrderResponse accepted = orderService.placeOrder(SELLER_ID,
+                    new OrderRequest(PLAYER_ID, side, 5_000L, 1L));
+            assertEquals(OrderStatus.NEW.name(), accepted.status());
+            if (side == OrderSide.BUY) {
+                assertEquals(5_012_500L, walletRepository.findById(SELLER_ID).orElseThrow().getLockedBalance());
+            } else {
+                assertEquals(1L, holdingRepository.findById(new HoldingId(SELLER_ID, PLAYER_ID)).orElseThrow().getLockedQuantity());
+            }
+        }
+    }
+
     private void insertMember(long memberId, String name) {
         jdbcTemplate.update(
                 """
@@ -268,16 +477,20 @@ class OrderFlowIntegrationTest {
     }
 
     private void insertPlayer() {
+        insertPlayer(PLAYER_ID);
+    }
+
+    private void insertPlayer(long playerId) {
         jdbcTemplate.update(
                 """
                 INSERT INTO player
-                    (id, name, team, position, market_value_eur_m, listing_price,
+                    (id, name, team, position, market_value_eur_k, listing_price,
                      total_shares, es0_baseline_milli, dividend_unit,
                      bot_intensity, status, listed_at)
-                VALUES (?, 'player', 'team', 'FW', 100, 5000,
+                VALUES (?, 'player', 'team', 'FW', 100000, 5000,
                         10000, 1000, 10, 'HIGH', 'LISTED', ?)
                 """,
-                PLAYER_ID,
+                playerId,
                 Timestamp.from(BASE_TIME)
         );
     }

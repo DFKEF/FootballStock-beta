@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.dfkef.footballstock.player.domain.CompetitionType;
 import com.dfkef.footballstock.player.dto.StatScoreData.StatScore;
+import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -58,10 +59,11 @@ class HistoricalScoreNormalizerTest {
 
     @Test
     @DisplayName("셰르키 리그앙 전체 체인: 집계 199.0 × c 0.797 → ΣS* 163.881")
-    void cherkiLigue1FullChain() {
+    void normalizesCherkiSeasonAggregate() {
         // 상장 파이프라인의 한 대회 구간 전체를 잇는다:
         // seasonAggregateMilli → coefficientFor → adjustedTotalMilli
-        StatScore raw = new StatScore(26_000L, 173_000L, 0L);
+        StatScore raw = new StatScoreCalculator().seasonAggregateMilli(
+                new SeasonCompetitionStats(85L, 61L, 30, 22, 8, 11, 7_400, 0, 2289));
 
         long c = normalizer.coefficientFor(CompetitionType.DOMESTIC_LEAGUE, 797L, 0L);
         assertEquals(797L, c); // 리그전은 multiplier 그대로, factor 미사용
@@ -70,11 +72,12 @@ class HistoricalScoreNormalizerTest {
         assertEquals(163_881L, normalizer.adjustedTotalMilli(raw, c));
     }
 
-    @Test
+    @ParameterizedTest
+    @EnumSource(value = CompetitionType.class, names = {"DOMESTIC_CUP_PRIMARY", "DOMESTIC_CUP_SECONDARY", "DOMESTIC_SUPER_CUP"})
     @DisplayName("국내 컵은 국내 리그 강도와 대회 factor를 함께 적용하고 내림한다")
-    void domesticCupCombinesLeagueStrengthAndCompetitionFactor() {
+    void domesticCupCombinesLeagueStrengthAndCompetitionFactor(CompetitionType competitionType) {
         assertEquals(677L, normalizer.coefficientFor(
-                CompetitionType.DOMESTIC_CUP_PRIMARY, 797L, 850L));
+                competitionType, 797L, 850L));
     }
 
     @ParameterizedTest
@@ -88,7 +91,7 @@ class HistoricalScoreNormalizerTest {
                     "AFC_CHAMPIONS_LEAGUE",
                     "CAF_CHAMPIONS_LEAGUE",
                     "CONCACAF_CHAMPIONS_CUP",
-                    "OFC_CHAMPIONS_LEAGUE"
+                    "OFC_CHAMPIONS_LEAGUE", "FIFA_CLUB_WORLD_CUP"
             }
     )
     @DisplayName("대륙 클럽대항전은 소속 국내 리그 강도를 무시하고 대회 factor만 사용한다")

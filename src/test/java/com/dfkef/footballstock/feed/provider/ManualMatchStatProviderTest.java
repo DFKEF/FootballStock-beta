@@ -3,7 +3,7 @@ package com.dfkef.footballstock.feed.provider;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 
-import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.feed.provider.dto.ManualStatSnapshot;
 import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.feed.service.StatIngestService;
@@ -24,10 +24,20 @@ class ManualMatchStatProviderTest {
     void forwardsExplicitSnapshotIdsFromManualJson() {
         Instant now = Instant.parse("2026-09-12T00:00:00Z");
         StatIngestService statIngestService = mock(StatIngestService.class);
-        BotContextFactory botContextFactory = mock(BotContextFactory.class);
+        BotInputLifecycle botInputLifecycle = mock(BotInputLifecycle.class);
         ManualMatchStatProvider provider = new ManualMatchStatProvider(
-                statIngestService, botContextFactory, Clock.fixed(now, ZoneOffset.UTC));
+                statIngestService, botInputLifecycle, Clock.fixed(now, ZoneOffset.UTC));
         ObjectMapper objectMapper = new ObjectMapper();
+        org.junit.jupiter.api.Assertions.assertEquals("MANUAL", provider.providerKey());
+
+        // 수기에서도 0분·0점은 팀 문맥만 공급하고, 출전한 0점은 유효 평점으로 공급한다.
+        List<StatLine> zeroStats = List.of(
+                new StatLine(277L, 50L, 0, 0, 0, 0, 0, MatchSide.HOME),
+                new StatLine(278L, 50L, 12, 0, 0, 0, 0, MatchSide.HOME));
+        provider.submitStats(900L, new ManualStatSnapshot("manual-zero", zeroStats));
+        org.mockito.Mockito.verify(statIngestService).ingest(900L, zeroStats);
+        org.mockito.Mockito.verify(botInputLifecycle).updateRating(900L, 277L, 50L, null, "manual-zero", now);
+        org.mockito.Mockito.verify(botInputLifecycle).updateRating(900L, 278L, 50L, 0, "manual-zero", now);
 
         for (int index = 1; index <= 2; index++) {
             ManualStatSnapshot snapshot = objectMapper.readValue("""
@@ -40,10 +50,10 @@ class ManualMatchStatProviderTest {
         }
 
         List<StatLine> stats = List.of(new StatLine(276L, 50L, 30, 1, 0, 7_350, 0, MatchSide.HOME));
-        InOrder order = inOrder(statIngestService, botContextFactory);
+        InOrder order = inOrder(statIngestService, botInputLifecycle);
         order.verify(statIngestService).ingest(900L, stats);
-        order.verify(botContextFactory).updateRating(900L, 276L, 50L, 7_350, "manual-1", now);
+        order.verify(botInputLifecycle).updateRating(900L, 276L, 50L, 7_350, "manual-1", now);
         order.verify(statIngestService).ingest(900L, stats);
-        order.verify(botContextFactory).updateRating(900L, 276L, 50L, 7_350, "manual-2", now);
+        order.verify(botInputLifecycle).updateRating(900L, 276L, 50L, 7_350, "manual-2", now);
     }
 }

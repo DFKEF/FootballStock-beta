@@ -17,8 +17,8 @@ import org.springframework.data.jpa.repository.Query;
 public interface HoldingRepository extends JpaRepository<Holding, HoldingId> {
 
     /** 탈퇴 직전 현재 보유·예약 주식 존재 여부만 읽어 관리 엔티티의 오래된 값을 피한다. 호출: {@code AuthService.withdraw}. */
-    @Query(value = "SELECT COUNT(*) > 0 FROM holding WHERE member_id = :memberId "
-            + "AND quantity + locked_quantity > 0", nativeQuery = true)
+    @Query("select count(h) > 0 from Holding h where h.memberId = :memberId "
+            + "and h.quantity + h.lockedQuantity > 0")
     boolean hasShares(long memberId);
 
     /** 여러 회원의 전체 보유량을 예약분과 함께 한 번에 읽는다. 관리자 총자산 조회에 쓴다. 호출: {@code PortfolioValuationService.totalAssetUnits}. */

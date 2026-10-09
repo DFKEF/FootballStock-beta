@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.bot.engine;
 
+import com.dfkef.footballstock.bot.domain.BotStrategyType;
+
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -29,6 +31,7 @@ import com.dfkef.footballstock.global.error.ErrorCode;
 import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.dto.OrderRequest;
 import com.dfkef.footballstock.market.service.OrderService;
+import com.dfkef.footballstock.bot.service.BotOrderService;
 import com.dfkef.footballstock.player.domain.BotIntensity;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.bot.dto.BotSnapshotData.AssetSnapshot;
@@ -54,11 +57,14 @@ class BotEngineTest {
     private final BotConfigRepository botConfigRepository = mock(BotConfigRepository.class);
     private final BotContextFactory botContextFactory = mock(BotContextFactory.class);
     private final OrderService orderService = mock(OrderService.class);
+    private final BotOrderService botOrderService = mock(BotOrderService.class);
     private final MarketConfigService marketConfigService = mock(MarketConfigService.class);
     private final BotEngine engine = new BotEngine(
             botConfigRepository,
             botContextFactory,
+            mock(BotInputLifecycle.class),
             orderService,
+            botOrderService,
             marketConfigService,
             new ValueInvestorStrategy(new FairValueCalculator()),
             new MomentumStrategy(),
@@ -66,29 +72,50 @@ class BotEngineTest {
             new MarketMakerStrategy(),
             mock(MarketMakerStateRepository.class),
             mock(ValueTradingCycleService.class),
-            Clock.fixed(NOW, ZoneOffset.UTC)
-    );
+            Clock.fixed(NOW, ZoneOffset.UTC));
 
     @Test
-    @DisplayName("직전 주문을 취소한 자산으로 평가한 뒤 새 주문을 제출한다")
-    void cancelsEvaluatesAndSubmitsInOrder() {
+    @DisplayName("패닉의 새 판단이 없으면 여러 틱이 지나도 기존 주문을 취소하지 않는다")
+    void preservesOrdersWhenPanicHasNoNewInput() {
+        BotConfig bot = bot(44L);
+        TickSnapshot snapshot = snapshot();
+        when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
+                .thenReturn(List.of(bot));
+        when(botContextFactory.loadTickSnapshot(List.of(bot), NOW)).thenReturn(snapshot);
+        when(botContextFactory.create(bot, snapshot)).thenReturn(neutralContext(44L));
+
+        engine.tick();
+        engine.tick();
+        engine.tick();
+
+        verify(botOrderService, never()).cancelActiveOrders(44L, PLAYER_ID);
+        verify(orderService, never()).placeOrder(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("패닉의 새 사건 주문은 기존 주문을 일괄 취소하지 않고 제출한다")
+    void evaluatesAndSubmitsWithoutReplacingExistingOrders() {
         BotConfig bot = bot(44L);
         TickSnapshot snapshot = snapshot();
         BotContext context = reliefBuyContext(44L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
-        when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(List.of(bot), NOW)).thenReturn(snapshot);
         when(botContextFactory.create(bot, snapshot)).thenReturn(context);
+        when(botOrderService.evaluateBotDecision(org.mockito.ArgumentMatchers.eq(bot),
+                org.mockito.ArgumentMatchers.eq(snapshot), any(PanicStrategy.class),
+                org.mockito.ArgumentMatchers.eq(true), org.mockito.ArgumentMatchers.eq(100L)))
+                .thenReturn(List.of(71L));
 
         engine.tick();
 
-        InOrder order = inOrder(orderService, botContextFactory);
-        order.verify(orderService).cancelActiveOrders(44L, PLAYER_ID);
-        order.verify(botContextFactory).create(bot, snapshot);
-        order.verify(orderService).placeOrder(
-                44L,
-                new OrderRequest(PLAYER_ID, OrderSide.BUY, 10_200L, 2L)
-        );
+        InOrder order = inOrder(orderService, botOrderService);
+        order.verify(botOrderService).evaluateBotDecision(org.mockito.ArgumentMatchers.eq(bot),
+                org.mockito.ArgumentMatchers.eq(snapshot), any(PanicStrategy.class),
+                org.mockito.ArgumentMatchers.eq(true), org.mockito.ArgumentMatchers.eq(100L));
+        order.verify(botOrderService).submitBotSignal(org.mockito.ArgumentMatchers.eq(44L),
+                org.mockito.ArgumentMatchers.eq(PLAYER_ID), org.mockito.ArgumentMatchers.eq(71L), any(PanicStrategy.class));
+        verify(botOrderService, never()).cancelActiveOrders(44L, PLAYER_ID);
     }
 
     @Test
@@ -101,7 +128,7 @@ class BotEngineTest {
         TickSnapshot snapshot = snapshot();
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(bots);
-        when(botContextFactory.loadTickSnapshot(bots)).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(bots, NOW)).thenReturn(snapshot);
         bots.forEach(bot -> {
             long botId = bot.getBotId();
             when(botContextFactory.create(bot, snapshot)).thenReturn(neutralContext(botId));
@@ -110,13 +137,12 @@ class BotEngineTest {
         engine.tick();
         engine.tick();
 
-        InOrder order = inOrder(orderService);
-        order.verify(orderService).cancelActiveOrders(41L, PLAYER_ID);
-        order.verify(orderService).cancelActiveOrders(42L, PLAYER_ID);
-        order.verify(orderService).cancelActiveOrders(43L, PLAYER_ID);
-        order.verify(orderService).cancelActiveOrders(42L, PLAYER_ID);
-        order.verify(orderService).cancelActiveOrders(43L, PLAYER_ID);
-        order.verify(orderService).cancelActiveOrders(41L, PLAYER_ID);
+        InOrder order = inOrder(orderService, botOrderService);
+        for (BotConfig current : List.of(first, second, third, second, third, first)) {
+            order.verify(botOrderService).evaluateBotDecision(org.mockito.ArgumentMatchers.eq(current),
+                    org.mockito.ArgumentMatchers.eq(snapshot), any(PanicStrategy.class),
+                    org.mockito.ArgumentMatchers.eq(true), org.mockito.ArgumentMatchers.eq(100L));
+        }
     }
 
     @Test
@@ -129,31 +155,35 @@ class BotEngineTest {
         OrderRequest request = new OrderRequest(PLAYER_ID, OrderSide.BUY, 10_200L, 2L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(bots);
-        when(botContextFactory.loadTickSnapshot(bots)).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(bots, NOW)).thenReturn(snapshot);
         when(botContextFactory.create(first, snapshot)).thenReturn(reliefBuyContext(41L));
         when(botContextFactory.create(second, snapshot)).thenReturn(reliefBuyContext(42L));
+        when(botOrderService.evaluateBotDecision(any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), anyLong()))
+                .thenReturn(List.of(71L));
         doThrow(new BusinessException(ErrorCode.INSUFFICIENT_BALANCE))
-                .when(orderService).placeOrder(41L, request);
+                .when(botOrderService).submitBotSignal(org.mockito.ArgumentMatchers.eq(41L),
+                        org.mockito.ArgumentMatchers.eq(PLAYER_ID), org.mockito.ArgumentMatchers.eq(71L), any(PanicStrategy.class));
 
         engine.tick();
 
-        verify(orderService).placeOrder(42L, request);
+        verify(botOrderService).submitBotSignal(org.mockito.ArgumentMatchers.eq(42L),
+                org.mockito.ArgumentMatchers.eq(PLAYER_ID), org.mockito.ArgumentMatchers.eq(71L), any(PanicStrategy.class));
     }
 
     @Test
     @DisplayName("MM 양쪽 호가는 post-only로 각각 제출하고 보류되어도 다른 쪽을 시도한다")
     void submitsBothMarketMakerSidesPostOnly() {
         BotConfig bot = bot(60L);
-        when(bot.getStrategy()).thenReturn("MM");
+        when(bot.getStrategy()).thenReturn(BotStrategyType.MM);
         TickSnapshot snapshot = snapshot();
         BotContext context = new BotContext(
                 60L, PLAYER_ID, 10_000L, List.of(10_000L), 10_000L, null,
                 408_000_000L, 1_500L, 25,
                 new ObjectMapper().readTree("{\"halfSpread\":0.006,\"quoteSize\":30,\"targetInventory\":1500,\"maxInventory\":3000,\"skewFactor\":0.02,\"maxAbsSkew\":0.02}"),
-                276L, 50L, null, 7_500, 6_000, List.of());
+                276L, 50L, null, 7_500, 6_000, List.of(), null, null);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
-        when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(List.of(bot), NOW)).thenReturn(snapshot);
         when(botContextFactory.create(bot, snapshot)).thenReturn(context);
 
         engine.tick();
@@ -177,26 +207,13 @@ class BotEngineTest {
         TickSnapshot snapshot = snapshot();
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
-        when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(List.of(bot), NOW)).thenReturn(snapshot);
 
         engine.tick();
 
-        verify(orderService).cancelActiveOrders(45L, PLAYER_ID);
+        verify(botOrderService).cancelActiveOrders(45L, PLAYER_ID);
         verify(botContextFactory, never()).create(any(), any());
         verify(orderService, never()).placeOrder(anyLong(), any());
-    }
-
-    @Test
-    @DisplayName("알 수 없는 전략 문자열이면 명확히 실패한다")
-    void throwsForUnknownStrategy() {
-        BotConfig bot = bot(46L);
-        when(bot.getStrategy()).thenReturn("UNKNOWN");
-        TickSnapshot snapshot = snapshot();
-        when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
-                .thenReturn(List.of(bot));
-        when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
-
-        assertThrows(IllegalStateException.class, engine::tick);
     }
 
     @Test
@@ -205,12 +222,12 @@ class BotEngineTest {
         TickSnapshot snapshot = snapshot();
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of());
-        when(botContextFactory.loadTickSnapshot(List.of())).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(List.of(), NOW)).thenReturn(snapshot);
 
         engine.tick();
 
-        verify(botContextFactory).loadTickSnapshot(List.of());
-        verifyNoInteractions(orderService);
+        verify(botContextFactory).loadTickSnapshot(List.of(), NOW);
+        verifyNoInteractions(orderService, botOrderService);
     }
 
     @Test
@@ -220,7 +237,7 @@ class BotEngineTest {
         TickSnapshot snapshot = snapshot(51L, 10L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
-        when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(List.of(bot), NOW)).thenReturn(snapshot);
         when(botContextFactory.create(bot, snapshot)).thenReturn(reliefBuyContext(51L));
         when(marketConfigService.getLong("bot_low_tick_divisor")).thenReturn(2L);
         when(marketConfigService.getLong("bot_low_quantity_percent")).thenReturn(100L);
@@ -228,9 +245,14 @@ class BotEngineTest {
         engine.tick();
         engine.tick();
 
-        // 두 틱을 돌아도 취소는 매 틱, 평가는 나눠떨어지는 틱에서만 한 번이다.
-        verify(orderService, times(2)).cancelActiveOrders(51L, PLAYER_ID);
-        verify(botContextFactory, times(1)).create(bot, snapshot);
+        // 비참여 틱에도 기존 주문을 일괄 취소하지 않는다.
+        verify(botOrderService, never()).cancelActiveOrders(51L, PLAYER_ID);
+        verify(botOrderService).evaluateBotDecision(org.mockito.ArgumentMatchers.eq(bot),
+                org.mockito.ArgumentMatchers.eq(snapshot), any(PanicStrategy.class),
+                org.mockito.ArgumentMatchers.eq(false), org.mockito.ArgumentMatchers.eq(100L));
+        verify(botOrderService).evaluateBotDecision(org.mockito.ArgumentMatchers.eq(bot),
+                org.mockito.ArgumentMatchers.eq(snapshot), any(PanicStrategy.class),
+                org.mockito.ArgumentMatchers.eq(true), org.mockito.ArgumentMatchers.eq(100L));
     }
 
     @Test
@@ -240,18 +262,17 @@ class BotEngineTest {
         TickSnapshot snapshot = snapshot(52L, 10L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
-        when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(List.of(bot), NOW)).thenReturn(snapshot);
         when(botContextFactory.create(bot, snapshot)).thenReturn(reliefBuyContext(52L));
         when(marketConfigService.getLong("bot_low_tick_divisor")).thenReturn(1L);
         when(marketConfigService.getLong("bot_low_quantity_percent")).thenReturn(50L);
 
         engine.tick();
 
-        // HIGH였다면 2주였던 주문이 50%로 줄어 1주가 된다.
-        verify(orderService).placeOrder(
-                52L,
-                new OrderRequest(PLAYER_ID, OrderSide.BUY, 10_200L, 1L)
-        );
+        // 배율은 의도 최초 저장 때만 적용하도록 주문 서비스에 넘긴다.
+        verify(botOrderService).evaluateBotDecision(org.mockito.ArgumentMatchers.eq(bot),
+                org.mockito.ArgumentMatchers.eq(snapshot), any(PanicStrategy.class),
+                org.mockito.ArgumentMatchers.eq(true), org.mockito.ArgumentMatchers.eq(50L));
     }
 
     @Test
@@ -261,15 +282,15 @@ class BotEngineTest {
         TickSnapshot snapshot = snapshot(53L, 0L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
-        when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(List.of(bot), NOW)).thenReturn(snapshot);
         when(marketConfigService.getLong("bot_low_tick_divisor")).thenReturn(1L);
         when(marketConfigService.getLong("bot_low_quantity_percent")).thenReturn(100L);
 
         engine.tick();
 
         // 취소로 예약을 푼 뒤에만 은퇴 판정을 한다 — 순서가 뒤집히면 예약이 남은 채 은퇴한다.
-        InOrder order = inOrder(orderService, bot, botConfigRepository);
-        order.verify(orderService).cancelActiveOrders(53L, PLAYER_ID);
+        InOrder order = inOrder(orderService, botOrderService, bot, botConfigRepository);
+        order.verify(botOrderService).cancelActiveOrders(53L, PLAYER_ID);
         order.verify(bot).retire(NOW);
         order.verify(botConfigRepository).save(bot);
         verify(botContextFactory, never()).create(any(), any());
@@ -282,37 +303,60 @@ class BotEngineTest {
         TickSnapshot snapshot = snapshot(54L, 0L);
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(List.of(bot));
-        when(botContextFactory.loadTickSnapshot(List.of(bot))).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(List.of(bot), NOW)).thenReturn(snapshot);
         when(botContextFactory.create(bot, snapshot)).thenReturn(reliefBuyContext(54L));
 
         engine.tick();
 
         verify(bot, never()).retire(any());
-        verify(botContextFactory).create(bot, snapshot);
+        verify(botOrderService).evaluateBotDecision(org.mockito.ArgumentMatchers.eq(bot),
+                org.mockito.ArgumentMatchers.eq(snapshot), any(PanicStrategy.class),
+                org.mockito.ArgumentMatchers.eq(true), org.mockito.ArgumentMatchers.eq(100L));
     }
 
     @Test
-    @DisplayName("한 봇의 취소 실패가 다음 봇의 순회를 막지 않는다")
-    void isolatesCancelFailureFromOtherBots() {
+    @DisplayName("한 봇의 Context 생성 실패가 다음 봇의 순회를 막지 않는다")
+    void isolatesContextFailureFromOtherBots() {
         BotConfig first = bot(55L);
         BotConfig second = bot(56L);
         List<BotConfig> bots = List.of(first, second);
         TickSnapshot snapshot = snapshot();
         when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE))
                 .thenReturn(bots);
-        when(botContextFactory.loadTickSnapshot(bots)).thenReturn(snapshot);
+        when(botContextFactory.loadTickSnapshot(bots, NOW)).thenReturn(snapshot);
         when(botContextFactory.create(second, snapshot)).thenReturn(reliefBuyContext(56L));
-        doThrow(new BusinessException(ErrorCode.PLAYER_NOT_FOUND))
-                .when(orderService).cancelActiveOrders(55L, PLAYER_ID);
+        when(botOrderService.evaluateBotDecision(org.mockito.ArgumentMatchers.eq(first), any(), any(),
+                org.mockito.ArgumentMatchers.anyBoolean(), anyLong()))
+                .thenThrow(new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
 
         engine.tick();
 
-        // 취소가 실패한 봇은 이번 틱을 건너뛰고, 다음 봇은 정상 진행한다.
-        verify(botContextFactory, never()).create(first, snapshot);
-        verify(orderService).placeOrder(
-                56L,
-                new OrderRequest(PLAYER_ID, OrderSide.BUY, 10_200L, 2L)
-        );
+        // 판단 입력이 실패한 봇만 건너뛰고, 다음 봇은 정상 진행한다.
+        verify(botOrderService).evaluateBotDecision(org.mockito.ArgumentMatchers.eq(second),
+                org.mockito.ArgumentMatchers.eq(snapshot), any(PanicStrategy.class),
+                org.mockito.ArgumentMatchers.eq(true), org.mockito.ArgumentMatchers.eq(100L));
+    }
+
+    @Test
+    void retirementCancellationFailureDoesNotRetireOrStopOtherBots() {
+        BotConfig drained = lowBot(61L);
+        BotConfig next = bot(62L);
+        List<BotConfig> bots = List.of(drained, next);
+        TickSnapshot snapshot = new TickSnapshot(NOW,
+                Map.of(61L, new AssetSnapshot(1_000_000L, 0L), 62L, new AssetSnapshot(1_000_000L, 10L)),
+                Map.of(), Map.of(), Map.of(), List.of(), Map.of(), Map.of(), 0);
+        when(botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE)).thenReturn(bots);
+        when(botContextFactory.loadTickSnapshot(bots, NOW)).thenReturn(snapshot);
+        org.mockito.Mockito.doThrow(new IllegalStateException("cancellation failed"))
+                .when(botOrderService).cancelActiveOrders(61L, PLAYER_ID);
+
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(engine::tick);
+
+        verify(drained, never()).retire(any());
+        verify(botConfigRepository, never()).save(drained);
+        verify(botOrderService).evaluateBotDecision(org.mockito.ArgumentMatchers.eq(next),
+                org.mockito.ArgumentMatchers.eq(snapshot), any(PanicStrategy.class),
+                org.mockito.ArgumentMatchers.eq(true), anyLong());
     }
 
     private BotConfig lowBot(long botId) {
@@ -333,7 +377,7 @@ class BotEngineTest {
         Player player = mock(Player.class);
         when(bot.getBotId()).thenReturn(botId);
         when(bot.getPlayer()).thenReturn(player);
-        when(bot.getStrategy()).thenReturn("PANIC");
+        when(bot.getStrategy()).thenReturn(BotStrategyType.PANIC);
         when(player.getId()).thenReturn(PLAYER_ID);
         when(player.getBotIntensity()).thenReturn(BotIntensity.HIGH);
         return bot;
@@ -367,7 +411,7 @@ class BotEngineTest {
                 7_500,
                 6_000,
                 events
-        );
+        , null, null);
     }
 
     private TickSnapshot snapshot() {

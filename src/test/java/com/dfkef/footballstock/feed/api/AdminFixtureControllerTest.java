@@ -1,10 +1,13 @@
 package com.dfkef.footballstock.feed.api;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -32,9 +35,11 @@ import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-/** 관리자 경기·수기 피드 Controller가 기존 Provider·Service로 위임하는지 검증한다. */
+/** 관리자 경기·수기 피드의 HTTP 바인딩과 응답을 검증한다. Security 필터의 권한 검증은 포함하지 않는다. */
 class AdminFixtureControllerTest {
 
     private static final long FIXTURE_ID = 10L;
@@ -54,7 +59,8 @@ class AdminFixtureControllerTest {
             apiBasedSyncService,
             fixtureSettlementService,
             fixtureRosterService,
-            fixtureRepository
+            fixtureRepository,
+            mock(com.dfkef.footballstock.economy.service.DividendService.class)
     );
     private final AdminManualFeedController manualFeedController = new AdminManualFeedController(
             manualProvider,
@@ -64,83 +70,126 @@ class AdminFixtureControllerTest {
             fixtureRosterService,
             eventIngestService
     );
+    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(controller, manualFeedController).build();
 
     @Test
-    void delegatesManualEvent() {
+    void acceptsManualEventJsonAtFixturePath() throws Exception {
         NormalizedEvent event = event(EventType.GOAL);
 
-        manualFeedController.submitFixtureEvent(FIXTURE_ID, event);
+        mvc.perform(post("/api/admin/manual/fixtures/10/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"externalEventId":"manual-event-1","externalPlayerId":20,
+                                 "playerName":"Player","eventType":"GOAL"}
+                                """))
+                .andExpect(status().isOk()).andExpect(content().string(""));
 
         verify(manualProvider).submitEvent(FIXTURE_ID, event);
     }
 
     @Test
-    void delegatesManualNews() {
+    void acceptsManualNewsJsonAtPlayerPath() throws Exception {
         NormalizedEvent event = event(EventType.INJURY);
 
-        manualFeedController.submitPlayerNews(EXTERNAL_PLAYER_ID, event);
+        mvc.perform(post("/api/admin/manual/players/20/news")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"externalEventId":"manual-event-1","externalPlayerId":20,
+                                 "playerName":"Player","eventType":"INJURY"}
+                                """))
+                .andExpect(status().isOk()).andExpect(content().string(""));
 
         verify(manualProvider).submitNews(EXTERNAL_PLAYER_ID, event);
     }
 
     @Test
-    void delegatesManualStats() {
+    void acceptsManualStatSnapshotJsonWithExplicitKey() throws Exception {
         List<StatLine> statLineList = List.of(new StatLine(
                 EXTERNAL_PLAYER_ID, 30L, 90, 1, 0, 8_000, 0, MatchSide.HOME
         ));
 
         ManualStatSnapshot snapshot = new ManualStatSnapshot("manual-10-rating-001", statLineList);
 
-        manualFeedController.submitFixtureStats(FIXTURE_ID, snapshot);
+        mvc.perform(post("/api/admin/manual/fixtures/10/stats")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"ratingSnapshotId":"manual-10-rating-001","statLineList":[{
+                                  "externalPlayerId":20,"externalTeamId":30,"minutes":90,"goals":1,
+                                  "assists":0,"ratingMilli":8000,"redCards":0,"teamSide":"HOME"}]}
+                                """))
+                .andExpect(status().isOk()).andExpect(content().string(""));
 
         verify(manualMatchStatProvider).submitStats(FIXTURE_ID, snapshot);
     }
 
     @Test
-    void delegatesManualRoster() {
+    void acceptsManualRosterJsonWithExternalIdsAndSide() throws Exception {
         List<RosterEntry> entryList = List.of(new RosterEntry(
                 EXTERNAL_PLAYER_ID, 30L, MatchSide.HOME
         ));
 
-        manualFeedController.registerFixtureRoster(FIXTURE_ID, entryList);
+        mvc.perform(post("/api/admin/manual/fixtures/10/roster")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                [{"externalPlayerId":20,"externalTeamId":30,"teamSide":"HOME"}]
+                                """))
+                .andExpect(status().isOk()).andExpect(content().string(""));
 
         verify(fixtureRosterService).registerManual(FIXTURE_ID, entryList);
     }
 
     @Test
-    void delegatesApiFootballFixtureRegistration() {
+    void registersApiFixtureFromJsonAndReturnsNumericId() throws Exception {
         ApiFootballFixtureRegisterRequest request = new ApiFootballFixtureRegisterRequest(
                 "12345",
                 List.of(new PlayerSelection(EXTERNAL_PLAYER_ID, MatchSide.HOME))
         );
         when(apiBasedSyncService.registerFixture(request)).thenReturn(FIXTURE_ID);
 
-        long fixtureId = controller.registerApiFootballFixture(request);
-
-        assertEquals(FIXTURE_ID, fixtureId);
+        mvc.perform(post("/api/admin/fixtures/register/api")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"externalFixtureId":"12345","playerList":[
+                                  {"externalPlayerId":20,"teamSide":"HOME"}]}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(content().string("10"));
         verify(apiBasedSyncService).registerFixture(request);
     }
 
     @Test
-    void delegatesSettlementHold() {
-        controller.holdSettlement(FIXTURE_ID);
+    void holdsSettlementThroughPostAndReturnsEmptyBody() throws Exception {
+        mvc.perform(post("/api/admin/fixtures/10/settlement-hold"))
+                .andExpect(status().isOk()).andExpect(content().string(""));
 
         verify(fixtureSettlementService).holdSettlement(FIXTURE_ID);
     }
 
     @Test
-    void delegatesSettlementHoldRelease() {
-        controller.releaseSettlementHold(FIXTURE_ID);
+    void releasesSettlementHoldThroughDeleteAndReturnsEmptyBody() throws Exception {
+        mvc.perform(delete("/api/admin/fixtures/10/settlement-hold"))
+                .andExpect(status().isOk()).andExpect(content().string(""));
 
         verify(fixtureSettlementService).releaseSettlementHold(FIXTURE_ID);
     }
 
     @Test
-    void delegatesRosterLookup() {
-        List<com.dfkef.footballstock.feed.dto.AdminFixtureResponse.RosterPlayer> roster = List.of();
+    void returnsRosterPlayerFieldsAsJson() throws Exception {
+        List<com.dfkef.footballstock.feed.dto.AdminFixtureResponse.RosterPlayer> roster = List.of(
+                new com.dfkef.footballstock.feed.dto.AdminFixtureResponse.RosterPlayer(
+                        7L, EXTERNAL_PLAYER_ID, "Player", MatchSide.HOME, 30L));
         when(fixtureRosterService.findRosterDetails(FIXTURE_ID)).thenReturn(roster);
 
-        assertEquals(roster, controller.getRoster(FIXTURE_ID));
+        mvc.perform(get("/api/admin/fixtures/10/roster"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].playerId").value(7))
+                .andExpect(jsonPath("$[0].externalPlayerId").value(20))
+                .andExpect(jsonPath("$[0].playerName").value("Player"))
+                .andExpect(jsonPath("$[0].teamSide").value("HOME"))
+                .andExpect(jsonPath("$[0].externalTeamId").value(30));
         verify(fixtureRosterService).findRosterDetails(FIXTURE_ID);
     }
 
@@ -161,9 +210,9 @@ class AdminFixtureControllerTest {
         when(fixture.getAwayWinOddsMilli()).thenReturn(1_200L);
         when(fixtureRepository.findAll(Sort.by("kickoffAt", "id"))).thenReturn(List.of(fixture));
 
-        MockMvcBuilders.standaloneSetup(controller).build()
-                .perform(get("/api/admin/fixtures"))
+        mvc.perform(get("/api/admin/fixtures"))
                 .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$[0].id").value(10))
                 .andExpect(jsonPath("$[0].provider").value("REPLAY"))
                 .andExpect(jsonPath("$[0].externalFixtureId").value("1224064"))
@@ -179,10 +228,29 @@ class AdminFixtureControllerTest {
     }
 
     @Test
-    void delegatesSettlementCancel() {
-        controller.cancelSettlement(FIXTURE_ID);
+    void cancelsSettlementThroughPostAndReturnsEmptyBody() throws Exception {
+        mvc.perform(post("/api/admin/fixtures/10/settlement-cancel"))
+                .andExpect(status().isOk()).andExpect(content().string(""));
 
         verify(fixtureSettlementService).cancelSettlement(FIXTURE_ID);
+    }
+
+    @Test
+    void rejectsUnknownEventTypeBeforeProviderInvocation() throws Exception {
+        mvc.perform(post("/api/admin/manual/fixtures/10/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"externalEventId":"manual-event-1","eventType":"UNSUPPORTED"}
+                                """))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(manualProvider);
+    }
+
+    @Test
+    void rejectsMissingRegistrationBodyBeforeServiceInvocation() throws Exception {
+        mvc.perform(post("/api/admin/fixtures/register/api").contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(apiBasedSyncService);
     }
 
     private NormalizedEvent event(EventType eventType) {

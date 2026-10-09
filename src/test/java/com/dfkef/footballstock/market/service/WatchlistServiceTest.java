@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.market.dto.WatchlistFolderResponse;
+import jakarta.persistence.EntityManager;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -12,7 +13,6 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,12 +23,14 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 @DataJpaTest
+@ActiveProfiles("test")
 @Testcontainers
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({WatchlistService.class, WatchlistServiceTest.TestClockConfig.class})
@@ -52,6 +54,9 @@ class WatchlistServiceTest {
     @Autowired
     private WatchlistService service;
 
+    @Autowired
+    private EntityManager entityManager;
+
     @BeforeEach
     void setUp() {
         insertMember(MEMBER_ID, "member");
@@ -68,6 +73,7 @@ class WatchlistServiceTest {
         // when — 같은 선수를 두 폴더에 각각 추가한다.
         service.addPlayer(MEMBER_ID, FIRST_FOLDER_ID, PLAYER_ID);
         service.addPlayer(MEMBER_ID, SECOND_FOLDER_ID, PLAYER_ID);
+        entityManager.flush();
 
         // then — 두 항목 모두 주입된 Clock 시각으로 저장된다.
         assertEquals(2, countItems(PLAYER_ID));
@@ -114,6 +120,7 @@ class WatchlistServiceTest {
         insertItem(SECOND_FOLDER_ID, PLAYER_ID);
         // when — 첫 번째 폴더에서만 선수를 제거한다.
         service.removePlayer(MEMBER_ID, FIRST_FOLDER_ID, PLAYER_ID);
+        entityManager.flush();
 
         // then — 두 번째 폴더의 항목은 그대로 남는다.
         assertEquals(0, countItems(FIRST_FOLDER_ID, PLAYER_ID));
@@ -121,7 +128,6 @@ class WatchlistServiceTest {
     }
 
     @Test
-    @Disabled("관심 폴더 생성 구현 후 활성화")
     @DisplayName("새 관심 폴더는 회원의 마지막 표시 순서에 추가한다")
     void createsFolderAtTheEndOfOwnedFolders() {
         service.createFolder(MEMBER_ID, "수비수");
@@ -131,31 +137,29 @@ class WatchlistServiceTest {
     }
 
     @Test
-    @Disabled("관심 폴더 이름 변경 구현 후 활성화")
     @DisplayName("소유한 관심 폴더의 이름을 변경한다")
     void renamesOwnedFolder() {
-        service.renameFolder(MEMBER_ID, FIRST_FOLDER_ID, "주전");
+        service.updateFolder(MEMBER_ID, FIRST_FOLDER_ID, "주전", null);
+        entityManager.flush();
 
         assertEquals("주전", folderName(FIRST_FOLDER_ID));
     }
 
     @Test
-    @Disabled("관심 폴더 이름 변경 구현 후 활성화")
     @DisplayName("다른 회원의 관심 폴더 이름은 변경할 수 없다")
     void rejectsRenamingAnotherMembersFolder() {
         assertThrows(
                 BusinessException.class,
-                () -> service.renameFolder(OTHER_MEMBER_ID, FIRST_FOLDER_ID, "침범")
+                () -> service.updateFolder(OTHER_MEMBER_ID, FIRST_FOLDER_ID, "침범", null)
         );
 
         assertEquals("기본", folderName(FIRST_FOLDER_ID));
     }
 
     @Test
-    @Disabled("관심 폴더 표시 순서 변경 구현 후 활성화")
     @DisplayName("폴더 표시 순서를 변경하면 조회 결과에도 새 순서가 반영된다")
     void changesFolderSortOrder() {
-        service.changeFolderSortOrder(MEMBER_ID, FIRST_FOLDER_ID, 2);
+        service.updateFolder(MEMBER_ID, FIRST_FOLDER_ID, null, 2);
 
         List<WatchlistFolderResponse> folderList = service.getFolders(MEMBER_ID);
         assertEquals(SECOND_FOLDER_ID, folderList.getFirst().id());
@@ -164,11 +168,11 @@ class WatchlistServiceTest {
     }
 
     @Test
-    @Disabled("관심 폴더 삭제 구현 후 활성화")
     @DisplayName("관심 폴더를 삭제하면 폴더 항목도 함께 삭제한다")
     void deletesFolderAndItsItems() {
         insertItem(FIRST_FOLDER_ID, PLAYER_ID);
         service.deleteFolder(MEMBER_ID, FIRST_FOLDER_ID);
+        entityManager.flush();
 
         assertEquals(0, countFolder(FIRST_FOLDER_ID));
         assertEquals(0, countItems(FIRST_FOLDER_ID, PLAYER_ID));
@@ -262,10 +266,10 @@ class WatchlistServiceTest {
         jdbcTemplate.update(
                 """
                 INSERT INTO player
-                    (id, name, team, position, market_value_eur_m, listing_price,
+                    (id, name, team, position, market_value_eur_k, listing_price,
                      total_shares, es0_baseline_milli, dividend_unit,
                      bot_intensity, status, listed_at)
-                VALUES (?, 'player', 'team', 'FW', 100, 1000,
+                VALUES (?, 'player', 'team', 'FW', 100000, 1000,
                         10000, 1000, 10, 'HIGH', 'LISTED', ?)
                 """,
                 PLAYER_ID,

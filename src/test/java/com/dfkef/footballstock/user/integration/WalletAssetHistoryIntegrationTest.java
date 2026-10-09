@@ -1,20 +1,22 @@
 package com.dfkef.footballstock.user.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import com.dfkef.footballstock.market.service.PortfolioValuationService;
+import com.dfkef.footballstock.market.service.DailyAssetSnapshotService;
+import com.dfkef.footballstock.global.common.MarketConfigService;
+import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import com.dfkef.footballstock.user.dto.WalletResponse;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import com.dfkef.footballstock.user.service.WalletService;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -29,7 +31,6 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -40,9 +41,13 @@ import org.testcontainers.utility.DockerImageName;
 
 /** 일별 총자산 적재와 기간별 자산 추이를 실제 MySQL 스키마로 검증한다. */
 @DataJpaTest
+@ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({
         WalletService.class,
+        MarketConfigService.class,
+        AccountTransactionService.class,
+        DailyAssetSnapshotService.class,
         PortfolioValuationService.class,
         WalletAssetHistoryIntegrationTest.TestClockConfig.class
 })
@@ -64,7 +69,7 @@ class WalletAssetHistoryIntegrationTest {
     private WalletService walletService;
 
     @Autowired
-    private ApplicationContext applicationContext;
+    private DailyAssetSnapshotService dailyAssetSnapshotService;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -82,7 +87,9 @@ class WalletAssetHistoryIntegrationTest {
     @Test
     @DisplayName("UTC 자정 마감은 모든 회원의 예약 포함 총자산을 직전 UTC 날짜로 적재한다")
     void snapshotsPreviousUtcDateAsTotalAsset() {
-        invokeDailySnapshot();
+        org.junit.jupiter.api.Assertions.assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(dailyAssetSnapshotService));
+        dailyAssetSnapshotService.snapshotPreviousDay();
+        dailyAssetSnapshotService.snapshotPreviousDay();
 
         Map<Long, Long> totalAssetByMemberId = jdbcTemplate.query(
                 """
@@ -122,15 +129,16 @@ class WalletAssetHistoryIntegrationTest {
         insertSnapshot(MEMBER_ID, "2026-08-27", 5_000_000L);
         insertSnapshot(BOT_ID, "2026-08-27", 99_000_000L);
 
-        List<?> points = getAssetHistory(rangeName);
+        List<WalletResponse.AssetHistoryPoint> points = walletService.getAssetHistory(
+                MEMBER_ID, WalletResponse.AssetHistoryRange.valueOf(rangeName));
 
         assertEquals(expectedDates, points.stream()
-                .map(point -> (LocalDate) readProperty(point, "snapshotDate"))
+                .map(WalletResponse.AssetHistoryPoint::snapshotDate)
                 .toList());
         assertEquals(
                 expectedTotalAssetUnitList,
                 points.stream()
-                        .map(point -> ((Number) readProperty(point, "totalAssetUnit")).longValue())
+                        .map(WalletResponse.AssetHistoryPoint::totalAssetUnit)
                         .toList()
         );
     }
@@ -155,63 +163,6 @@ class WalletAssetHistoryIntegrationTest {
                         LocalDate.parse("2026-08-27")
                 ), List.of(1_000_000L, 2_000_000L, 3_000_000L, 4_000_000L, 5_000_000L))
         );
-    }
-
-    private void invokeDailySnapshot() {
-        try {
-            Class<?> serviceClass = Class.forName(
-                    "com.dfkef.footballstock.market.service.DailyAssetSnapshotService");
-            Constructor<?> constructor = serviceClass.getDeclaredConstructors()[0];
-            constructor.setAccessible(true);
-            Object[] dependencies = Arrays.stream(constructor.getParameterTypes())
-                    .map(applicationContext::getBean)
-                    .toArray();
-            Object service = constructor.newInstance(dependencies);
-            serviceClass.getMethod("snapshotPreviousDay").invoke(service);
-        } catch (ReflectiveOperationException exception) {
-            throw contractFailure("DailyAssetSnapshotService.snapshotPreviousDay 계약이 필요합니다", exception);
-        }
-    }
-
-    private List<?> getAssetHistory(String rangeName) {
-        Method method = Arrays.stream(WalletService.class.getMethods())
-                .filter(candidate -> candidate.getName().equals("getAssetHistory"))
-                .filter(candidate -> candidate.getParameterCount() == 2)
-                .findFirst()
-                .orElseThrow(() -> new AssertionError(
-                        "WalletService.getAssetHistory(memberId, range) 계약이 필요합니다"));
-
-        try {
-            Class<? extends Enum> rangeType = method.getParameterTypes()[1].asSubclass(Enum.class);
-            Enum<?> range = Enum.valueOf(rangeType, rangeName);
-            return (List<?>) method.invoke(walletService, MEMBER_ID, range);
-        } catch (ReflectiveOperationException | IllegalArgumentException exception) {
-            throw contractFailure("WalletService 자산 추이 계약을 호출할 수 없습니다", exception);
-        }
-    }
-
-    private Object readProperty(Object target, String property) {
-        assertNotNull(target, property + " 응답이 필요합니다");
-        try {
-            return target.getClass().getMethod(property).invoke(target);
-        } catch (NoSuchMethodException ignored) {
-            try {
-                String getter = "get" + Character.toUpperCase(property.charAt(0))
-                        + property.substring(1);
-                return target.getClass().getMethod(getter).invoke(target);
-            } catch (ReflectiveOperationException exception) {
-                throw contractFailure(property + " 응답 필드가 필요합니다", exception);
-            }
-        } catch (ReflectiveOperationException exception) {
-            throw contractFailure(property + " 응답 필드를 읽을 수 없습니다", exception);
-        }
-    }
-
-    private AssertionError contractFailure(String message, Exception exception) {
-        Throwable cause = exception instanceof InvocationTargetException
-                ? ((InvocationTargetException) exception).getTargetException()
-                : exception;
-        return new AssertionError(message, cause);
     }
 
     private void insertMember(
@@ -251,10 +202,10 @@ class WalletAssetHistoryIntegrationTest {
                 """
                 INSERT INTO player
                     (id, external_player_id, name, photo_url, team, position,
-                     market_value_eur_m, listing_price, total_shares,
+                     market_value_eur_k, listing_price, total_shares,
                      es0_baseline_milli, dividend_unit, bot_intensity, status, listed_at)
                 VALUES (?, 10001, 'Erling Haaland', NULL, 'Manchester City', 'FW',
-                        100, 1000, 10000, 10000, 4000, 'MEDIUM', 'LISTED', ?)
+                        100000, 1000, 10000, 10000, 4000, 'HIGH', 'LISTED', ?)
                 """,
                 PLAYER_ID,
                 Timestamp.from(NOW.minusSeconds(20L * 86_400L))
@@ -300,6 +251,16 @@ class WalletAssetHistoryIntegrationTest {
 
     @TestConfiguration(proxyBeanMethods = false)
     static class TestClockConfig {
+
+        @Bean
+        static BeanFactoryPostProcessor disableScheduledTicks() {
+            return beanFactory -> {
+                String name = org.springframework.scheduling.config.TaskManagementConfigUtils.SCHEDULED_ANNOTATION_PROCESSOR_BEAN_NAME;
+                if (beanFactory instanceof BeanDefinitionRegistry registry && registry.containsBeanDefinition(name)) {
+                    registry.removeBeanDefinition(name);
+                }
+            };
+        }
 
         @Bean
         Clock clock() {

@@ -1,5 +1,16 @@
 package com.dfkef.footballstock.market.service;
 
+import com.dfkef.footballstock.bot.domain.BotStrategyType;
+import com.dfkef.footballstock.bot.service.BotDecisionService;
+import com.dfkef.footballstock.bot.service.BotOrderService;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import com.dfkef.footballstock.market.domain.OrderEventPolicy;
+import com.dfkef.footballstock.market.dto.OrderExecutionData.OrderSubmissionStarted;
+import com.dfkef.footballstock.market.dto.OrderExecutionData.OrderBookChanged;
+
+import com.dfkef.footballstock.bot.domain.BotDecisionReason;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -17,6 +28,19 @@ import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
 import com.dfkef.footballstock.bot.repository.ValueTradingCycleOrderRepository;
+import com.dfkef.footballstock.bot.repository.BotOrderSignalRepository;
+import com.dfkef.footballstock.bot.repository.MomentumBotStateRepository;
+import com.dfkef.footballstock.bot.repository.PanicBotStateRepository;
+import com.dfkef.footballstock.bot.repository.BotInputObservationRepository;
+import com.dfkef.footballstock.bot.repository.BotConfigRepository;
+import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
+import com.dfkef.footballstock.bot.domain.BotOrderSignal;
+import com.dfkef.footballstock.bot.domain.BotOrderSignalStatus;
+import com.dfkef.footballstock.bot.dto.BotDecisionData.Decision;
+import com.dfkef.footballstock.bot.dto.BotDecisionData.Signal;
+import com.dfkef.footballstock.bot.dto.OrderIntent;
+import tools.jackson.databind.ObjectMapper;
 import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
@@ -48,8 +72,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.springframework.data.repository.core.RepositoryInformation;
+import org.springframework.data.repository.core.RepositoryMetadata;
+import org.springframework.data.repository.core.support.RepositoryFactorySupport;
+import org.springframework.data.repository.query.QueryLookupStrategy;
+import org.springframework.data.repository.query.QueryMethod;
+import org.springframework.data.repository.query.RepositoryQuery;
+import org.springframework.data.repository.query.ValueExpressionDelegate;
 
 /** {@link OrderService}의 접수·예약·매칭·취소·조회를 검증한다. */
 class OrderServiceTest {
@@ -69,21 +104,457 @@ class OrderServiceTest {
     private final MatchingEngine matchingEngine = mock(MatchingEngine.class);
     private final OrderValidator orderValidator = mock(OrderValidator.class);
     private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
+    private final BotOrderSignalRepository signalRepository = mock(BotOrderSignalRepository.class);
+    private final BotContextFactory contextFactory = mock(BotContextFactory.class);
+    private final BotConfigRepository botRepository = mock(BotConfigRepository.class);
 
+    private final ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
+    private final MarketMakerStrategy marketMakerStrategy = mock(MarketMakerStrategy.class);
     private final OrderService service = new OrderService(
             playerRepository, orderRepository, walletRepository, holdingRepository,
             new OrderExecutor(orderRepository, tradeRepository, memberRepository, walletRepository, holdingRepository,
-                    marketConfigService, matchingEngine, orderValidator, clock),
-            mock(ValueTradingCycleOrderRepository.class),
-            mock(MarketMakerStrategy.class), clock);
+                    marketConfigService, matchingEngine, orderValidator, clock), clock, eventPublisher);
+    private final BotOrderService botOrderService = new BotOrderService(
+            playerRepository, orderRepository, walletRepository, holdingRepository, service,
+            mock(ValueTradingCycleOrderRepository.class), marketMakerStrategy, clock, signalRepository,
+            new BotDecisionService(mock(MomentumBotStateRepository.class),
+                    mock(PanicBotStateRepository.class), mock(BotInputObservationRepository.class),
+                    signalRepository, new ObjectMapper()),
+            botRepository, contextFactory, mock(BotInputLifecycle.class), new ObjectMapper());
+
+    @Test
+    void registeredListenersUpdateQuotesSynchronouslyBeforeReservationAndAfterMatching() {
+        Player player = listedPlayer();
+        walletWithBalance(20_000_000L);
+        when(orderRepository.save(any())).thenAnswer(invocation -> {
+            Order order = invocation.getArgument(0);
+            org.springframework.test.util.ReflectionTestUtils.setField(order, "id", 41L);
+            return order;
+        });
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(BotOrderService.class, () -> botOrderService);
+            context.refresh();
+            OrderService orderService = new OrderService(playerRepository, orderRepository, walletRepository,
+                    holdingRepository, new OrderExecutor(orderRepository, tradeRepository, memberRepository,
+                    walletRepository, holdingRepository, marketConfigService, matchingEngine, orderValidator, clock),
+                    clock, context);
+
+            orderService.placeOrder(MEMBER_ID, new OrderRequest(PLAYER_ID, OrderSide.BUY, 1_000L, 1L));
+
+            InOrder order = inOrder(marketMakerStrategy, walletRepository, matchingEngine);
+            order.verify(marketMakerStrategy).manageOrders(player);
+            order.verify(walletRepository).findWithLockByMemberId(MEMBER_ID);
+            order.verify(matchingEngine).match(any());
+            order.verify(marketMakerStrategy).manageOrders(player);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, BUY", "0, SELL", "1, BUY", "1, SELL"})
+    @DisplayName("DB의 숫자 탈퇴 판정을 변환해 정상 회원은 접수하고 탈퇴 회원은 예약 전에 거절한다")
+    void handlesNumericWithdrawalResultBeforeReservation(long withdrawalFlag, OrderSide side) {
+        Player player = listedPlayer();
+        Wallet wallet = walletWithBalance(20_000_000L);
+        Holding holding = mock(Holding.class);
+        when(holdingRepository.findWithLockByMemberIdAndPlayerId(MEMBER_ID, PLAYER_ID))
+                .thenReturn(Optional.of(holding));
+        when(orderRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        MemberRepository repository = memberRepositoryReturningWithdrawalFlag(withdrawalFlag);
+        OrderExecutor executor = new OrderExecutor(orderRepository, tradeRepository, repository,
+                walletRepository, holdingRepository, marketConfigService, matchingEngine, orderValidator, clock);
+        OrderRequest request = new OrderRequest(PLAYER_ID, side, 1_000L, 1L);
+
+        if (withdrawalFlag == 0L) {
+            assertDoesNotThrow(() -> executor.submit(player, MEMBER_ID, request, false, order -> { }));
+            if (side == OrderSide.BUY) {
+                verify(wallet).reserve(1_002_500L);
+            } else {
+                verify(holding).reserve(1L);
+            }
+            verify(matchingEngine).match(any());
+        } else {
+            BusinessException exception = assertThrows(BusinessException.class,
+                    () -> executor.submit(player, MEMBER_ID, request, false, order -> { }));
+            assertEquals(ErrorCode.MEMBER_NOT_FOUND, exception.getErrorCode());
+            verify(wallet, never()).reserve(anyLong());
+            verify(holding, never()).reserve(anyLong());
+            verify(orderRepository, never()).save(any());
+            verifyNoInteractions(matchingEngine);
+        }
+    }
+
+    /** 실제 Spring Data 저장소 프록시를 사용하고 DB 조회 결과만 로그와 같은 Long으로 공급한다. */
+    private MemberRepository memberRepositoryReturningWithdrawalFlag(long withdrawalFlag) {
+        RepositoryFactorySupport factory = new RepositoryFactorySupport() {
+            @Override
+            protected Object getTargetRepository(RepositoryInformation information) {
+                return memberRepository;
+            }
+
+            @Override
+            protected Class<?> getRepositoryBaseClass(RepositoryMetadata metadata) {
+                return org.springframework.data.jpa.repository.JpaRepository.class;
+            }
+
+            @Override
+            protected Optional<QueryLookupStrategy> getQueryLookupStrategy(
+                    QueryLookupStrategy.Key key, ValueExpressionDelegate delegate) {
+                return Optional.of((method, metadata, projectionFactory, namedQueries) -> new RepositoryQuery() {
+                    private final QueryMethod queryMethod = new QueryMethod(method, metadata, projectionFactory);
+
+                    @Override
+                    public Object execute(Object[] parameters) {
+                        return Long.valueOf(withdrawalFlag);
+                    }
+
+                    @Override
+                    public QueryMethod getQueryMethod() {
+                        return queryMethod;
+                    }
+                });
+            }
+        };
+        return factory.getRepository(MemberRepository.class);
+    }
+
+    @Test
+    void suppressedSubmissionStillReservesLinksAndMatchesWithoutNotifications() {
+        listedPlayer();
+        Wallet wallet = walletWithBalance(20_000_000L);
+        when(orderRepository.save(any())).thenAnswer(invocation -> {
+            Order order = invocation.getArgument(0);
+            org.springframework.test.util.ReflectionTestUtils.setField(order, "id", 41L);
+            return order;
+        });
+        java.util.function.Consumer<Order> beforeMatch = mock(java.util.function.Consumer.class);
+
+        service.placeOrder(MEMBER_ID, new OrderRequest(PLAYER_ID, OrderSide.BUY, 1_000L, 1L),
+                OrderEventPolicy.SUPPRESS, beforeMatch, 25);
+
+        InOrder order = inOrder(wallet, orderRepository, beforeMatch, matchingEngine);
+        order.verify(wallet).reserve(1_002_500L);
+        order.verify(orderRepository).save(any());
+        order.verify(beforeMatch).accept(any());
+        order.verify(matchingEngine).match(any());
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void failedSynchronousListenerStopsTheCommandBeforeReservation() {
+        Player player = listedPlayer();
+        doThrow(new IllegalStateException("quote update failed")).when(marketMakerStrategy).manageOrders(player);
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(BotOrderService.class, () -> botOrderService);
+            context.refresh();
+            OrderService orderService = new OrderService(playerRepository, orderRepository, walletRepository,
+                    holdingRepository, new OrderExecutor(orderRepository, tradeRepository, memberRepository,
+                    walletRepository, holdingRepository, marketConfigService, matchingEngine, orderValidator, clock),
+                    clock, context);
+
+            assertThrows(IllegalStateException.class, () -> orderService.placeOrder(
+                    MEMBER_ID, new OrderRequest(PLAYER_ID, OrderSide.BUY, 1_000L, 1L)));
+
+            verifyNoInteractions(walletRepository, holdingRepository, matchingEngine);
+            verify(orderRepository, never()).save(any());
+        }
+    }
+
+    @Test
+    void postOnlyWithheldCommandPublishesNoOrderBookChange() {
+        listedPlayer();
+        when(orderRepository.findBestCounterOrderForUpdate(PLAYER_ID, "SELL", 1_000L))
+                .thenReturn(Optional.of(mock(Order.class)));
+
+        assertTrue(service.placePostOnlyOrder(MEMBER_ID,
+                new OrderRequest(PLAYER_ID, OrderSide.BUY, 1_000L, 1L)).isEmpty());
+
+        verify(eventPublisher).publishEvent(new OrderSubmissionStarted(PLAYER_ID, MEMBER_ID));
+        verify(eventPublisher, never()).publishEvent(any(OrderBookChanged.class));
+    }
+
+    @Test
+    void existingMomentumBotsReceiveStableHorizonsOnceWithoutChangingTheirAssets() {
+        Player player = listedPlayer();
+        Wallet wallet = walletWithBalance(20_000_000L);
+        java.util.ArrayList<com.dfkef.footballstock.bot.domain.BotConfig> bots = new java.util.ArrayList<>();
+        for (int index = 0; index < 14; index++) {
+            var member = mock(Member.class);
+            when(member.getId()).thenReturn(MEMBER_ID + index);
+            var bot = com.dfkef.footballstock.bot.domain.BotConfig.create(member, player, BotStrategyType.MOMENTUM,
+                    index == 1 ? "{\"latencySec\":5,\"horizon\":\"LONG\"}" : "{\"latencySec\":5,\"lookbackTicks\":2}", FIXED_NOW);
+            org.springframework.test.util.ReflectionTestUtils.setField(bot, "botId", MEMBER_ID + index);
+            bots.add(bot);
+        }
+        when(botRepository.findByPlayerIdOrderByBotIdAsc(PLAYER_ID)).thenReturn(bots);
+        var strategy = mock(com.dfkef.footballstock.bot.strategy.BotStrategy.class);
+        when(strategy.evaluate(any())).thenReturn(Decision.orders(List.of()));
+        var shared = new com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot(FIXED_NOW,
+                java.util.Map.of(), java.util.Map.of(), java.util.Map.of(), java.util.Map.of(PLAYER_ID, 1_000L),
+                List.of(), java.util.Map.of(), java.util.Map.of(), 25);
+
+        botOrderService.evaluateBotDecision(bots.getFirst(), shared, strategy, true, 100L);
+        botOrderService.evaluateBotDecision(bots.getFirst(), shared, strategy, true, 100L);
+
+        ObjectMapper mapper = new ObjectMapper();
+        assertEquals("SHORT", mapper.readTree(bots.get(0).getParams()).required("horizon").asText());
+        assertEquals("LONG", mapper.readTree(bots.get(1).getParams()).required("horizon").asText());
+        assertEquals("MEDIUM", mapper.readTree(bots.get(5).getParams()).required("horizon").asText());
+        assertEquals("LONG", mapper.readTree(bots.get(10).getParams()).required("horizon").asText());
+        verify(wallet, never()).reserve(anyLong());
+        verify(wallet, never()).releaseReserved(anyLong());
+    }
+
+    @Test
+    void decisionReadsFreshAvailableAssetsUnderPlayerLockAndRetriesSamePending() {
+        Player player = listedPlayer();
+        Wallet wallet = walletWithBalance(20_000_000L);
+        when(wallet.getLockedBalance()).thenReturn(3_000_000L);
+        var bot = mock(com.dfkef.footballstock.bot.domain.BotConfig.class);
+        when(bot.getBotId()).thenReturn(MEMBER_ID);
+        when(bot.getPlayer()).thenReturn(player);
+        when(bot.getStrategy()).thenReturn(BotStrategyType.PANIC);
+        when(bot.getParams()).thenReturn("{\"signalManagementStartedAt\":\"2026-07-22T09:00:00Z\"}");
+        var strategy = mock(com.dfkef.footballstock.bot.strategy.BotStrategy.class);
+        when(strategy.evaluate(any())).thenReturn(Decision.orders(List.of()));
+        BotOrderSignal pending = storedPendingSignal();
+        when(signalRepository.findByBotIdAndPlayerIdOrderByIdAsc(MEMBER_ID, PLAYER_ID)).thenReturn(List.of(pending));
+        var shared = new com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot(FIXED_NOW,
+                java.util.Map.of(MEMBER_ID, new com.dfkef.footballstock.bot.dto.BotSnapshotData.AssetSnapshot(99_000_000L, 0L)),
+                java.util.Map.of(PLAYER_ID, 1_000L), java.util.Map.of(), java.util.Map.of(PLAYER_ID, 1_000L),
+                List.of(), java.util.Map.of(), java.util.Map.of(), 25);
+
+        assertEquals(List.of(7L), botOrderService.evaluateBotDecision(bot, shared, strategy, false, 100L));
+        var fresh = ArgumentCaptor.forClass(com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot.class);
+        verify(contextFactory).createForOrderDecision(org.mockito.ArgumentMatchers.eq(bot), fresh.capture(),
+                org.mockito.ArgumentMatchers.eq(false));
+        assertEquals(20_000_000L, fresh.getValue().assetMap().get(MEMBER_ID).availableBalanceUnit());
+        assertEquals(3_000_000L, fresh.getValue().assetMap().get(MEMBER_ID).lockedBalanceUnit());
+        // 판단만 할 때는 계좌를 먼저 잠그지 않는다. 취소·체결에서 주문 → 계좌 순서를 지킨다.
+        verify(walletRepository, never()).findWithLockByMemberId(MEMBER_ID);
+        verify(holdingRepository, never()).findWithLockByMemberIdAndPlayerId(MEMBER_ID, PLAYER_ID);
+    }
+
+    @Test
+    void repeatedDecisionReusesCommittedIntentWithoutReallocatingBudget() {
+        listedPlayer();
+        BotOrderSignal existing = storedPendingSignal();
+        when(signalRepository.findByBotIdAndSignalKey(MEMBER_ID, "event:31"))
+                .thenReturn(Optional.of(existing));
+        when(signalRepository.findByBotIdAndPlayerIdOrderByIdAsc(MEMBER_ID, PLAYER_ID))
+                .thenReturn(List.of(existing));
+        Signal repeat = new Signal("event:31", new OrderIntent(PLAYER_ID, OrderSide.BUY, 1_000L, 5L),
+                5_020_000L, null, null, BotOrderSignalStatus.PENDING, null);
+        Decision decision = new Decision(List.of(repeat.intent()), List.of(), null, null,
+                List.of(repeat), List.of());
+
+        assertEquals(List.of(7L), botOrderService.applyBotDecision(MEMBER_ID, PLAYER_ID, BotStrategyType.PANIC, decision, 100L));
+        assertEquals(5_020_000L, existing.getBudgetUnit());
+        verify(signalRepository, never()).save(any());
+    }
+
+    @Test
+    void stoppingBotEndsPendingIntentEvenWithoutAnOpenOrder() {
+        listedPlayer();
+        BotOrderSignal pending = storedPendingSignal();
+        when(signalRepository.findByBotIdAndPlayerIdOrderByIdAsc(MEMBER_ID, PLAYER_ID)).thenReturn(List.of(pending));
+
+        botOrderService.cancelActiveOrders(MEMBER_ID, PLAYER_ID);
+
+        assertEquals(BotOrderSignalStatus.INVALIDATED, pending.getStatus());
+    }
+
+    @Test
+    void expiryCancelsOnlyUnmanagedOldOrderAndPreservesManagedPartialRemainder() {
+        Player player = listedPlayer();
+        when(player.getBotIntensity()).thenReturn(BotIntensity.HIGH);
+        walletWithBalance(100_000_000L);
+        BotOrderSignal signal = storedPendingSignal();
+        signal.link(41L, FIXED_NOW);
+        signal.placed(FIXED_NOW);
+        when(signalRepository.findByBotIdAndPlayerIdOrderByIdAsc(MEMBER_ID, PLAYER_ID)).thenReturn(List.of(signal));
+        Order legacy = responseOrder(40L, OrderStatus.NEW, 1L, 1L);
+        Order managed = responseOrder(41L, OrderStatus.PARTIALLY_FILLED, 20L, 13L);
+        Member member = mock(Member.class);
+        when(member.getId()).thenReturn(MEMBER_ID);
+        when(legacy.getMember()).thenReturn(member);
+        when(orderRepository.findPlayerIdByOrderId(40L)).thenReturn(Optional.of(PLAYER_ID));
+        when(orderRepository.findWithLockById(40L)).thenReturn(Optional.of(legacy));
+        when(legacy.getCreatedAt()).thenReturn(FIXED_NOW.minusSeconds(600));
+        when(managed.getCreatedAt()).thenReturn(FIXED_NOW.minusSeconds(600));
+        when(orderRepository.findWithLockByMemberIdAndPlayerIdAndStatusInOrderByCreatedAtAscIdAsc(
+                MEMBER_ID, PLAYER_ID, List.of(OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)))
+                .thenReturn(List.of(legacy, managed));
+
+        botOrderService.cancelExpiredBotOrders(MEMBER_ID, PLAYER_ID, FIXED_NOW.minusSeconds(60));
+
+        verify(legacy).cancel(FIXED_NOW);
+        verify(managed, never()).cancel(any());
+        assertEquals(BotOrderSignalStatus.PLACED, signal.getStatus());
+    }
+
+    @Test
+    void highToLowKeepsTheSameManagedOrderAndItsReservation() {
+        Player player = listedPlayer();
+        when(player.getBotIntensity()).thenReturn(BotIntensity.LOW);
+        Wallet wallet = walletWithBalance(100_000_000L);
+        BotOrderSignal signal = storedPendingSignal();
+        signal.link(41L, FIXED_NOW);
+        signal.placed(FIXED_NOW);
+        when(signalRepository.findByPlayerIdOrderByIdAsc(PLAYER_ID)).thenReturn(List.of(signal));
+        Order managed = responseOrder(41L, OrderStatus.PARTIALLY_FILLED, 20L, 13L);
+        Member member = mock(Member.class);
+        when(member.getId()).thenReturn(MEMBER_ID);
+        when(managed.getMember()).thenReturn(member);
+        when(orderRepository.findWithLockByPlayerIdAndBotRoleAndStatusInOrderByMemberIdAscCreatedAtAscIdAsc(
+                PLAYER_ID, List.of(OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED))).thenReturn(List.of(managed));
+
+        botOrderService.cancelActiveBotOrders(PLAYER_ID);
+
+        verify(managed, never()).cancel(any());
+        verify(wallet, never()).releaseReserved(anyLong());
+        assertEquals(BotOrderSignalStatus.PLACED, signal.getStatus());
+    }
+
+    @Test
+    void submissionRechecksDirectionalLimitAndRejectsRatherThanQueueing() {
+        listedPlayer();
+        walletWithBalance(100_000_000L);
+        BotOrderSignal pending = storedPendingSignal();
+        when(signalRepository.findWithLockById(7L)).thenReturn(Optional.of(pending));
+        java.util.ArrayList<BotOrderSignal> existing = new java.util.ArrayList<>();
+        existing.add(pending);
+        for (int index = 0; index < 3; index++) {
+            BotOrderSignal placed = BotOrderSignal.create(MEMBER_ID, PLAYER_ID, BotStrategyType.PANIC,
+                    new Signal("goal:" + index, new OrderIntent(PLAYER_ID, OrderSide.BUY, 1_000L, 1L),
+                            1_002_500L, null, null, BotOrderSignalStatus.PENDING, null), "{}", FIXED_NOW);
+            placed.link(41L + index, FIXED_NOW);
+            placed.placed(FIXED_NOW);
+            Order order = mock(Order.class);
+            when(order.getStatus()).thenReturn(OrderStatus.NEW);
+            when(order.getRemainingQuantity()).thenReturn(1L);
+            when(orderRepository.findById(41L + index)).thenReturn(Optional.of(order));
+            existing.add(placed);
+        }
+        when(signalRepository.findByBotIdAndPlayerIdOrderByIdAsc(MEMBER_ID, PLAYER_ID)).thenReturn(existing);
+
+        botOrderService.submitBotSignal(MEMBER_ID, PLAYER_ID, 7L);
+
+        assertEquals(BotOrderSignalStatus.REJECTED, pending.getStatus());
+        assertEquals(BotDecisionReason.ORDER_LIMIT, pending.getEndReason());
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    void cancellationFailureDoesNotCommitANewIntent() {
+        listedPlayer();
+        Signal next = new Signal("event:32", new OrderIntent(PLAYER_ID, OrderSide.BUY, 1_000L, 5L),
+                5_020_000L, null, null, BotOrderSignalStatus.PENDING, null);
+        Decision decision = new Decision(List.of(next.intent()), List.of(41L), null, null,
+                List.of(next), List.of());
+
+        assertThrows(BusinessException.class,
+                () -> botOrderService.applyBotDecision(MEMBER_ID, PLAYER_ID, BotStrategyType.PANIC, decision, 100L));
+        verify(signalRepository, never()).save(any());
+    }
+
+    @Test
+    void rejectedPanicSignalIsTerminalWhenBalanceLaterImproves() {
+        listedPlayer();
+        Wallet wallet = walletWithBalance(0L);
+        BotOrderSignal signal = storedPendingSignal();
+        when(signalRepository.findWithLockById(7L)).thenReturn(Optional.of(signal));
+
+        botOrderService.submitBotSignal(MEMBER_ID, PLAYER_ID, 7L);
+
+        assertEquals(BotOrderSignalStatus.REJECTED, signal.getStatus());
+        assertEquals(BotDecisionReason.INSUFFICIENT_BALANCE, signal.getEndReason());
+        when(wallet.getBalance()).thenReturn(100_000_000L);
+        botOrderService.submitBotSignal(MEMBER_ID, PLAYER_ID, 7L);
+        verify(orderRepository, never()).save(any());
+        verify(wallet, never()).reserve(anyLong());
+    }
+
+    @Test
+    void signalIsConnectedBeforeImmediateMatching() {
+        Player player = listedPlayer();
+        walletWithBalance(100_000_000L);
+        BotOrderSignal signal = storedPendingSignal();
+        when(signalRepository.findWithLockById(7L)).thenReturn(Optional.of(signal));
+        when(orderRepository.save(any())).thenAnswer(invocation -> {
+            Order order = invocation.getArgument(0);
+            org.springframework.test.util.ReflectionTestUtils.setField(order, "id", 41L);
+            return order;
+        });
+        org.mockito.Mockito.doAnswer(invocation -> {
+            assertEquals(41L, signal.getOrderId());
+            assertEquals(BotOrderSignalStatus.PENDING, signal.getStatus());
+            return null;
+        }).when(matchingEngine).match(any());
+
+        botOrderService.submitBotSignal(MEMBER_ID, PLAYER_ID, 7L);
+
+        assertEquals(BotOrderSignalStatus.PLACED, signal.getStatus());
+        assertEquals(41L, signal.getOrderId());
+        verify(matchingEngine).match(any());
+    }
+
+    @Test
+    void submissionRevalidatesTheOriginalBasisBeforeAnyReservation() {
+        Player player = listedPlayer();
+        Wallet wallet = walletWithBalance(100_000_000L);
+        BotOrderSignal pending = storedPendingSignal();
+        when(signalRepository.findWithLockById(7L)).thenReturn(Optional.of(pending));
+        when(signalRepository.findByBotIdAndSignalKey(MEMBER_ID, "event:31")).thenReturn(Optional.of(pending));
+        var bot = mock(com.dfkef.footballstock.bot.domain.BotConfig.class);
+        when(bot.getBotId()).thenReturn(MEMBER_ID);
+        when(bot.getPlayer()).thenReturn(player);
+        when(bot.getStrategy()).thenReturn(BotStrategyType.PANIC);
+        when(bot.getParams()).thenReturn("{\"signalManagementStartedAt\":\"2026-07-22T09:00:00Z\"}");
+        when(botRepository.findById(MEMBER_ID)).thenReturn(Optional.of(bot));
+        var snapshot = new com.dfkef.footballstock.bot.dto.BotSnapshotData.TickSnapshot(FIXED_NOW,
+                java.util.Map.of(), java.util.Map.of(), java.util.Map.of(), java.util.Map.of(PLAYER_ID, 1_000L),
+                List.of(), java.util.Map.of(), java.util.Map.of(), 25);
+        when(contextFactory.loadTickSnapshot(List.of(bot), clock.instant())).thenReturn(snapshot);
+        var strategy = mock(com.dfkef.footballstock.bot.strategy.BotStrategy.class);
+        when(strategy.evaluate(any())).thenReturn(new Decision(List.of(), List.of(), null, null,
+                List.of(new Signal("event:31", null, 0L, null, null, BotOrderSignalStatus.INVALIDATED, BotDecisionReason.EVENT_CORRECTED)), List.of()));
+        when(orderRepository.save(any())).thenAnswer(invocation -> {
+            Order order = invocation.getArgument(0);
+            org.springframework.test.util.ReflectionTestUtils.setField(order, "id", 41L);
+            return order;
+        });
+
+        botOrderService.submitBotSignal(MEMBER_ID, PLAYER_ID, 7L, strategy);
+
+        assertEquals(BotOrderSignalStatus.INVALIDATED, pending.getStatus());
+        verify(wallet, never()).reserve(anyLong());
+        verify(matchingEngine, never()).match(any());
+    }
+
+    private BotOrderSignal storedPendingSignal() {
+        BotOrderSignal signal = BotOrderSignal.create(MEMBER_ID, PLAYER_ID, BotStrategyType.PANIC,
+                new Signal("event:31", new OrderIntent(PLAYER_ID, OrderSide.BUY, 1_000L, 5L),
+                        5_020_000L, null, null, BotOrderSignalStatus.PENDING, null), "{}", FIXED_NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(signal, "id", 7L);
+        return signal;
+    }
+
+    private Member member;
 
     @BeforeEach
     void setUp() {
-        Member member = mock(Member.class);
+        member = mock(Member.class);
         when(member.getId()).thenReturn(MEMBER_ID);
         when(member.getRole()).thenReturn(Role.USER);
+        when(member.getNickname()).thenReturn("주문자");
         when(memberRepository.getReferenceById(MEMBER_ID)).thenReturn(member);
         when(marketConfigService.getLong("fee_rate_bp")).thenReturn(25L);
+        when(orderRepository.findWithLockByIdInOrderByMemberIdAscCreatedAtAscIdAsc(any()))
+                .thenAnswer(invocation -> {
+                    List<Long> orderIds = invocation.getArgument(0);
+                    return orderIds.stream().map(orderRepository::findWithLockById)
+                            .flatMap(Optional::stream).toList();
+                });
     }
 
     /** 상장가 1,000pt LISTED 종목을 락 조회 경로(findWithLockById, D21)로 스텁한다. */
@@ -102,6 +573,7 @@ class OrderServiceTest {
         Wallet wallet = mock(Wallet.class);
         when(wallet.getBalance()).thenReturn(balanceUnit);
         when(wallet.getLockedBalance()).thenReturn(0L);
+        when(walletRepository.findById(MEMBER_ID)).thenReturn(Optional.of(wallet));
         when(walletRepository.findWithLockByMemberId(MEMBER_ID)).thenReturn(Optional.of(wallet));
         return wallet;
     }
@@ -134,6 +606,8 @@ class OrderServiceTest {
         Wallet wallet = walletWithBalance(20_000_000L);
         Order persisted = mock(Order.class);
         when(persisted.getId()).thenReturn(7L);
+        when(persisted.getMember()).thenReturn(member);
+        when(persisted.getFeeRateSnapshotBp()).thenReturn(25);
         when(persisted.getPlayer()).thenReturn(player);
         when(persisted.getSide()).thenReturn(OrderSide.BUY);
         when(persisted.getPrice()).thenReturn(1_000L);
@@ -210,6 +684,8 @@ class OrderServiceTest {
             walletWithBalance(2_000_000L);
             Order persisted = mock(Order.class);
             when(persisted.getId()).thenReturn(7L);
+            when(persisted.getMember()).thenReturn(member);
+            when(persisted.getFeeRateSnapshotBp()).thenReturn(25);
             when(persisted.getPlayer()).thenReturn(player);
             when(persisted.getSide()).thenReturn(OrderSide.BUY);
             when(persisted.getPrice()).thenReturn(1_000L);
@@ -253,9 +729,9 @@ class OrderServiceTest {
             //          예약 필요액 = 11,000,000 × 1.0025(25bp) = 11,027,500 unit (§4.1)
             //          잔액을 딱 1 unit 모자라게: 11,027,499
             listedPlayer();
-            Wallet wallet = walletWithBalance(11_027_499L);
-            doThrow(new BusinessException(ErrorCode.INSUFFICIENT_BALANCE))
-                    .when(wallet).reserve(11_027_500L);
+            Wallet wallet = Wallet.createEmpty(MEMBER_ID);
+            wallet.deposit(11_027_499L);
+            when(walletRepository.findWithLockByMemberId(MEMBER_ID)).thenReturn(Optional.of(wallet));
             OrderRequest request = new OrderRequest(PLAYER_ID, OrderSide.BUY, 1_100L, 10L);
 
             // when & then — 대금(11,000,000)만 검사하는 구현이면 여기서 초록이 나와버린다.
@@ -263,7 +739,8 @@ class OrderServiceTest {
             BusinessException ex = assertThrows(BusinessException.class,
                     () -> service.placeOrder(MEMBER_ID, request));
             assertEquals(ErrorCode.INSUFFICIENT_BALANCE, ex.getErrorCode());
-            verify(wallet).reserve(11_027_500L);
+            assertEquals(11_027_499L, wallet.getBalance());
+            assertEquals(0L, wallet.getLockedBalance());
             verify(orderRepository, never()).save(any());
         }
 
@@ -272,12 +749,16 @@ class OrderServiceTest {
         void acceptsWhenBalanceExactlyCoversReservation() {
             // given — 예약 필요액과 정확히 같은 잔액 11,027,500 unit (경계의 통과 쪽)
             Player player = listedPlayer();
-            Wallet wallet = walletWithBalance(11_027_500L);
+            Wallet wallet = Wallet.createEmpty(MEMBER_ID);
+            wallet.deposit(11_027_500L);
+            when(walletRepository.findWithLockByMemberId(MEMBER_ID)).thenReturn(Optional.of(wallet));
 
             // save는 id가 채워진 영속 인스턴스를 돌려준다(JPA 관례) — 서비스는 반환
             // 인스턴스를 써야 한다. 원본 인스턴스의 id는 null이라 응답을 못 만든다.
             Order persisted = mock(Order.class);
             when(persisted.getId()).thenReturn(7L);
+            when(persisted.getMember()).thenReturn(member);
+            when(persisted.getFeeRateSnapshotBp()).thenReturn(25);
             when(persisted.getPlayer()).thenReturn(player);
             when(persisted.getSide()).thenReturn(OrderSide.BUY);
             when(persisted.getPrice()).thenReturn(1_100L);
@@ -309,7 +790,8 @@ class OrderServiceTest {
             assertEquals(FIXED_NOW, inserted.getCreatedAt());
             assertEquals(FIXED_NOW, inserted.getUpdatedAt());
 
-            verify(wallet).reserve(11_027_500L);
+            assertEquals(0L, wallet.getBalance());
+            assertEquals(11_027_500L, wallet.getLockedBalance());
             verify(orderValidator).validateSelfCross(OrderSide.BUY, 1_100L, null);
 
             // then ③ 접수와 매칭은 한 흐름 (D21) — 매칭이 반드시 호출된다
@@ -326,12 +808,15 @@ class OrderServiceTest {
         @DisplayName("SELL 주문은 보유 수량을 예약하고 매칭을 시작한다")
         void sellOrderReservesHolding() {
             Player player = listedPlayer();
+            walletWithBalance(0L);
             Holding holding = mock(Holding.class);
             when(holdingRepository.findWithLockByMemberIdAndPlayerId(MEMBER_ID, PLAYER_ID))
                     .thenReturn(Optional.of(holding));
 
             Order persisted = mock(Order.class);
             when(persisted.getId()).thenReturn(8L);
+            when(persisted.getMember()).thenReturn(member);
+            when(persisted.getFeeRateSnapshotBp()).thenReturn(25);
             when(persisted.getPlayer()).thenReturn(player);
             when(persisted.getSide()).thenReturn(OrderSide.SELL);
             when(persisted.getPrice()).thenReturn(1_100L);
@@ -351,7 +836,7 @@ class OrderServiceTest {
             verify(matchingEngine).match(any(Order.class));
             assertEquals(
                     new OrderResponse(8L, PLAYER_ID, PLAYER_NAME, "SELL", 1_100L,
-                            10L, "NEW", 0L, 10L, FIXED_NOW),
+                            10L, "NEW", 0L, 10L, FIXED_NOW, MEMBER_ID, "주문자", 25),
                     response);
         }
     }
@@ -360,28 +845,18 @@ class OrderServiceTest {
     @DisplayName("cancelOrder — 취소 (D21: 같은 선수 락)")
     class CancelOrder {
 
-        /** 취소 대상 주문 mock — 소유자·상태·잔량을 지정한다. */
+        /** 실제 취소 대상 주문에 소유자·상태·잔량을 지정한다. */
         private Order orderOwnedBy(long ownerId, OrderStatus status, long remaining) {
             Member owner = mock(Member.class);
             when(owner.getId()).thenReturn(ownerId);
             Player player = listedPlayer();
 
-            Order order = mock(Order.class);
-            when(order.getId()).thenReturn(7L);
-            when(order.getMember()).thenReturn(owner);
-            when(order.getPlayer()).thenReturn(player);
-            when(order.getSide()).thenReturn(OrderSide.BUY);
-            when(order.getPrice()).thenReturn(1_100L);
-            when(order.getQuantity()).thenReturn(10L);
-            when(order.getRemainingQuantity()).thenReturn(remaining);
-            when(order.getStatus()).thenReturn(status);
-            when(order.getFeeRateSnapshotBp()).thenReturn(25);
+            Order order = Order.builder().member(owner).player(player).orderSide(OrderSide.BUY)
+                    .price(1_100L).quantity(10L).remainingQuantity(remaining).status(status)
+                    .feeRateSnapshotBp(25).createdAt(FIXED_NOW).updatedAt(FIXED_NOW).build();
+            org.springframework.test.util.ReflectionTestUtils.setField(order, "id", 7L);
             when(orderRepository.findPlayerIdByOrderId(7L)).thenReturn(Optional.of(PLAYER_ID));
             when(orderRepository.findWithLockById(7L)).thenReturn(Optional.of(order));
-            if (status == OrderStatus.FILLED || status == OrderStatus.CANCELLED) {
-                doThrow(new BusinessException(ErrorCode.ORDER_NOT_CANCELABLE))
-                        .when(order).cancel(any());
-            }
             return order;
         }
 
@@ -404,40 +879,37 @@ class OrderServiceTest {
             assertEquals(ErrorCode.ORDER_NOT_FOUND, ex.getErrorCode());
         }
 
-        @Test
-        @DisplayName("이미 FILLED면 ORDER_NOT_CANCELABLE")
-        void filledOrderIsNotCancelable() {
-            orderOwnedBy(MEMBER_ID, OrderStatus.FILLED, 0L);
+        @ParameterizedTest
+        @EnumSource(value = OrderStatus.class, names = {"FILLED", "CANCELLED"})
+        @DisplayName("종료된 실제 주문은 재취소하거나 예약을 해제하지 않는다")
+        void terminalOrderIsNotCancelable(OrderStatus status) {
+            Order order = orderOwnedBy(MEMBER_ID, status, status == OrderStatus.FILLED ? 0L : 6L);
 
             BusinessException ex = assertThrows(BusinessException.class,
                     () -> service.cancelOrder(MEMBER_ID, 7L));
             assertEquals(ErrorCode.ORDER_NOT_CANCELABLE, ex.getErrorCode());
-        }
-
-        @Test
-        @DisplayName("이미 CANCELLED면 ORDER_NOT_CANCELABLE — 두 번 취소 금지")
-        void cancelledOrderIsNotCancelable() {
-            orderOwnedBy(MEMBER_ID, OrderStatus.CANCELLED, 6L);
-
-            BusinessException ex = assertThrows(BusinessException.class,
-                    () -> service.cancelOrder(MEMBER_ID, 7L));
-            assertEquals(ErrorCode.ORDER_NOT_CANCELABLE, ex.getErrorCode());
+            assertEquals(status, order.getStatus());
+            verifyNoInteractions(walletRepository, holdingRepository);
         }
 
         @Test
         @DisplayName("활성 주문(PARTIALLY_FILLED 포함)은 본인이 취소할 수 있다")
         void activeOrderCancels() {
-            // given — 10주 중 4주 체결, 잔량 6주. 예약 해제량(6주 몫)의 상태 단언은
-            // Wallet 상태 변경 메서드가 생긴 뒤 추가한다 (클래스 javadoc 5번 항목).
+            // given — 10주 중 4주 체결, 잔량 6주에 해당하는 예약만 남았다.
             Order order = orderOwnedBy(MEMBER_ID, OrderStatus.PARTIALLY_FILLED, 6L);
             Trade trade = mock(Trade.class);
             when(trade.getQuantity()).thenReturn(4L);
             when(tradeRepository.findAllByBuyOrderId(7L)).thenReturn(List.of(trade));
-            Wallet wallet = walletWithBalance(0L);
+            Wallet wallet = Wallet.createEmpty(MEMBER_ID);
+            wallet.deposit(6_616_500L);
+            wallet.reserve(6_616_500L);
+            when(walletRepository.findWithLockByMemberId(MEMBER_ID)).thenReturn(Optional.of(wallet));
 
             assertDoesNotThrow(() -> service.cancelOrder(MEMBER_ID, 7L));
-            verify(order).cancel(FIXED_NOW);
-            verify(wallet).releaseReserved(6_616_500L);
+            assertEquals(OrderStatus.CANCELLED, order.getStatus());
+            assertEquals(FIXED_NOW, order.getUpdatedAt());
+            assertEquals(6_616_500L, wallet.getBalance());
+            assertEquals(0L, wallet.getLockedBalance());
         }
 
         @Test
@@ -525,6 +997,9 @@ class OrderServiceTest {
                 int feeRateSnapshotBp
         ) {
             Order order = mock(Order.class);
+            Member member = mock(Member.class);
+            when(member.getId()).thenReturn(MEMBER_ID);
+            when(order.getMember()).thenReturn(member);
             when(order.getId()).thenReturn(orderId);
             when(order.getPlayer()).thenReturn(player);
             when(order.getSide()).thenReturn(side);
@@ -545,7 +1020,7 @@ class OrderServiceTest {
         @DisplayName("없는 종목이면 PLAYER_NOT_FOUND")
         void rejectsMissingPlayer() {
             BusinessException ex = assertThrows(BusinessException.class,
-                    () -> service.cancelActiveBotOrders(PLAYER_ID));
+                    () -> botOrderService.cancelActiveBotOrders(PLAYER_ID));
 
             assertEquals(ErrorCode.PLAYER_NOT_FOUND, ex.getErrorCode());
             verify(orderRepository, never())
@@ -573,7 +1048,9 @@ class OrderServiceTest {
             when(holdingRepository.findWithLockByMemberIdAndPlayerId(10L, PLAYER_ID))
                     .thenReturn(Optional.of(memberTenHolding));
 
-            service.cancelActiveBotOrders(PLAYER_ID);
+            org.mockito.Mockito.doReturn(List.of(memberTenSell, memberTenBuy, memberTwentyBuy))
+                    .when(orderRepository).findWithLockByIdInOrderByMemberIdAscCreatedAtAscIdAsc(any());
+            botOrderService.cancelActiveBotOrders(PLAYER_ID);
 
             verify(memberTenSell).cancel(FIXED_NOW);
             verify(memberTenBuy).cancel(FIXED_NOW);
@@ -593,6 +1070,10 @@ class OrderServiceTest {
             when(member.getId()).thenReturn(memberId);
 
             Order order = mock(Order.class);
+            when(order.getId()).thenReturn(memberId * 10L + side.ordinal());
+            Player player = playerRepository.findWithLockById(PLAYER_ID).orElseThrow();
+            when(order.getPlayer()).thenReturn(player);
+            when(order.getStatus()).thenReturn(OrderStatus.NEW);
             when(order.getMember()).thenReturn(member);
             when(order.getSide()).thenReturn(side);
             when(order.getPrice()).thenReturn(price);
@@ -603,44 +1084,43 @@ class OrderServiceTest {
         }
     }
 
-    @Nested
-    @DisplayName("getMyOrders — 내 주문 목록")
-    class GetMyOrders {
+    @ParameterizedTest
+    @ValueSource(strings = {"MY_LIST", "OWNED_ONE", "ADMIN_ONE", "ADMIN_LIST"})
+    @DisplayName("주문 조회 진입점별 소유 범위를 유지하며 체결·잔량과 공통 DTO를 변환한다")
+    void mapsOrderResponsesForEachQuery(String query) {
+        Order partial = responseOrder(7L, OrderStatus.PARTIALLY_FILLED, 10L, 4L);
+        Order filled = responseOrder(8L, OrderStatus.FILLED, 5L, 0L);
+        List<OrderResponse> expectedList = List.of(expectedResponse(7L, "PARTIALLY_FILLED", 6L, 4L),
+                expectedResponse(8L, "FILLED", 5L, 0L));
 
-        @Test
-        @DisplayName("체결 수량 = quantity − remainingQuantity로 환산해 응답한다")
-        void mapsOrdersToResponses() {
-            // given — 10주 중 4주 남음 → 체결 6주 / 5주 전량 체결 → 체결 5주, 잔량 0
-            Order partial = responseOrder(7L, OrderStatus.PARTIALLY_FILLED, 10L, 4L);
-            Order filled = responseOrder(8L, OrderStatus.FILLED, 5L, 0L);
-
-            when(orderRepository.findByMemberIdOrderByCreatedAtDesc(MEMBER_ID))
-                    .thenReturn(List.of(partial, filled));
-
-            // when
-            List<OrderResponse> responses = service.getMyOrders(MEMBER_ID);
-
-            // then — 리포지토리가 준 순서(최신순) 그대로
-            assertEquals(2, responses.size());
-            assertEquals(expectedResponse(7L, "PARTIALLY_FILLED", 6L, 4L), responses.get(0));
-            assertEquals(expectedResponse(8L, "FILLED", 5L, 0L), responses.get(1));
+        switch (query) {
+            case "MY_LIST" -> {
+                when(orderRepository.findByMemberIdOrderByCreatedAtDesc(MEMBER_ID)).thenReturn(List.of(partial, filled));
+                assertEquals(expectedList, service.getMyOrders(MEMBER_ID));
+                verify(orderRepository).findByMemberIdOrderByCreatedAtDesc(MEMBER_ID);
+            }
+            case "OWNED_ONE" -> {
+                when(orderRepository.findByMemberIdAndId(MEMBER_ID, 7L)).thenReturn(Optional.of(partial));
+                assertEquals(expectedList.getFirst(), service.getMyOrderById(MEMBER_ID, 7L));
+                verify(orderRepository).findByMemberIdAndId(MEMBER_ID, 7L);
+            }
+            case "ADMIN_ONE" -> {
+                when(orderRepository.findWithPlayerById(8L)).thenReturn(Optional.of(filled));
+                assertEquals(expectedList.get(1), service.getOrderById(8L));
+                verify(orderRepository).findWithPlayerById(8L);
+            }
+            case "ADMIN_LIST" -> {
+                when(orderRepository.findAllWithPlayerOrderByCreatedAtDesc()).thenReturn(List.of(partial, filled));
+                assertEquals(expectedList, service.getAllOrders());
+                verify(orderRepository).findAllWithPlayerOrderByCreatedAtDesc();
+            }
+            default -> throw new IllegalArgumentException(query);
         }
     }
 
     @Nested
     @DisplayName("getMyOrderById — 내 주문 단건 조회")
     class GetMyOrderById {
-
-        @Test
-        @DisplayName("본인 주문이면 체결 수량과 잔량을 환산해 응답한다")
-        void mapsOwnedOrderToResponse() {
-            Order order = responseOrder(7L, OrderStatus.PARTIALLY_FILLED, 10L, 4L);
-            when(orderRepository.findByMemberIdAndId(MEMBER_ID, 7L)).thenReturn(Optional.of(order));
-
-            OrderResponse response = service.getMyOrderById(MEMBER_ID, 7L);
-
-            assertEquals(expectedResponse(7L, "PARTIALLY_FILLED", 6L, 4L), response);
-        }
 
         @Test
         @DisplayName("본인 주문으로 조회되지 않으면 ORDER_NOT_FOUND")
@@ -657,43 +1137,12 @@ class OrderServiceTest {
     class GetOrderById {
 
         @Test
-        @DisplayName("주문이 있으면 체결 수량과 잔량을 환산해 응답한다")
-        void mapsOrderToResponse() {
-            Order order = responseOrder(8L, OrderStatus.FILLED, 5L, 0L);
-            when(orderRepository.findWithPlayerById(8L)).thenReturn(Optional.of(order));
-
-            OrderResponse response = service.getOrderById(8L);
-
-            assertEquals(expectedResponse(8L, "FILLED", 5L, 0L), response);
-        }
-
-        @Test
         @DisplayName("없는 주문이면 ORDER_NOT_FOUND")
         void rejectsUnknownOrder() {
             BusinessException ex = assertThrows(BusinessException.class,
                     () -> service.getOrderById(404L));
 
             assertEquals(ErrorCode.ORDER_NOT_FOUND, ex.getErrorCode());
-        }
-    }
-
-    @Nested
-    @DisplayName("getAllOrders — 관리자 전체 주문 조회")
-    class GetAllOrders {
-
-        @Test
-        @DisplayName("모든 주문의 체결 수량과 잔량을 환산해 응답한다")
-        void mapsAllOrdersToResponses() {
-            Order partial = responseOrder(7L, OrderStatus.PARTIALLY_FILLED, 10L, 4L);
-            Order filled = responseOrder(8L, OrderStatus.FILLED, 5L, 0L);
-            when(orderRepository.findAllWithPlayerOrderByCreatedAtDesc())
-                    .thenReturn(List.of(partial, filled));
-
-            List<OrderResponse> responses = service.getAllOrders();
-
-            assertEquals(2, responses.size());
-            assertTrue(responses.contains(expectedResponse(7L, "PARTIALLY_FILLED", 6L, 4L)));
-            assertTrue(responses.contains(expectedResponse(8L, "FILLED", 5L, 0L)));
         }
     }
 
@@ -704,6 +1153,11 @@ class OrderServiceTest {
         when(player.getName()).thenReturn(PLAYER_NAME);
 
         Order order = mock(Order.class);
+        Member member = mock(Member.class);
+        when(member.getId()).thenReturn(MEMBER_ID);
+        when(member.getNickname()).thenReturn("주문자");
+        when(order.getMember()).thenReturn(member);
+        when(order.getFeeRateSnapshotBp()).thenReturn(25);
         when(order.getId()).thenReturn(id);
         when(order.getPlayer()).thenReturn(player);
         when(order.getSide()).thenReturn(OrderSide.BUY);
@@ -728,7 +1182,7 @@ class OrderServiceTest {
                 status,
                 filledQuantity,
                 remainingQuantity,
-                FIXED_NOW
+                FIXED_NOW, MEMBER_ID, "주문자", 25
         );
     }
 }

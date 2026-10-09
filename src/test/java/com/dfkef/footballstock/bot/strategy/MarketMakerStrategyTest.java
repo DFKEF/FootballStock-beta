@@ -2,6 +2,7 @@ package com.dfkef.footballstock.bot.strategy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,6 +46,75 @@ import tools.jackson.databind.ObjectMapper;
  */
 class MarketMakerStrategyTest {
 
+    @org.junit.jupiter.api.Nested
+    class PersistentPriceSchedule {
+        private final MarketMakerOrderPlanCalculator calculator = new MarketMakerOrderPlanCalculator();
+        private final com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.PriceScheduleSettings profile =
+                calculator.calculateInitialPriceSettings(6_000L);
+
+        @Test
+        void roundsListingSettingsAndUsesFloorDivisionAcrossNegativeCoordinates() {
+            assertEquals(30L, profile.stepQuantity());
+            assertEquals(36L, profile.halfSpreadPt());
+            assertEquals(60L, profile.stepPt());
+            assertEquals(72L, profile.gapPt());
+            assertEquals(5_976L, calculator.askPricePt(profile, -1L));
+            assertEquals(5_976L, calculator.askPricePt(profile, -30L));
+            assertEquals(5_916L, calculator.askPricePt(profile, -31L));
+            assertEquals(6_036L, calculator.askPricePt(profile, 29L));
+            assertEquals(6_096L, calculator.askPricePt(profile, 30L));
+            var small = calculator.calculateInitialPriceSettings(1L);
+            assertEquals(1L, small.halfSpreadPt());
+            assertEquals(1L, small.stepPt());
+        }
+
+        @Test
+        void groupsOnlyRemainingSharesAndClampsAskAndBidFloors() {
+            var sell = calculator.sellLevels(profile, 1L, 31L);
+            assertEquals(java.util.List.of(
+                    new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.PriceLevel(6_036L, 29L),
+                    new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.PriceLevel(6_096L, 2L)), sell);
+            var buy = calculator.buyLevels(profile, 1L, 31L);
+            assertEquals(java.util.List.of(
+                    new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.PriceLevel(5_964L, 1L),
+                    new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.PriceLevel(5_904L, 30L)), buy);
+            assertEquals(java.util.List.of(
+                    new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.PriceLevel(73L, 31L)),
+                    calculator.sellLevels(profile, -10_000L, 31L));
+            assertEquals(java.util.List.of(
+                    new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.PriceLevel(1L, 31L)),
+                    calculator.buyLevels(profile, -10_000L, 31L));
+        }
+
+        @Test
+        void reusesExactRestingQuotesAndStopsAtCashOrBandBoundary() {
+            var quotes = java.util.List.of(
+                    new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.ExistingOrder(
+                            1L, OrderSide.SELL, 6_036L, 30L, 0L, true),
+                    new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.ExistingOrder(
+                            2L, OrderSide.BUY, 5_904L, 1L, 5_918_760L, true));
+            var input = new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.OrderPlanInput(
+                    profile, 0L, 5_904L, 6_036L, 25, 5_918_760L, 30L, 1L, quotes);
+            var plan = calculator.plan(input);
+            assertEquals(java.util.List.of(1L, 2L), plan.keepOrderIdList());
+            assertTrue(plan.cancelOrderIdList().isEmpty());
+            assertTrue(plan.newSellList().isEmpty());
+            assertTrue(plan.newBuyList().isEmpty());
+            assertEquals(plan, calculator.plan(input));
+
+            var limited = calculator.plan(new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.OrderPlanInput(
+                    profile, 0L, 5_904L, 6_036L, 25, 5_918_759L, 31L, 1L, java.util.List.of()));
+            assertEquals(java.util.List.of(
+                    new com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.PriceLevel(6_036L, 30L)),
+                    limited.newSellList());
+            assertTrue(limited.newBuyList().isEmpty());
+            // 첫 단계는 게시됐고 다음 단계만 상한 밖이면, 근접 호가 공백 원인은 없다.
+            assertNull(limited.sellReason());
+            assertEquals(com.dfkef.footballstock.bot.domain.MarketMakerOrderBlockReason.INSUFFICIENT_CASH,
+                    limited.buyReason());
+        }
+    }
+
     private static final long BOT_MEMBER_ID = 45L;
 
     /** §3 시드 mm_1: halfSpread 0.6% · quoteSize 30 · targetInventory 3,000 · maxInventory 3,000 · skewFactor 2% · maxAbsSkew 2%. */
@@ -77,7 +147,7 @@ class MarketMakerStrategyTest {
         return new BotContext(
                 BOT_MEMBER_ID, 0L, referencePricePt, List.of(), 0L, null,
                 availableBalanceUnit, availableQuantity, feeRateBp, params,
-                null, null, null, 7_500, 6_000, events);
+                null, null, null, 7_500, 6_000, events, null, null);
     }
 
     private static BotVisibleEvent eventOf(EventType type) {
@@ -90,7 +160,7 @@ class MarketMakerStrategyTest {
         // §2.4 기준가 = 최근 체결가, 없으면 상장가. 0 이하면 호가를 지어내면 안 된다
         BotContext ctx = contextWith(0L, 400_000_000L, 1_500L, 0, MM_1_PARAMS, List.of());
 
-        List<OrderIntent> intents = strategy.evaluate(ctx);
+        List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
         assertNotNull(intents);
         assertTrue(intents.isEmpty());
@@ -106,7 +176,7 @@ class MarketMakerStrategyTest {
                 mmParams(0.006, 30, 1_500, 3_000, 0.02, 0.02),
                 List.of());
 
-        List<OrderIntent> intents = strategy.evaluate(ctx);
+        List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
         assertEquals(List.of(
                 new OrderIntent(0L, OrderSide.BUY, 9_940L, 30L),
@@ -121,7 +191,7 @@ class MarketMakerStrategyTest {
         // 살 수 있는 39주·잔여 1,000주보다 quoteSize 30이 작아 양쪽 30주
         BotContext ctx = contextWith(10_000L, 400_000_000L, 2_000L, 0, MM_1_PARAMS, List.of());
 
-        List<OrderIntent> intents = strategy.evaluate(ctx);
+        List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
         assertEquals(List.of(
                 new OrderIntent(0L, OrderSide.BUY, 10_006L, 30L),
@@ -139,7 +209,7 @@ class MarketMakerStrategyTest {
                 mmParams(0.006, 30, 3_000, 3_000, 0.5, 0.02),
                 List.of());
 
-        List<OrderIntent> intents = strategy.evaluate(ctx);
+        List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
         assertEquals(List.of(
                 new OrderIntent(0L, OrderSide.BUY, 10_140L, 30L),
@@ -154,7 +224,7 @@ class MarketMakerStrategyTest {
         // SELL 10,060pt × 30주만 나간다
         BotContext ctx = contextWith(10_000L, 50_000_000L, 3_000L, 0, MM_1_PARAMS, List.of());
 
-        List<OrderIntent> intents = strategy.evaluate(ctx);
+        List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
         assertEquals(List.of(new OrderIntent(0L, OrderSide.SELL, 10_060L, 30L)), intents);
     }
@@ -166,7 +236,7 @@ class MarketMakerStrategyTest {
         // 매도수량은 quoteSize 30이 아니라 재고 10주로 잘린다
         BotContext ctx = contextWith(10_000L, 400_000_000L, 10L, 0, MM_1_PARAMS, List.of());
 
-        List<OrderIntent> intents = strategy.evaluate(ctx);
+        List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
         assertEquals(List.of(
                 new OrderIntent(0L, OrderSide.BUY, 10_139L, 30L),
@@ -181,7 +251,7 @@ class MarketMakerStrategyTest {
         // 겹치지 않도록 매도가만 71pt로 1pt 벌린다
         BotContext ctx = contextWith(70L, 400_000_000L, 1_995L, 0, MM_1_PARAMS, List.of());
 
-        List<OrderIntent> intents = strategy.evaluate(ctx);
+        List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
         assertEquals(List.of(
                 new OrderIntent(0L, OrderSide.BUY, 70L, 30L),
@@ -199,7 +269,7 @@ class MarketMakerStrategyTest {
                 mmParams(0.006, 30, 1_500, 3_000, 0.02, 0.02),
                 List.of());
 
-        List<OrderIntent> intents = strategy.evaluate(ctx);
+        List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
         assertEquals(List.of(new OrderIntent(0L, OrderSide.SELL, 10_060L, 30L)), intents);
     }
@@ -215,17 +285,7 @@ class MarketMakerStrategyTest {
                 mmParams(0.006, 30, 1_500, 3_000, 0.02, 0.02),
                 List.of());
 
-        assertEquals(strategy.evaluate(withoutEvents), strategy.evaluate(withEvents));
-    }
-
-    @Test
-    @DisplayName("같은 컨텍스트에는 같은 결과 — 재현성 (D31)")
-    void sameContextGivesSameResult() {
-        BotContext ctx = contextWith(10_000L, 400_000_000L, 1_500L, 0,
-                mmParams(0.006, 30, 1_500, 3_000, 0.02, 0.02),
-                List.of(eventOf(EventType.GOAL)));
-
-        assertEquals(strategy.evaluate(ctx), strategy.evaluate(ctx));
+        assertEquals(strategy.evaluate(withoutEvents).newOrders(), strategy.evaluate(withEvents).newOrders());
     }
 
     @Test
@@ -250,7 +310,7 @@ class MarketMakerStrategyTest {
 
         invalidContextList.forEach(context -> assertThrows(
                 IllegalArgumentException.class,
-                () -> strategy.evaluate(context)
+                () -> strategy.evaluate(context).newOrders()
         ));
     }
 }

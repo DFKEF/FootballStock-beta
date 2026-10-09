@@ -10,7 +10,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.provider.ApiFootballEventProvider;
@@ -55,7 +55,7 @@ class LiveEventPollingSchedulerTest {
     private ApiFootballEventProvider eventProvider;
     private EventIngestService eventIngestService;
     private StatIngestService statIngestService;
-    private BotContextFactory botContextFactory;
+    private BotInputLifecycle botInputLifecycle;
     private APIbasedSyncService apiBasedSyncService;
     private FeedAdminAlertService feedAdminAlertService;
     private ApplicationEventPublisher eventPublisher;
@@ -74,7 +74,7 @@ class LiveEventPollingSchedulerTest {
         eventProvider = mock(ApiFootballEventProvider.class);
         eventIngestService = mock(EventIngestService.class);
         statIngestService = mock(StatIngestService.class);
-        botContextFactory = mock(BotContextFactory.class);
+        botInputLifecycle = mock(BotInputLifecycle.class);
         apiBasedSyncService = mock(APIbasedSyncService.class);
         feedAdminAlertService = mock(FeedAdminAlertService.class);
         eventPublisher = mock(ApplicationEventPublisher.class);
@@ -99,7 +99,7 @@ class LiveEventPollingSchedulerTest {
                 eventProvider,
                 eventIngestService,
                 statIngestService,
-                botContextFactory,
+                botInputLifecycle,
                 apiBasedSyncService,
                 feedAdminAlertService,
                 eventPublisher,
@@ -177,12 +177,12 @@ class LiveEventPollingSchedulerTest {
 
         InOrder order = inOrder(
                 matchStatProvider, statIngestService, eventProvider,
-                eventIngestService, botContextFactory);
+                eventIngestService, botInputLifecycle);
         order.verify(matchStatProvider).normalize(fixture, playerStatListNode);
         order.verify(statIngestService).ingest(1L, List.of(STAT_LINE));
         order.verify(eventProvider).ingestSnapshot(1L, eventListNode);
         order.verify(eventIngestService).onFullTime(1L);
-        order.verify(botContextFactory).markFixtureClosing(1L, NOW);
+        order.verify(botInputLifecycle).markFixtureClosing(1L, NOW);
     }
 
     @Test
@@ -196,7 +196,7 @@ class LiveEventPollingSchedulerTest {
 
         verify(fixture).markVoid();
         verify(fixtureRepository).save(fixture);
-        verify(botContextFactory).clearFixture(1L);
+        verify(botInputLifecycle).clearFixture(1L);
         verify(matchStatProvider, never()).normalize(any(Fixture.class), any());
         verify(eventProvider, never()).ingestSnapshot(anyLong(), any());
         verify(eventIngestService, never()).onFullTime(1L);
@@ -215,7 +215,7 @@ class LiveEventPollingSchedulerTest {
 
         scheduler.pollLiveFixtures();
 
-        verify(botContextFactory, never()).markFixtureClosing(1L, NOW);
+        verify(botInputLifecycle, never()).markFixtureClosing(1L, NOW);
     }
 
     @Test
@@ -231,7 +231,7 @@ class LiveEventPollingSchedulerTest {
         verify(statIngestService, never()).ingest(anyLong(), any());
         verify(eventProvider, never()).ingestSnapshot(anyLong(), any());
         verify(eventIngestService, never()).onFullTime(anyLong());
-        verify(botContextFactory, never()).markFixtureClosing(anyLong(), any());
+        verify(botInputLifecycle, never()).markFixtureClosing(anyLong(), any());
     }
 
     @Test
@@ -249,26 +249,8 @@ class LiveEventPollingSchedulerTest {
 
         verify(eventProvider, never()).ingestSnapshot(anyLong(), any());
         verify(eventIngestService, never()).onFullTime(anyLong());
-        verify(botContextFactory, never()).markFixtureClosing(anyLong(), any());
-    }
-
-    @Test
-    @DisplayName("FT 스탯 저장이 롤백되면 봇에게만 평점 관측을 남기지 않는다")
-    void statSaveFailureDoesNotPublishRatingToBot() {
-        // Given: FT 응답의 평점 정규화는 성공하지만 DB 저장이 실패한다.
-        Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
-        stubPollingCandidates(fixture);
-        stubSnapshots(snapshot("1001", FixtureStatus.FINISHED));
-        when(matchStatProvider.normalize(fixture, playerStatListNode))
-                .thenReturn(List.of(STAT_LINE));
-        doThrow(new IllegalStateException("stat save failed"))
-                .when(statIngestService).ingest(1L, List.of(STAT_LINE));
-
-        // When: 실제 FT 폴링 경로가 저장을 시도한다.
-        scheduler.pollLiveFixtures();
-
-        // Then: 커밋되지 않은 평점이 봇 메모리에만 앞서 공개되면 안 된다.
-        verify(botContextFactory, never()).updateRating(
+        verify(botInputLifecycle, never()).markFixtureClosing(anyLong(), any());
+        verify(botInputLifecycle, never()).updateRating(
                 anyLong(), anyLong(), anyLong(), any(), any(), any());
     }
 
@@ -318,7 +300,7 @@ class LiveEventPollingSchedulerTest {
         verify(statIngestService).ingest(1L, List.of(STAT_LINE));
         verify(eventProvider).ingestSnapshot(1L, eventListNode);
         verify(eventIngestService).onFullTime(1L);
-        verify(botContextFactory).markFixtureClosing(1L, NOW);
+        verify(botInputLifecycle).markFixtureClosing(1L, NOW);
     }
 
     @Test
@@ -337,8 +319,8 @@ class LiveEventPollingSchedulerTest {
         verify(fixture, never()).markVoid();
         verify(feedAdminAlertService).alert(any(String.class), any(Object[].class));
         verify(eventIngestService).onFullTime(1L);
-        verify(botContextFactory).markFixtureClosing(1L, NOW);
-        verify(botContextFactory, never()).clearFixture(anyLong());
+        verify(botInputLifecycle).markFixtureClosing(1L, NOW);
+        verify(botInputLifecycle, never()).clearFixture(anyLong());
     }
 
     @Test
@@ -354,7 +336,7 @@ class LiveEventPollingSchedulerTest {
 
         verify(fixture, never()).markVoid();
         verify(eventIngestService, never()).onFullTime(anyLong());
-        verify(botContextFactory, never()).markFixtureClosing(anyLong(), any());
+        verify(botInputLifecycle, never()).markFixtureClosing(anyLong(), any());
     }
 
     @Test
@@ -367,14 +349,14 @@ class LiveEventPollingSchedulerTest {
 
         scheduler.pollLiveFixtures();
 
-        verify(botContextFactory).updateRating(
+        verify(botInputLifecycle).updateRating(
                 1L, 306L, 50L, 7_400, "API_FOOTBALL|1001|" + NOW.toEpochMilli(), NOW);
         verify(eventProvider).ingestSnapshot(1L, eventListNode);
     }
 
     @Test
-    @DisplayName("0분·0점인 미출전 선수는 봇 평점 판단에 공급하지 않는다")
-    void excludesZeroMinuteZeroRatingFromBotRating() {
+    @DisplayName("0분·0점인 미출전 선수는 평점 없이 같은 경기의 팀 문맥을 공급한다")
+    void suppliesAbsentTeamContextWithoutRating() {
         // Given: 경기 응답에 0분·0점인 미출전 선수 행이 들어 있다.
         Fixture fixture = pollingCandidate(1L, "1001", FixtureStatus.LIVE);
         StatLine absentPlayer = new StatLine(
@@ -387,9 +369,10 @@ class LiveEventPollingSchedulerTest {
         // When: 실제 라이브 폴링 경로가 같은 응답의 스탯을 처리한다.
         scheduler.pollLiveFixtures();
 
-        // Then: 미출전 0점은 봇의 평점 관측으로 전달하지 않는다.
-        verify(botContextFactory, never()).updateRating(
-                anyLong(), anyLong(), anyLong(), any(), any(), any());
+        // Then: 실제 0점 평점으로 판단하지 않도록 null을 넘기고, 선수·경기·팀·수신 키는 보존한다.
+        verify(botInputLifecycle).updateRating(
+                1L, 306L, 50L, null,
+                "API_FOOTBALL|1001|" + NOW.toEpochMilli(), NOW);
     }
 
     @Test
@@ -408,7 +391,7 @@ class LiveEventPollingSchedulerTest {
         scheduler.pollLiveFixtures();
 
         // Then: 출전한 선수의 0점은 유효한 관측값으로 전달한다.
-        verify(botContextFactory).updateRating(
+        verify(botInputLifecycle).updateRating(
                 1L, 306L, 50L, 0,
                 "API_FOOTBALL|1001|" + NOW.toEpochMilli(), NOW);
     }
@@ -444,7 +427,7 @@ class LiveEventPollingSchedulerTest {
                 eventProvider,
                 eventIngestService,
                 statIngestService,
-                botContextFactory,
+                botInputLifecycle,
                 apiBasedSyncService,
                 feedAdminAlertService,
                 eventPublisher,

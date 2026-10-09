@@ -1041,6 +1041,8 @@ public class ListingService {
                 .filter(f -> finished.contains(f.statusShort()))
                 .filter(f -> !f.kickoffDate().isBefore(from) && !f.kickoffDate().isAfter(to))
                 .filter(f -> isIncludedCompetition(f.leagueId(), seasonYear, competitionTypes, warnings))
+                .map(f -> f.externalFixtureId())
+                .distinct()
                 .count();
     }
 

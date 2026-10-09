@@ -101,6 +101,7 @@ class FixtureSettlementServiceFinalCheckTest {
                 apiBasedSyncService,
                 adminAlertService,
                 transactionTemplate,
+                org.mockito.Mockito.mock(com.dfkef.footballstock.user.service.NotificationService.class),
                 Clock.systemUTC()
         );
 

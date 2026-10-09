@@ -277,7 +277,10 @@ function side(){
   EP.filter(([c,m])=>!f||c.toLowerCase().includes(f)||m.name.toLowerCase().includes(f)||(m.http||'').toLowerCase().includes(f))
    .forEach(([c,m])=>{const g=m.http?'HTTP':'스케줄러';
     if(g!==cur){h+=`<div class="sec">${g}</div>`;cur=g}
-    h+=`<div class="fl" onclick="method('${c}','${m.name}')"><b>${esc(c)}.${esc(m.name)}</b><i class="mono">${esc(m.http||'@Scheduled')}</i></div>`});}
+    // HTTP는 주소를 제목으로, 메서드를 아래 줄에 · 스케줄러는 주소가 없으니 메서드가 제목이다
+    h+=m.http
+     ?`<div class="fl" onclick="method('${c}','${m.name}')"><b class="mono">${esc(m.http)}</b><i class="mono">${esc(c)}.${esc(m.name)}</i></div>`
+     :`<div class="fl" onclick="method('${c}','${m.name}')"><b>${esc(c)}.${esc(m.name)}</b><i class="mono">@Scheduled</i></div>`});}
  else{const g={};
   N.filter(n=>!f||n.id.toLowerCase().includes(f)||(n.doc||'').toLowerCase().includes(f)||(n.m||[]).some(m=>m.name.toLowerCase().includes(f)))
    .forEach(n=>{(g[n.pkg]||=[]).push(n)});

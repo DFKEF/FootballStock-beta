@@ -11,7 +11,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,14 +21,15 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /** D18 일일 수익률 리더보드를 실제 MySQL 관계로 검증한다. */
-@Disabled("6단계: LeaderboardService와 MemberDailyAssetSnapshotRepository 연결 후 활성화")
 @DataJpaTest
+@ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({
         LeaderboardService.class,
@@ -167,10 +167,10 @@ class LeaderboardIntegrationTest {
                 """
                 INSERT INTO player
                     (id, external_player_id, name, photo_url, team, position,
-                     market_value_eur_m, listing_price, total_shares,
+                     market_value_eur_k, listing_price, total_shares,
                      es0_baseline_milli, dividend_unit, bot_intensity, status, listed_at)
                 VALUES (?, 10001, 'Erling Haaland', NULL, 'Manchester City', 'FW',
-                        100, 1000, 10000, 10000, 4000, 'HIGH', 'LISTED', ?)
+                        100000, 1000, 10000, 10000, 4000, 'HIGH', 'LISTED', ?)
                 """,
                 PLAYER_ID,
                 Timestamp.from(NOW.minusSeconds(20L * 86_400L))

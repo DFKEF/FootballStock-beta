@@ -1,14 +1,13 @@
 package com.dfkef.footballstock.market.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import com.dfkef.footballstock.market.service.HoldingQueryService;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
+import com.dfkef.footballstock.market.dto.HoldingQueryResponse;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +21,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
@@ -29,6 +29,7 @@ import org.testcontainers.utility.DockerImageName;
 
 /** 보유 합계·상세·오늘 경기 조회가 실제 MySQL 관계를 따라 동작하는지 검증한다. */
 @DataJpaTest
+@ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({
         HoldingQueryService.class,
@@ -76,11 +77,11 @@ class HoldingQueryIntegrationTest {
     @Test
     @DisplayName("전체 합계는 예약 수량까지 포함한 종목별 평가금액과 평가손익의 합이다")
     void calculatesPortfolioTotalsFromOwnedHoldings() {
-        Object portfolio = invoke("getMyPortfolio", new Class<?>[]{long.class}, MEMBER_ID);
+        HoldingQueryResponse.Portfolio portfolio = holdingQueryService.getMyPortfolio(MEMBER_ID);
 
-        assertEquals(2, readList(portfolio, "holdings").size());
-        assertEquals(85_000_000L, readLong(portfolio, "totalMarketValueUnit"));
-        assertEquals(2_000_000L, readLong(portfolio, "totalUnrealizedPnlUnit"));
+        assertEquals(2, portfolio.holdings().size());
+        assertEquals(85_000_000L, portfolio.totalMarketValueUnit());
+        assertEquals(2_000_000L, portfolio.totalUnrealizedPnlUnit());
     }
 
     @Test
@@ -90,18 +91,13 @@ class HoldingQueryIntegrationTest {
         insertDividend("other-member-dividend", OTHER_MEMBER_ID, HAALAND_ID, 90_000L);
         insertDividend("other-player-dividend", MEMBER_ID, FODEN_ID, 40_000L);
 
-        Object detail = invoke(
-                "getMyHolding",
-                new Class<?>[]{long.class, long.class},
-                MEMBER_ID,
-                HAALAND_ID
-        );
+        HoldingQueryResponse.Holding detail = holdingQueryService.getMyHolding(MEMBER_ID, HAALAND_ID);
 
-        assertEquals(HAALAND_ID, readLong(detail, "playerId"));
-        assertEquals(10L, readLong(detail, "quantity"));
-        assertEquals(5L, readLong(detail, "lockedQuantity"));
-        assertEquals(5_000_000L, readLong(detail, "averagePriceUnit"));
-        assertEquals(120_000L, readLong(detail, "cumulativeDividendUnit"));
+        assertEquals(HAALAND_ID, detail.playerId());
+        assertEquals(10L, detail.quantity());
+        assertEquals(5L, detail.lockedQuantity());
+        assertEquals(5_000_000L, detail.averagePriceUnit());
+        assertEquals(120_000L, detail.cumulativeDividendUnit());
     }
 
     @Test
@@ -116,60 +112,18 @@ class HoldingQueryIntegrationTest {
         insertFixturePlayer(700L, OTHER_MEMBER_PLAYER_ID, "AWAY", 40L);
         insertFixturePlayer(701L, HAALAND_ID, "HOME", 50L);
 
-        List<?> fixtures = (List<?>) invoke(
-                "getTodayHoldingFixtures",
-                new Class<?>[]{long.class},
-                MEMBER_ID
-        );
+        List<HoldingQueryResponse.TodayFixture> fixtures = holdingQueryService.getTodayHoldingFixtures(MEMBER_ID);
 
         assertEquals(1, fixtures.size());
-        Object fixture = fixtures.getFirst();
-        assertEquals(700L, readLong(fixture, "fixtureId"));
+        HoldingQueryResponse.TodayFixture fixture = fixtures.getFirst();
+        assertEquals(700L, fixture.fixtureId());
         assertEquals(
                 List.of(HAALAND_ID, FODEN_ID),
-                readList(fixture, "players").stream()
-                        .map(player -> readLong(player, "playerId"))
+                fixture.players().stream()
+                        .map(HoldingQueryResponse.TodayFixture.Player::playerId)
                         .sorted()
                         .toList()
         );
-    }
-
-    private Object invoke(String methodName, Class<?>[] parameterTypes, Object... arguments) {
-        try {
-            Method method = HoldingQueryService.class.getMethod(methodName, parameterTypes);
-            return method.invoke(holdingQueryService, arguments);
-        } catch (ReflectiveOperationException exception) {
-            Throwable cause = exception instanceof InvocationTargetException
-                    ? ((InvocationTargetException) exception).getTargetException()
-                    : exception;
-            throw new AssertionError(methodName + " 조회 계약이 필요합니다", cause);
-        }
-    }
-
-    private long readLong(Object target, String property) {
-        Object value = readProperty(target, property);
-        assertNotNull(value, property + " 값이 필요합니다");
-        return ((Number) value).longValue();
-    }
-
-    private List<?> readList(Object target, String property) {
-        return (List<?>) readProperty(target, property);
-    }
-
-    private Object readProperty(Object target, String property) {
-        try {
-            return target.getClass().getMethod(property).invoke(target);
-        } catch (NoSuchMethodException ignored) {
-            try {
-                String getter = "get" + Character.toUpperCase(property.charAt(0))
-                        + property.substring(1);
-                return target.getClass().getMethod(getter).invoke(target);
-            } catch (ReflectiveOperationException exception) {
-                throw new AssertionError(property + " 응답 필드가 필요합니다", exception);
-            }
-        } catch (ReflectiveOperationException exception) {
-            throw new AssertionError(property + " 응답 필드를 읽을 수 없습니다", exception);
-        }
     }
 
     private void insertMember(long memberId, String email, String nickname) {
@@ -182,7 +136,7 @@ class HoldingQueryIntegrationTest {
                 memberId,
                 email,
                 nickname,
-                Timestamp.from(NOW.minusSeconds(30L * 86_400L))
+                utcTimestamp(NOW.minusSeconds(30L * 86_400L))
         );
     }
 
@@ -191,16 +145,16 @@ class HoldingQueryIntegrationTest {
                 """
                 INSERT INTO player
                     (id, external_player_id, name, photo_url, team, position,
-                     market_value_eur_m, listing_price, total_shares,
+                     market_value_eur_k, listing_price, total_shares,
                      es0_baseline_milli, dividend_unit, bot_intensity, status, listed_at)
                 VALUES (?, ?, ?, NULL, 'Manchester City', 'FW',
-                        100, ?, 10000, 10000, 4000, 'MEDIUM', 'LISTED', ?)
+                        100000, ?, 10000, 10000, 4000, 'HIGH', 'LISTED', ?)
                 """,
                 playerId,
                 10_000L + playerId,
                 name,
                 listingPricePt,
-                Timestamp.from(NOW.minusSeconds(20L * 86_400L))
+                utcTimestamp(NOW.minusSeconds(20L * 86_400L))
         );
     }
 
@@ -254,7 +208,7 @@ class HoldingQueryIntegrationTest {
                 memberId,
                 playerId,
                 cashDeltaUnit,
-                Timestamp.from(NOW.minusSeconds(86_400L))
+                utcTimestamp(NOW.minusSeconds(86_400L))
         );
     }
 
@@ -269,7 +223,7 @@ class HoldingQueryIntegrationTest {
                 """,
                 fixtureId,
                 externalFixtureId,
-                Timestamp.from(kickoffAt)
+                utcTimestamp(kickoffAt)
         );
     }
 
@@ -290,6 +244,10 @@ class HoldingQueryIntegrationTest {
                 teamSide,
                 externalTeamId
         );
+    }
+
+    private Timestamp utcTimestamp(Instant instant) {
+        return Timestamp.valueOf(LocalDateTime.ofInstant(instant, ZoneOffset.UTC));
     }
 
     @TestConfiguration(proxyBeanMethods = false)

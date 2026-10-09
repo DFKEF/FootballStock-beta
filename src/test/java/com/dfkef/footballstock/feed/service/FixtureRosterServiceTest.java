@@ -93,23 +93,6 @@ class FixtureRosterServiceTest {
     }
 
     @Test
-    @DisplayName("명단 조회는 선수 오름차순 저장소 조회를 그대로 돌려준다")
-    void findRosterDelegatesToRepository() {
-        // given
-        List<FixtureListedPlayer> roster = List.of(FixtureListedPlayer.builder()
-                .fixtureId(FIXTURE_ID)
-                .playerId(PLAYER_ID)
-                .teamSide(MatchSide.HOME)
-                .externalTeamId(HOME_TEAM_ID)
-                .build());
-        when(fixtureListedPlayerRepository.findByFixtureIdOrderByPlayerIdAsc(FIXTURE_ID))
-                .thenReturn(roster);
-
-        // when & then
-        assertEquals(roster, service.findRoster(FIXTURE_ID));
-    }
-
-    @Test
     void findRosterDetailsIncludesPlayerIdentityAndMatchSide() {
         FixtureListedPlayer entry = FixtureListedPlayer.builder()
                 .fixtureId(FIXTURE_ID).playerId(PLAYER_ID)
@@ -128,6 +111,7 @@ class FixtureRosterServiceTest {
         assertEquals("Player", detail.playerName());
         assertEquals(MatchSide.HOME, detail.teamSide());
         assertEquals(HOME_TEAM_ID, detail.externalTeamId());
+        assertEquals(List.of(entry), service.findRoster(FIXTURE_ID));
     }
 
     @Test

@@ -42,12 +42,6 @@ class ApiFootballPlayerStatsProviderTest {
     }
 
     @Test
-    @DisplayName("현재 사용 중인 provider 식별자를 반환한다")
-    void returnsProviderKey() {
-        assertEquals("API_FOOTBALL", provider.providerKey());
-    }
-
-    @Test
     @DisplayName("선수 ID로 시즌 목록을 요청하고 정수 배열을 그대로 반환한다")
     void fetchesPlayerSeasons() {
         server.expect(once(), requestTo("/players/seasons?player=276"))
@@ -68,9 +62,10 @@ class ApiFootballPlayerStatsProviderTest {
         expectSuccessfulResponse(276L, 2024, responseWithStatistics(
                 276L,
                 2024,
-                standardStatistics(39, "Premier League", "7.400")
+                standardStatistics(39, "Premier League", "7.0336").replace("\"yellowred\": 0", "\"yellowred\": 1")
         ));
 
+        assertEquals("API_FOOTBALL", provider.providerKey());
         SeasonCompetitionStats result = provider.fetchSeasonStats(276L, 2024).getFirst();
 
         assertAll(
@@ -80,8 +75,8 @@ class ApiFootballPlayerStatsProviderTest {
                 () -> assertEquals(29, result.lineups()),
                 () -> assertEquals(27, result.goals()),
                 () -> assertEquals(5, result.assists()),
-                () -> assertEquals(7_400, result.avgRatingMilli()),
-                () -> assertEquals(1, result.redCards()),
+                () -> assertEquals(7_034, result.avgRatingMilli()),
+                () -> assertEquals(2, result.redCards()),
                 () -> assertEquals(2556, result.minutes())
         );
     }
@@ -141,33 +136,16 @@ class ApiFootballPlayerStatsProviderTest {
         assertEquals(List.of(), provider.fetchSeasonStats(276L, 2024));
     }
 
-    @Test
-    @DisplayName("출전 기록이 있는데 평균 평점 필드가 없으면 null을 보존한다")
-    void preservesMissingRatingForListingPolicy() {
-        expectSuccessfulResponse(276L, 2024, responseWithStatistics(
-                276L,
-                2024,
-                statisticsWithoutRating()
-        ));
-
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "null", "blank"})
+    void preservesMissingRatingForListingPolicy(String variant) {
+        String statistics = statisticsWithoutRating();
+        if (!variant.equals("missing")) {
+            statistics = statistics.replace("\"minutes\": 2556",
+                    "\"minutes\": 2556, \"rating\": " + (variant.equals("null") ? "null" : "\"\""));
+        }
+        expectSuccessfulResponse(276L, 2024, responseWithStatistics(276L, 2024, statistics));
         SeasonCompetitionStats result = provider.fetchSeasonStats(276L, 2024).getFirst();
-
-        assertEquals(31, result.appearances());
-        assertNull(result.avgRatingMilli());
-    }
-
-    @Test
-    @DisplayName("출전 기록이 있는데 평균 평점이 명시적 null이면 null을 보존한다")
-    void preservesExplicitNullRatingForListingPolicy() {
-        expectSuccessfulResponse(276L, 2024, responseWithStatistics(
-                276L,
-                2024,
-                statisticsWithoutRating()
-                        .replace("\"minutes\": 2556", "\"minutes\": 2556, \"rating\": null")
-        ));
-
-        SeasonCompetitionStats result = provider.fetchSeasonStats(276L, 2024).getFirst();
-
         assertEquals(31, result.appearances());
         assertNull(result.avgRatingMilli());
     }
@@ -205,6 +183,23 @@ class ApiFootballPlayerStatsProviderTest {
                 IllegalStateException.class,
                 () -> provider.fetchSeasonStats(276L, 2024)
         );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "null"})
+    @DisplayName("팀 ID가 0으로 읽히는 시즌 기록은 제외하고 정상 기록은 유지한다")
+    void skipsSeasonStatsWithZeroTeamId(String teamId) {
+        String validStatistics = standardStatistics(140, "La Liga", "7.033333");
+        String invalidStatistics = statisticsWithoutRating()
+                .replace("\"id\": 50", "\"id\": " + teamId);
+        expectSuccessfulResponse(433396L, 2024, responseWithStatistics(
+                433396L, 2024, validStatistics + "," + invalidStatistics));
+
+        List<SeasonCompetitionStats> result = provider.fetchSeasonStats(433396L, 2024);
+
+        assertEquals(1, result.size());
+        assertEquals(50L, result.getFirst().teamId());
+        assertEquals(140L, result.getFirst().leagueId());
     }
 
     private void expectSuccessfulResponse(long playerId, int season, String body) {

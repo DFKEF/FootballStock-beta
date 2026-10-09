@@ -65,7 +65,7 @@ public class ManualMatchStatProvider implements MatchStatProvider {
                 fixtureId,
                 statLine.externalPlayerId(),
                 statLine.externalTeamId(),
-                statLine.ratingMilli(),
+                statLine.ratingMilliForBot(),
                 snapshot.ratingSnapshotId(),
                 receivedAt
         ));
