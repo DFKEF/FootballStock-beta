@@ -1,12 +1,26 @@
 package com.dfkef.footballstock.user.service;
 
+import lombok.extern.slf4j.Slf4j;
 import com.dfkef.footballstock.global.common.Money;
+import com.dfkef.footballstock.global.common.MarketConfigService;
+import com.dfkef.footballstock.market.service.PortfolioValuationService;
+import com.dfkef.footballstock.user.repository.MemberRepository;
+import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
+import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import com.dfkef.footballstock.economy.domain.AccountType;
+import com.dfkef.footballstock.economy.domain.TransactionReason;
+import com.dfkef.footballstock.economy.dto.EntryLine;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.user.domain.Member;
+import com.dfkef.footballstock.user.domain.Role;
 import com.dfkef.footballstock.market.domain.MemberDailyAssetSnapshot;
 import com.dfkef.footballstock.market.repository.MemberDailyAssetSnapshotRepository;
 import com.dfkef.footballstock.user.domain.Wallet;
 import com.dfkef.footballstock.user.dto.WalletResponse;
 import com.dfkef.footballstock.user.repository.WalletRepository;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -21,21 +35,43 @@ import org.springframework.transaction.annotation.Transactional;
  * 추이는 {@code DailyAssetSnapshotService}가 매일 UTC 00:00에 쌓은 {@code MemberDailyAssetSnapshot}을 읽기만 한다.
  */
 @Service
+@Slf4j
 public class WalletService {
 
     private final WalletRepository walletRepository;
     private final MemberDailyAssetSnapshotRepository memberDailyAssetSnapshotRepository;
     private final Clock clock;
+    private final MemberRepository memberRepository;
+    private final PortfolioValuationService portfolioValuationService;
+    private final MarketConfigService marketConfigService;
+    private final AccountTransactionRepository accountTransactionRepository;
+    private final AccountTransactionService accountTransactionService;
 
     @Autowired
     public WalletService(
             WalletRepository walletRepository,
             MemberDailyAssetSnapshotRepository memberDailyAssetSnapshotRepository,
-            Clock clock
+            Clock clock,
+            MemberRepository memberRepository,
+            PortfolioValuationService portfolioValuationService,
+            MarketConfigService marketConfigService,
+            AccountTransactionRepository accountTransactionRepository,
+            AccountTransactionService accountTransactionService
     ) {
         this.walletRepository = walletRepository;
         this.memberDailyAssetSnapshotRepository = memberDailyAssetSnapshotRepository;
         this.clock = clock;
+        this.memberRepository = memberRepository;
+        this.portfolioValuationService = portfolioValuationService;
+        this.marketConfigService = marketConfigService;
+        this.accountTransactionRepository = accountTransactionRepository;
+        this.accountTransactionService = accountTransactionService;
+    }
+
+    /** 기존 자산 추이 조회 테스트용 구성. 보너스에 필요한 의존성은 {@code null}이라 이 생성자로는 보너스를 지급할 수 없다. */
+    WalletService(WalletRepository walletRepository,
+                  MemberDailyAssetSnapshotRepository memberDailyAssetSnapshotRepository, Clock clock) {
+        this(walletRepository, memberDailyAssetSnapshotRepository, clock, null, null, null, null, null);
     }
 
     /** 자산 추이 저장소 없이 만드는 생성자(같은 패키지의 테스트용). Spring은 위의 {@code @Autowired} 생성자를 쓴다. */
@@ -126,15 +162,67 @@ public class WalletService {
      * 잘못된 전략의 봇도 자본이 줄지 않아, 유저가 늘어도 시장 지분이 봇에 고정된다.
      * 봇 손실은 실제로 자본을 줄여야 D18 리더보드가 밸런싱 계기판으로 쓸모가 있다.
      * <p>
-     * TODO 6단계: ①role 검사(BOT이면 거부) → ②자격 검사 후 미충족 시
-     * {@code BONUS_NOT_ELIGIBLE} 예외 → ③충족 시
-     * {@code AccountTransactionService.record(reason=DAILY_BONUS)} 호출.
+     * 지갑 락 아래 역할·UTC 수령일·예약분을 포함한 총자산을 확인한다.
+     * 부족분 입금과 {@code DAILY_BONUS} 거래 기록은 같은 트랜잭션에서 반영한다.
+     * <p><b>흐름</b>
+     * <ol>
+     *   <li>지갑·회원 락을 잡고, 일반 회원이 아니거나 탈퇴했으면 거절한다.</li>
+     *   <li>오늘(UTC) 이미 받았으면 거절한다.</li>
+     *   <li>예약분까지 포함한 총자산이 기준선 이상이면 거절하고, 아니면 부족분을 계산한다.</li>
+     *   <li>부족분을 입금하고 보너스 계좌 → 회원 거래 기록을 남긴다.</li>
+     * </ol>
      * <p>
      * <b>호출하는 곳</b> — {@code WalletController.claimDailyBonus}({@code POST /api/wallet/bonus}).
      *
      * @param memberId 보너스를 요청한 회원 ID
      */
+    @Transactional
     public void claimDailyBonus(long memberId) {
-        throw new UnsupportedOperationException("TODO 6단계");
+        /*
+            1단계: 같은 회원의 중복 수령과 탈퇴가 지급 사이에 끼어들지 않도록 잠근다.
+                  일반 회원이 아니거나 이미 탈퇴했으면 받을 수 없다
+         */
+        Wallet wallet = walletRepository.findWithLockByMemberId(memberId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.MEMBER_NOT_FOUND));
+        Member member = memberRepository.findWithLockById(memberId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.MEMBER_NOT_FOUND));
+        if (member.getRole() != Role.USER || memberRepository.isWithdrawnWithLock(memberId)) {
+            throw new BusinessException(ErrorCode.BONUS_NOT_ELIGIBLE);
+        }
+
+        /*
+            2단계: UTC 하루 구간으로 지급 기록을 확인한다. 지갑 락이 같은 회원의 요청을 직렬화한다
+         */
+        LocalDate today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        Instant fromInclusive = today.atStartOfDay(ZoneOffset.UTC).toInstant();
+        Instant toExclusive = today.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+        if (accountTransactionRepository
+                .existsByMemberIdAndReasonAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+                        memberId, TransactionReason.DAILY_BONUS, fromInclusive, toExclusive)) {
+            throw new BusinessException(ErrorCode.BONUS_NOT_ELIGIBLE);
+        }
+
+        /*
+            3단계: 예약 자산까지 평가한 총자산이 기준선보다 작을 때만 부족분을 계산한다
+         */
+        long thresholdUnit = Money.ptToUnit(marketConfigService.getDailyBonusThresholdPt());
+        long totalAssetUnit = portfolioValuationService.totalAssetUnit(memberId);
+        if (totalAssetUnit >= thresholdUnit) {
+            throw new BusinessException(ErrorCode.BONUS_NOT_ELIGIBLE);
+        }
+
+        long bonusUnit = Math.subtractExact(thresholdUnit, totalAssetUnit);
+
+        /*
+            4단계: 지갑 입금과 발행처의 반대 기록을 함께 저장한다
+         */
+        wallet.deposit(bonusUnit);
+        accountTransactionService.record(null, List.of(
+                new EntryLine(TransactionReason.DAILY_BONUS, AccountType.BONUS_POOL,
+                        null, null, -bonusUnit, 0L),
+                new EntryLine(TransactionReason.DAILY_BONUS, AccountType.USER,
+                        member, null, bonusUnit, 0L)));
+
+        log.info("Daily bonus paid. memberId={}, bonusUnit={}, totalAssetUnit={}", memberId, bonusUnit, totalAssetUnit);
     }
 }

@@ -68,11 +68,11 @@ public class Player {
     @Column(nullable = false, length = 20)
     private String position;
 
-    /** 상장 때 관리자가 입력한 몸값(€M). 상장가를 정하는 데만 쓰고 이후 기준으로 삼지 않는다(D4). */
-    @Column(name = "market_value_eur_m", nullable = false)
-    private int marketValueEurM;
+    /** 상장 때 관리자가 입력한 몸값(€k). 상장가를 정하는 데만 쓰고 이후 기준으로 삼지 않는다(D4). */
+    @Column(name = "market_value_eur_k", nullable = false)
+    private int marketValueEurK;
 
-    /** 상장가(pt, 호가 단위) — {@code 몸값(€M) × 100} (§3.2). */
+    /** 상장가(pt, 호가 단위) — {@code floor(몸값(€k) ÷ 10)} (§3.2). */
     @Column(nullable = false)
     private long listingPrice;
 
@@ -102,6 +102,13 @@ public class Player {
     @Column(nullable = false)
     private PlayerStatus status;
 
+    /** 관리자 거래 정지 사유. 거래 재개 시 비운다. */
+    @Column(length = 255)
+    private String tradingStopReason;
+
+    /** 현재 거래 정지가 시작된 시각. 사유 보완 시 최초 시각을 유지한다. */
+    private Instant tradingStoppedAt;
+
     /** 상장 시각(주입된 Clock 기준). */
     @Column(nullable = false)
     private Instant listedAt;
@@ -120,6 +127,31 @@ public class Player {
         this.status = status;
     }
 
+    /**
+     * 거래 정지의 최초 시각과 사유를 함께 기록하고 재개 시 정지 정보를 지운다.
+     * <p>{@code ListingService.changeTradingStatus}가 선수 락 아래 호출한다.
+     *
+     * @param status 변경할 거래 상태
+     * @param reason 정지 사유. 반복 정지 요청에서 생략하면 기존 사유 유지
+     * @param now 주입된 Clock의 현재 시각
+     */
+    public void changeTradingStatus(PlayerStatus status, String reason, Instant now) {
+        // 정지: 처음 정지한 시각은 유지하고, 사유는 새로 줄 때만 바꾼다. 그 밖의 상태: 정지 정보를 지운다.
+        if (status == PlayerStatus.SUSPENDED) {
+            if (tradingStoppedAt == null) {
+                tradingStoppedAt = now;
+            }
+            if (reason != null) {
+                tradingStopReason = reason;
+            }
+        } else {
+            tradingStopReason = null;
+            tradingStoppedAt = null;
+        }
+
+        this.status = status;
+    }
+
     /** 상장 트랜잭션에서 p₀를 한 번 저장한다. */
     public void setParticipationBaselinePpm(Long participationBaselinePpm) {
         this.participationBaselinePpm = participationBaselinePpm;
@@ -129,7 +161,7 @@ public class Player {
      * 경기 일정 동기화에서 확인한 현재 소속팀과 표시용 프로필을 함께 갱신한다.
      * <p>
      * 포지션·사진은 비어 있으면 기존 값을 지킨다. 동결 값({@code es0BaselineMilli}·{@code dividendUnit})은 건드리지 않는다.
-     * <b>호출하는 곳</b> — {@code APIbasedSyncService}(선수 후보 팀과 향후 경기를 대조해 현재 팀을 확정했을 때).
+     * <b>호출하는 곳</b> — {@code APIbasedSyncService}(현재 지원 정규리그와 확인된 구단 관계로 소속을 확정했을 때).
      */
     public void updateCurrentProfile(long externalTeamId, String team, String position, String photoUrl) {
         this.externalTeamId = externalTeamId;
@@ -145,7 +177,7 @@ public class Player {
     @Builder
     private Player(Long externalPlayerId, Long externalTeamId, String name, String photoUrl,
                    String team, String position,
-                   int marketValueEurM, long listingPrice, long totalShares,
+                   int marketValueEurK, long listingPrice, long totalShares,
                    long es0BaselineMilli, long dividendUnit,
                    BotIntensity botIntensity, PlayerStatus status, Instant listedAt) {
         this.externalPlayerId = externalPlayerId;
@@ -154,7 +186,7 @@ public class Player {
         this.photoUrl = photoUrl;
         this.team = team;
         this.position = position;
-        this.marketValueEurM = marketValueEurM;
+        this.marketValueEurK = marketValueEurK;
         this.listingPrice = listingPrice;
         this.totalShares = totalShares;
         this.es0BaselineMilli = es0BaselineMilli;

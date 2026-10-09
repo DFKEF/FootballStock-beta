@@ -42,16 +42,7 @@ public class ManualProvider implements MatchEventProvider {
         }
 
         // provider와 경기 번호는 요청 본문을 믿지 않고 이 경로가 강제한다.
-        eventIngestService.ingest(new NormalizedEvent(
-                providerKey(),
-                event.externalEventId(),
-                fixtureId,
-                event.externalPlayerId(),
-                event.externalTeamId(),
-                event.playerName(),
-                event.eventType(),
-                event.minute(),
-                event.supersedesExternalEventId()));
+        eventIngestService.ingest(event.forFixture(providerKey(), fixtureId));
         log.info("Manual fixture event submitted: fixtureId={}, externalEventId={}, eventType={}",
                 fixtureId, event.externalEventId(), event.eventType());
     }
@@ -69,16 +60,7 @@ public class ManualProvider implements MatchEventProvider {
         }
 
         // provider와 선수 번호를 강제하고 경기·팀 정보는 뉴스에 남기지 않는다.
-        eventIngestService.ingest(new NormalizedEvent(
-                providerKey(),
-                event.externalEventId(),
-                null,
-                externalPlayerId,
-                null,
-                event.playerName(),
-                event.eventType(),
-                null,
-                event.supersedesExternalEventId()));
+        eventIngestService.ingest(event.forPlayerNews(providerKey(), externalPlayerId));
         log.info("Manual news submitted: externalPlayerId={}, externalEventId={}, eventType={}",
                 externalPlayerId, event.externalEventId(), event.eventType());
     }

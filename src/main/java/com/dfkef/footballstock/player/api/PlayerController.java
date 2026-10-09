@@ -3,6 +3,7 @@ package com.dfkef.footballstock.player.api;
 import com.dfkef.footballstock.player.dto.PlayerDividendResponse;
 import com.dfkef.footballstock.player.dto.PlayerResponse;
 import com.dfkef.footballstock.player.service.PlayerService;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -27,6 +28,13 @@ import org.springframework.web.bind.annotation.RestController;
 public class PlayerController {
 
     private final PlayerService playerService;
+
+    /** 상장 선수들의 현재 소속 정규리그를 중복 없이 조회한다. 미확인 리그는 제외한다. */
+    @GetMapping("/leagues")
+    @Operation(summary = "상장 선수 소속 리그 조회", description = "거래정지 선수를 포함한 현재 소속 리그의 번호·이름을 중복 없이 이름순으로 반환합니다.")
+    public List<PlayerResponse.League> getLeagues() {
+        return playerService.getLeagues();
+    }
 
         /**
      * 상장 선수 목록을 포지션·대회·팀으로 필터링하고 화면 지표로 정렬해 조회한다.

@@ -1,6 +1,6 @@
 package com.dfkef.footballstock.feed.provider;
 
-import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.feed.domain.EventType;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.dto.AdminReplayResponse;
@@ -43,7 +43,7 @@ import tools.jackson.databind.JsonNode;
  * 한 파일에서 이 클래스가 재생에 쓰는 블록은 셋이다.
  * <ul>
  *   <li>{@code events} — 적힌 경기 분이 되면 {@link EventIngestService#ingest}로 저장한다
- *   <li>{@code ratingSnapshots} — 적힌 경기 분이 되면 {@link BotContextFactory#updateRating}으로
+ *   <li>{@code ratingSnapshots} — 적힌 경기 분이 되면 {@link BotInputLifecycle#updateRating}으로
  *       봇에게 평점을 공급한다
  *   <li>{@code stats} — 이벤트·평점이 모두 끝나면 {@link StatIngestService#ingest}로 최종 스탯을 저장한다
  * </ul>
@@ -75,7 +75,7 @@ public class ReplayProvider implements MatchEventProvider {
     private final EventIngestService eventIngestService;            // 이벤트 저장과 FT 처리
     private final StatIngestService statIngestService;              // 두 큐가 끝난 뒤 최종 스탯 저장
     private final ReplayMatchStatProvider replayMatchStatProvider;  // stats·ratingSnapshots 블록 읽기
-    private final BotContextFactory botContextFactory;              // 봇에게 평점 공급, FT 뒤 평점 메모리 정리 예약
+    private final BotInputLifecycle botInputLifecycle;              // 봇에게 평점 공급, FT 뒤 평점 메모리 정리 예약
     private final ReplayFixtureFileReader fixtureFileReader;        // events 블록이 든 보관 픽스처 JSON 읽기
     private final Clock clock;                                      // 재생 시작·경과·수신 시각의 기준 (테스트는 고정 시계)
 
@@ -284,7 +284,7 @@ public class ReplayProvider implements MatchEventProvider {
 
                 // 스냅샷 한 장의 선수 평점은 같은 수신 시각으로 넣는다 — 봇의 반응 지연은 이 시각부터 센다.
                 Instant receivedAt = clock.instant();
-                ratingSnapshot.statLineList().forEach(statLine -> botContextFactory.updateRating(
+                ratingSnapshot.statLineList().forEach(statLine -> botInputLifecycle.updateRating(
                         fixtureId,
                         statLine.externalPlayerId(),
                         statLine.externalTeamId(),
@@ -323,7 +323,7 @@ public class ReplayProvider implements MatchEventProvider {
                 }
                 // FT 처리는 경기를 FINISHED로 바꾸고 보유량 스냅샷을 만든다. 배당 지급은 정정 유예 뒤 정산이 맡는다.
                 eventIngestService.onFullTime(fixtureId);
-                botContextFactory.markFixtureClosing(fixtureId, clock.instant());
+                botInputLifecycle.markFixtureClosing(fixtureId, clock.instant());
                 runningReplayMap.remove(fixtureId);
                 log.info("Replay finished. fixtureId={}", fixtureId);
             }

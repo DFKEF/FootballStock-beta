@@ -9,7 +9,7 @@ import com.dfkef.footballstock.user.domain.Member;
  * 거래 기록 한 줄의 명세 — {@code AccountTransactionService.record}에 넘기는 입력.
  * <p>
  * <b>만드는 곳</b> — 돈·주식을 옮기는 서비스: {@code TradeSettler}(체결), {@code DividendService}(배당),
- * {@code AuthService}(가입 시드), {@code ListingService}(주식 발행), {@code BotProvisioningService}(봇 주식·현금).
+ * {@code AuthService}(가입 시드), {@code ListingService}(주식 발행), {@code BotSetupService}(봇 주식·현금).
  * 한 번의 {@code record} 호출에 넘긴 줄들이 한 사건(같은 groupId)이 되고, 그 줄들의 현금 합·주식 합은 각각 0이어야 한다.
  * <p>
  * {@code reason}이 묶음이 아니라 줄에 있는 이유: 체결 한 건 안에 TRADE 줄과 FEE 줄이 섞이기 때문이다.

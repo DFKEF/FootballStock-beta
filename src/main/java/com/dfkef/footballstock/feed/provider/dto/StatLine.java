@@ -13,7 +13,7 @@ import com.dfkef.footballstock.player.domain.MatchSide;
  * <p>
  * <b>만드는 곳</b> — {@code ApiFootballMatchStatProvider.normalize}, {@code ReplayMatchStatProvider}(JSON {@code stats}·{@code ratingSnapshots}),
  * 관리자 스탯 요청 본문({@code ManualStatSnapshot}).
- * <b>쓰는 곳</b> — {@code StatIngestService.ingest}(배당 입력 저장)와 {@code BotContextFactory.updateRating}(봇 평점 메모리).
+ * <b>쓰는 곳</b> — {@code StatIngestService.ingest}(배당 입력 저장)와 {@code BotInputLifecycle.updateRating}(봇 평점 메모리).
  * 같은 목록이 두 곳에 함께 흐른다.
  *
  * @param externalPlayerId provider 쪽 선수 번호 (API-Football {@code player.id})

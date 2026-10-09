@@ -43,6 +43,10 @@ jwt:
   refresh-expiration-seconds: ${JWT_REFRESH_EXPIRATION_SECONDS:1209600}
 
 file:
-  # 실제 이미지 저장소와 공개 URL은 아직 정하지 않았다.
-  profile-img: /unknown
-  config-file: /unknown
+  storage:
+    type: ${FILE_STORAGE_TYPE:LOCAL}
+    local-directory: ${FILE_STORAGE_DIRECTORY:./uploads}
+    bucket: ${FILE_STORAGE_BUCKET:}
+  profile-image:
+    public-base-url: ${PROFILE_IMAGE_PUBLIC_BASE_URL:http://localhost:8080}
+  config-file: /file/config

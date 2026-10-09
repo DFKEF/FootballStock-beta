@@ -35,7 +35,8 @@ import tools.jackson.databind.JsonNode;
  *
  * <p><strong>호출하는 곳</strong></p>
  * <ul>
- *     <li>{@code fetchCandidateTeams}·{@code fetchUpcomingByTeam}: {@code APIbasedSyncService.synchronize}(자정·기동·30분 재시도·30분 전 사전 확인)</li>
+ *     <li>{@code fetchCandidateTeams}: {@code ApiFootballListingDataProvider.fetchClubTeams}(상장 프로필·소속 동기화)</li>
+ *     <li>{@code fetchUpcomingByTeam}: {@code APIbasedSyncService.synchronize}(자정·기동·30분 재시도·30분 전 사전 확인)</li>
  *     <li>{@code fetchByIds}: {@code LiveEventPollingScheduler.pollLiveFixtures}, {@code FixtureSettlementService.finalCheck},
  *         {@code APIbasedSyncService.registerFixture}(관리자 API 경기 등록)</li>
  *     <li>{@code isRetryable}: {@code ApiFootballFixtureOddsProvider}(odds 조회 오류 분류)</li>
@@ -72,6 +73,9 @@ public class ApiFootballFixtureProvider {
 
         // 저장된 외부 선수 번호가 API에서 사라졌다면 후속 조사가 가능하도록 기록한다.
         JsonNode squadListNode = responseBody.path("response");
+        if (!squadListNode.isArray()) {
+            throw new IllegalStateException("API-Football player squad response is missing. playerId=" + externalPlayerId);
+        }
         if (squadListNode.isEmpty()) {
             log.warn("API-Football player squad not found. externalPlayerId={}",
                     externalPlayerId);

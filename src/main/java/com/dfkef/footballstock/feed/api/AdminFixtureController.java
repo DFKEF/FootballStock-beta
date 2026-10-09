@@ -44,6 +44,14 @@ public class AdminFixtureController {
     private final FixtureSettlementService fixtureSettlementService;
     private final FixtureRosterService fixtureRosterService;
     private final FixtureRepository fixtureRepository;
+    private final com.dfkef.footballstock.economy.service.DividendService dividendService;
+
+    /** 현재 저장된 스탯 기준 주당 배당을 지급 없이 미리 조회한다. */
+    @GetMapping("/{fixtureId}/dividend-preview")
+    @Operation(summary = "경기 배당 미리보기")
+    public List<AdminFixtureResponse.DividendPreviewPlayer> getDividendPreview(@PathVariable long fixtureId) {
+        return dividendService.getFixtureDividendPreview(fixtureId);
+    }
 
     /** 모든 경기를 킥오프 시각과 내부 ID 순으로 조회한다. */
     @GetMapping

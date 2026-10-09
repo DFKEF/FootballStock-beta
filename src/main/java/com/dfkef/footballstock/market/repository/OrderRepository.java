@@ -21,6 +21,11 @@ import org.springframework.data.jpa.repository.Query;
  */
 public interface OrderRepository extends JpaRepository<Order, Long> {
 
+    /** 탈퇴 정리 전에 잠글 활성 주문의 종목을 ID 순으로 조회한다. 호출: {@code AuthService.withdraw}(락 전 대상 수집, 락 뒤 재확인). */
+    @Query("select distinct orderEntry.player.id from Order orderEntry where orderEntry.member.id = :memberId "
+            + "and orderEntry.status in :statuses order by orderEntry.player.id")
+    List<Long> findActivePlayerIds(long memberId, List<OrderStatus> statuses);
+
     /**
      * 회원이 접수한 모든 주문을 최근 생성 순으로 조회한다.
      * <p>
@@ -29,7 +34,7 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
      * @param memberId 조회할 회원 ID
      * @return 상태와 관계없이 생성 시각 내림차순으로 정렬된 주문 목록
      */
-    @EntityGraph(attributePaths = "player")
+    @EntityGraph(attributePaths = {"player", "member"})
     List<Order> findByMemberIdOrderByCreatedAtDesc(Long memberId);
 
     /**
@@ -41,18 +46,18 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
      * @param statusList 조회할 주문 상태 목록
      * @return 지정한 상태에 해당하는 주문 목록
      */
-    @EntityGraph(attributePaths = "player")
+    @EntityGraph(attributePaths = {"player", "member"})
     List<Order> findByMemberIdAndStatusInOrderByCreatedAtDesc(
             Long memberId,
             List<OrderStatus> statusList
     );
 
     /** 선수 정보와 함께 주문 한 건을 조회한다. 호출: {@code OrderService.getOrderById}(관리자 단건 조회). */
-    @Query("select o from Order o join fetch o.player where o.id = :orderId")
+    @Query("select o from Order o join fetch o.player join fetch o.member where o.id = :orderId")
     Optional<Order> findWithPlayerById(Long orderId);
 
     /** 관리자 주문 목록에 표시할 선수 정보를 포함해 최근 주문부터 조회한다. 호출: {@code OrderService.getAllOrders}. */
-    @EntityGraph(attributePaths = "player")
+    @EntityGraph(attributePaths = {"player", "member"})
     @Query("select o from Order o order by o.createdAt desc, o.id desc")
     List<Order> findAllWithPlayerOrderByCreatedAtDesc();
 
@@ -114,6 +119,18 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     Optional<Order> findWithLockById(Long orderId);
 
     /**
+     * 선택한 주문을 회원·생성 시각·ID 순으로 잠근다.
+     * OrderService.cancelOrders가 선수 락을 먼저 잡고 소유자·종목을 검증한다.
+     * 종료 주문도 조회해 누락과 구분하며, 예약 해제는 활성 잔량에만 적용한다.
+     *
+     * @param orderIds 취소 요청에 포함된 주문 ID
+     * @return 회원·생성 시각·ID 오름차순의 잠긴 주문
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from Order o where o.id in :orderIds order by o.member.id asc, o.createdAt asc, o.id asc")
+    List<Order> findWithLockByIdInOrderByMemberIdAscCreatedAtAscIdAsc(List<Long> orderIds);
+
+    /**
      * 봇 한 명이 담당 선수에 낸 활성 주문을 생성 시각·ID 순으로 모두 잠근다.
      * 호출부는 먼저 같은 선수 행을 잠가 매칭·취소와의 순서를 직렬화한다.
      * <p>
@@ -134,7 +151,7 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     /**
      * 같은 선수에 걸린 모든 봇 활성 주문을 회원·생성 시각·ID 순으로 잠근다.
      * <p>
-     * {@code OrderService.cancelActiveBotOrders}가 종목 단위로 봇 주문을 정리할 때 사용한다.
+     * {@code BotOrderService.cancelActiveBotOrders}가 종목 단위로 봇 주문을 정리할 때 사용한다.
      * 회원 ID 순서를 먼저 고정해 이후 지갑·보유 행도 같은 순서로 잠글 수 있게 한다.
      * <p>
      * {@code cancelActiveBotOrders}는 관리자가 종목 봇 강도를 바꿀 때 {@code ListingService.changeBotIntensity}가 부른다.
@@ -200,16 +217,16 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     );
 
     /**
-     * TTL이 지난 봇 활성 주문의 회원·선수 조합을 중복 없이 조회한다 (§7.1b 주문 위생).
+     * 만료 미관리 주문 또는 OFF·은퇴 봇 잔량의 회원·선수 조합을 중복 없이 조회한다 (§7.1b 주문 위생).
      * <p>
      * 주문 행이 아니라 조합을 돌려주는 이유는 취소가 조합 단위로
-     * {@code OrderService.cancelActiveOrders}에서 한 트랜잭션에 처리되기 때문이다.
-     * {@code NEW}, {@code PARTIALLY_FILLED} 상태이면서 기준 시각보다 먼저 생성된 주문만
-     * 포함하며, 취소 순서를 재현할 수 있도록 회원·선수 ID 오름차순으로 정렬한다.
+     * {@code BotOrderService.cancelExpiredBotOrders}에서 한 트랜잭션에 재검증하기 때문이다.
+     * {@code NEW}, {@code PARTIALLY_FILLED} 중 OFF·은퇴 주문은 나이와 무관하게,
+     * 나머지는 기준 시각 이전 미관리 주문만 포함하며 회원·선수 ID 오름차순으로 정렬한다.
      * <p>
-     * 수량 기반 MM의 지속 호가와 Value 회차 주문은 TTL로 걷지 않는다 — MM은 정합화가, 회차 주문은 회차 규칙이 관리한다.
+     * 활성 모멘텀·패닉과 연결 관리 주문, 수량 기반 MM 지속 호가·Value 회차 주문은 TTL로 걷지 않는다.
      * <p>
-     * <b>호출하는 곳</b> — {@code BotOrderTtlSweeper.tick}(10초마다).
+     * <b>호출하는 곳</b> — {@code BotOrderCleanupScheduler.tick}(10초마다).
      *
      * @param createdBefore 이 시각보다 먼저 접수된 주문만 TTL 만료로 판단
      * @return 회원·선수 ID 오름차순으로 정렬된 취소 대상 조합
@@ -221,7 +238,14 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
             where o.member.role = com.dfkef.footballstock.user.domain.Role.BOT
               and o.status in (com.dfkef.footballstock.market.domain.OrderStatus.NEW,
                                com.dfkef.footballstock.market.domain.OrderStatus.PARTIALLY_FILLED)
-              and o.createdAt < :createdBefore
+              and (o.player.botIntensity = com.dfkef.footballstock.player.domain.BotIntensity.OFF
+                   or exists (select bot.botId from BotConfig bot where bot.botId = o.member.id
+                              and bot.status = com.dfkef.footballstock.bot.domain.BotLifecycleStatus.RETIRED)
+                   or (o.createdAt < :createdBefore
+                       and not exists (select signal.id from BotOrderSignal signal where signal.orderId = o.id)
+                       and not exists (select bot.botId from BotConfig bot where bot.botId = o.member.id
+                                       and bot.strategy in (com.dfkef.footballstock.bot.domain.BotStrategyType.MOMENTUM,
+                                                        com.dfkef.footballstock.bot.domain.BotStrategyType.PANIC))
               and not exists (
                   select link.orderId from ValueTradingCycleOrder link
                   where link.orderId = o.id
@@ -229,7 +253,7 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
               and not exists (
                   select state.playerId from MarketMakerState state
                   where state.marketMakerId = o.member.id
-              )
+              )))
             order by o.member.id asc, o.player.id asc
             """)
     List<BotOrderOwner> findExpiredBotOrderOwners(Instant createdBefore);
@@ -262,6 +286,30 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
             nativeQuery = true
     )
     Optional<Long> findBestPriceExcludingMember(Long playerId, String side, Long excludedMemberId);
+
+    /**
+     * 신규 봇 주문의 유효 한도 안에 있는 실제 반대 호가별 잔량을 모두 조회한다.
+     * 본인 주문과 잔량 없는 주문을 제외하며, 호출부는 같은 선수 행을 먼저 잠근다.
+     * SELL은 낮은 가격, BUY는 높은 가격부터 반환하고 가격 단계 수를 제한하지 않는다.
+     * 호출: {@code BotOrderService.prepareNewSignals}, {@code ValueTradingCycleService.submit}.
+     */
+    @Query(value = """
+            SELECT o.side, o.price, SUM(o.remaining_quantity) AS quantity
+            FROM orders o
+            WHERE o.player_id = :playerId
+              AND o.member_id <> :memberId
+              AND o.side = :counterSide
+              AND o.is_open = 1
+              AND o.remaining_quantity > 0
+              AND ((:counterSide = 'SELL' AND o.price <= :limitPt)
+                   OR (:counterSide = 'BUY' AND o.price >= :limitPt))
+            GROUP BY o.side, o.price
+            ORDER BY
+                CASE WHEN :counterSide = 'SELL' THEN o.price END ASC,
+                CASE WHEN :counterSide = 'BUY' THEN o.price END DESC
+            """, nativeQuery = true)
+    List<OrderBookLevel> findOppositePriceLevels(
+            Long playerId, Long memberId, String counterSide, long limitPt);
 
     /**
      * 선수 한 명의 매수·매도 상위 N개 가격 단계를 함께 조회한다 (§9.1).

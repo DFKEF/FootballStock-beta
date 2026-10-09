@@ -1,10 +1,9 @@
 package com.dfkef.footballstock.bot.strategy;
 
 import com.dfkef.footballstock.bot.dto.BotContext;
-import com.dfkef.footballstock.bot.dto.OrderIntent;
+import com.dfkef.footballstock.bot.dto.BotDecisionData.Decision;
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.dto.ValueForecastData.Forecast;
-import java.util.List;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -46,15 +45,16 @@ public interface BotStrategy {
     /**
      * 현재 시장 상황을 보고 주문 의도를 결정한다.
      * <p>
-     * <b>호출하는 곳</b> — {@code BotEngine.tick}({@code bot_config.strategy} 문자열로 고른 구현).
+     * <b>호출하는 곳</b> — {@code BotEngine.tick}이 고른 구현을 사용한다.
+     * 모멘텀·패닉은 {@code BotOrderService.evaluateBotDecision}의 선수 락 안에서 평가한다.
      *
      * @param ctx 이 봇에게 지연 필터를 통과해 보이는 시장 스냅샷 (D31)
-     * @return 제출할 주문 의도 목록 (없으면 빈 리스트)
+     * @return 신규 주문과 명시적으로 취소할 기존 주문을 구분한 판단. 빈 신규 목록은 기존 주문을 유지한다
      */
-    List<OrderIntent> evaluate(BotContext ctx);
+    Decision evaluate(BotContext ctx);
 
     /**
-     * 지속 주문을 유지하는 전략인지 판단한다. 일반 전략은 기존 취소·의도 제출 흐름을 쓴다.
+     * MM·Value의 기존 지속 주문 관리 경로인지 판단한다. 모멘텀·패닉의 Decision 경로와 별개다.
      * <p>
      * 참이면 {@code BotEngine}은 이 봇의 주문을 틱마다 취소하지 않고 {@link #manageOrders}만 부른다.
      * MM은 종목에 가격표 상태가 있을 때, Value는 이번 틱 전망이 있을 때 참을 돌려준다.

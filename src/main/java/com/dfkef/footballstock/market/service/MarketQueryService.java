@@ -4,6 +4,11 @@ import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.dto.OrderbookResponse;
 import com.dfkef.footballstock.market.dto.TradeResponse;
+import com.dfkef.footballstock.market.dto.AdminTradeResponse;
+import com.dfkef.footballstock.market.domain.Trade;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.OrderRepository.OrderBookLevel;
 import com.dfkef.footballstock.market.repository.TradeRepository;
@@ -42,6 +47,52 @@ public class MarketQueryService {
     private final TradeRepository tradeRepository;
     private final MarketConfigService marketConfigService;
     private final Clock clock;
+
+    /**
+     * 관리자 필터를 적용한 체결 페이지를 ID 최신순으로 조회한다.
+     * 참여 회원은 매수자 또는 매도자 어느 쪽이든 포함된다. 시각 범위는 시작 포함·종료 미포함이며
+     * 한쪽 경계만 지정할 수 있다. 페이지는 0부터 시작하고 크기는 1~100이다.
+     * <p><b>호출하는 곳</b>: {@code MarketQueryController.getTrades}({@code GET /api/admin/trades}).
+     *
+     * @param playerId 종목 조건, 없으면 null
+     * @param memberId 참여 회원 조건, 없으면 null
+     * @param from 포함할 시작 시각
+     * @param to 제외할 종료 시각
+     * @param page 0 기반 페이지
+     * @param size 페이지 크기
+     * @return 체결 정보와 전체 건수
+     */
+    @Transactional(readOnly = true)
+    public AdminTradeResponse.Trades getAdminTrades(
+            Long playerId, Long memberId, Instant from, Instant to, int page, int size) {
+        /*
+            1단계: 페이지·시각 범위를 검증하고 DB에서 필터링과 정렬을 끝낸다
+         */
+        if (page < 0 || size < 1 || size > 100 || (from != null && to != null && !from.isBefore(to))) {
+            throw new IllegalArgumentException("invalid page, size or time range");
+        }
+
+        PageRequest pageRequest = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "id"));
+        Page<Trade> tradePage = tradeRepository.findAdminTrades(playerId, memberId, from, to, pageRequest);
+
+        /*
+            2단계: ORM 값을 현재 스레드에서 읽은 뒤 불변 응답으로 만든다
+         */
+        List<AdminTradeResponse.Trade> content = tradePage.getContent().stream()
+                .map(trade -> new AdminTradeResponse.Trade(
+                        trade.getId(),
+                        trade.getPlayerId(),
+                        trade.getBuyOrderId(),
+                        trade.getSellOrderId(),
+                        trade.getBuyerId(),
+                        trade.getSellerId(),
+                        trade.getPrice(),
+                        trade.getQuantity(),
+                        trade.getExecutedAt()))
+                .toList();
+
+        return new AdminTradeResponse.Trades(content, page, size, tradePage.getTotalElements(), tradePage.getTotalPages());
+    }
 
     /** UTC 오늘의 선수별 체결 수량을 조회한다. */
     @Transactional(readOnly = true)

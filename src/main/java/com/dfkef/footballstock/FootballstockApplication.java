@@ -10,7 +10,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * <b>{@code @EnableScheduling}이 켜는 것</b> — 아래 {@code @Scheduled} 메서드는 Java 코드 어디에서도 직접 부르지 않는다.
  * 이 설정 덕분에 Spring이 시간에 맞춰 호출한다.
  * <ul>
- *   <li>봇: {@code BotEngine.tick}(5초), {@code BotOrderTtlSweeper}(10초)
+ *   <li>봇: {@code BotEngine.tick}(5초), {@code BotOrderCleanupScheduler}(10초)
  *   <li>경기: {@code ReplayProvider.tick}(1초), {@code LiveEventPollingScheduler.pollLiveFixtures}(설정한 주기),
  *       {@code APIbasedSyncService}(매일 UTC 00:00 일정 동기화, 실패분 30분 뒤 재시도),
  *       {@code FixtureSettlementScheduler}(1분마다 정산 대상 확인)

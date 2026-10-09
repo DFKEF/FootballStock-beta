@@ -11,7 +11,7 @@ package com.dfkef.footballstock.player.provider.dto;
  * 반환하고, 실패 여부는 상장 경로가 아래 순서로 정한다.
  * <ol>
  *   <li>{@code team.national}이 참이면 국가대표 조각이므로 제외
- *   <li>{@code competition_classification}이 {@code EXCLUDED_FROM_ES0}면 제외
+ *   <li>미분류 대회는 경고 후 제외하고, {@code competition_classification}이 {@code EXCLUDED_FROM_ES0}면 제외
  *   <li>남은 <b>포함 대회</b>에서 출전 수가 1 이상인데 평점이 {@code null}이면 상장 실패
  * </ol>
  * 이 순서가 뒤집히면 제외될 조각의 결측이 상장을 막는다 — 케인 2023/24 토트넘

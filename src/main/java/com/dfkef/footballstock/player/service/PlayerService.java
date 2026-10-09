@@ -13,6 +13,8 @@ import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.Team;
+import com.dfkef.footballstock.player.domain.Competition;
+import com.dfkef.footballstock.player.repository.CompetitionRepository;
 import com.dfkef.footballstock.player.dto.PlayerDividendResponse;
 import com.dfkef.footballstock.player.dto.PlayerResponse;
 import com.dfkef.footballstock.player.dto.AdminPlayerResponse;
@@ -24,6 +26,8 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Objects;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,12 +59,13 @@ public class PlayerService {
     private final DividendPayoutRepository dividendPayoutRepository;
     private final FixtureRepository fixtureRepository;
     private final TeamRepository teamRepository;
+    private final CompetitionRepository competitionRepository;
     private final MarketConfigService marketConfigService;
     private final Clock clock;
 
     /** 선수와 최근 체결가만 사용하는 기본 조회 구성을 만든다(같은 패키지의 테스트용). 봉·배당·설정 저장소 없이 만들며, 전일 종가는 상장가로 대신한다. */
     PlayerService(PlayerRepository playerRepository, TradeRepository tradeRepository) {
-        this(playerRepository, tradeRepository, null, null, null, null, null, Clock.systemUTC());
+        this(playerRepository, tradeRepository, null, null, null, null, null, null, Clock.systemUTC());
     }
 
     @Autowired
@@ -71,6 +76,7 @@ public class PlayerService {
             DividendPayoutRepository dividendPayoutRepository,
             FixtureRepository fixtureRepository,
             TeamRepository teamRepository,
+            CompetitionRepository competitionRepository,
             MarketConfigService marketConfigService,
             Clock clock
     ) {
@@ -80,6 +86,7 @@ public class PlayerService {
         this.dividendPayoutRepository = dividendPayoutRepository;
         this.fixtureRepository = fixtureRepository;
         this.teamRepository = teamRepository;
+        this.competitionRepository = competitionRepository;
         this.marketConfigService = marketConfigService;
         this.clock = clock;
     }
@@ -95,6 +102,15 @@ public class PlayerService {
     @Transactional(readOnly = true)
     public List<PlayerResponse> getPlayers() {
         return loadPlayerResponseList(playerRepository.findAll());
+    }
+
+    /** 현재 소속팀에 리그가 확인된 상장·거래정지 선수의 리그 목록. DB 조회만 수행한다. 호출: {@code PlayerController.getLeagues}({@code GET /api/players/leagues}). */
+    @Transactional(readOnly = true)
+    public List<PlayerResponse.League> getLeagues() {
+        return competitionRepository.findCurrentLeagues().stream()
+                .map(competition -> new PlayerResponse.League(
+                        competition.getApiFootballLeagueId(), competition.getName()))
+                .toList();
     }
 
     /** 관리자 목록용 선수 기본 정보와 봇 강도를 조회한다. */
@@ -169,7 +185,8 @@ public class PlayerService {
                 .getOrDefault(playerId, player.getListingPrice());
 
         String teamLogoUrl = teamLogoUrlMap(List.of(player)).get(playerId);
-        return PlayerResponse.toResponse(player, currentPrice, previousClosePrice, teamLogoUrl);
+        PlayerResponse.League league = currentLeagueMap(List.of(player)).get(playerId);
+        return PlayerResponse.toResponse(player, currentPrice, previousClosePrice, teamLogoUrl, league);
     }
 
     /**
@@ -252,6 +269,52 @@ public class PlayerService {
         return page(responseList, pageable);
     }
 
+    /**
+     * 외부 팀 번호로 현재 리그를 일괄 조회해 선수별 응답 자료를 만든다.
+     * 이름만 같은 팀이나 과거 경기 대회를 소속 리그로 대신하지 않는다.
+     * <p>테스트용 생성자처럼 저장소가 없거나, 팀·리그가 확인되지 않은 선수는 Map에 넣지 않는다(응답에서 {@code null}).
+     * 호출: {@link #getPlayer}(단건), {@code loadPlayerResponseList}(목록).
+     */
+    private Map<Long, PlayerResponse.League> currentLeagueMap(List<Player> playerList) {
+        if (teamRepository == null || competitionRepository == null || playerList.isEmpty()) {
+            return Map.of();
+        }
+
+        // 현재 소속팀과 그 팀의 확인된 리그 번호를 한 번에 읽는다.
+        List<Long> teamIdList = playerList.stream()
+                .map(Player::getExternalTeamId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (teamIdList.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, Long> leagueIdByTeam = teamRepository.findAllById(teamIdList).stream()
+                .filter(team -> team.getCurrentLeagueId() != null)
+                .collect(Collectors.toMap(Team::getApiFootballTeamId, Team::getCurrentLeagueId));
+        List<Long> leagueIdList = leagueIdByTeam.values().stream().distinct().toList();
+        if (leagueIdList.isEmpty()) {
+            return Map.of();
+        }
+
+        // 대회 이름은 카탈로그에서 읽어 번호와 함께 반환한다.
+        Map<Long, PlayerResponse.League> leagueById = competitionRepository.findAllById(leagueIdList).stream()
+                .collect(Collectors.toMap(Competition::getApiFootballLeagueId,
+                        competition -> new PlayerResponse.League(
+                                competition.getApiFootballLeagueId(), competition.getName())));
+
+        // 선수 → 팀 → 리그 순으로 이어 붙인다.
+        Map<Long, PlayerResponse.League> leagueByPlayer = new HashMap<>();
+        for (Player player : playerList) {
+            PlayerResponse.League league = leagueById.get(leagueIdByTeam.get(player.getExternalTeamId()));
+            if (league != null) {
+                leagueByPlayer.put(player.getId(), league);
+            }
+        }
+
+        return leagueByPlayer;
+    }
+
     /** 선수 목록의 현재가·전일 종가를 IN 조회 두 번으로 한꺼번에 읽어 응답 목록을 만든다(선수마다 조회하지 않는다). */
     private List<PlayerResponse> loadPlayerResponseList(List<Player> playerList) {
         // 조회 대상이 없으면 IN 절용 ID 목록도 만들지 않는다.
@@ -267,6 +330,7 @@ public class PlayerService {
                 .collect(Collectors.toMap(Trade::getPlayerId, Trade::getPrice));
         Map<Long, Long> previousClosePriceMap = latestDailyCloseMap(playerIdList);
         Map<Long, String> teamLogoUrlMap = teamLogoUrlMap(playerList);
+        Map<Long, PlayerResponse.League> currentLeagueMap = currentLeagueMap(playerList);
 
         return playerList.stream()
                 .map(player -> {
@@ -276,7 +340,7 @@ public class PlayerService {
                             player.getId(), player.getListingPrice());
                     return PlayerResponse.toResponse(
                             player, currentPrice, previousClosePrice,
-                            teamLogoUrlMap.get(player.getId()));
+                            teamLogoUrlMap.get(player.getId()), currentLeagueMap.get(player.getId()));
                 })
                 .toList();
     }
@@ -424,7 +488,11 @@ public class PlayerService {
                 history.getKickoffAt(),
                 history.getStatScoreMilli(),
                 history.getPerShareAmountUnit(),
-                history.getSettledAt());
+                history.getSettledAt(),
+                history.getMinutes(),
+                history.getGoals(),
+                history.getAssists(),
+                history.getRedCards());
     }
 
     /** 빈 문자열 필터는 {@code null}(조건 끔)로 바꾸고, 값이 있으면 앞뒤 공백을 뗀다. */

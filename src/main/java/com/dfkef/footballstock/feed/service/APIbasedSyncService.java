@@ -21,14 +21,18 @@ import com.dfkef.footballstock.player.domain.CompetitionClassification;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerStatus;
+import com.dfkef.footballstock.player.domain.Team;
+import com.dfkef.footballstock.player.repository.TeamRepository;
+import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
 import com.dfkef.footballstock.player.repository.CompetitionClassificationRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
+import com.dfkef.footballstock.player.provider.ApiFootballListingDataProvider;
+import com.dfkef.footballstock.player.provider.dto.ListingData.CurrentClubSnapshot;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -67,7 +71,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p><strong>호출하는 곳</strong></p>
  * <ul>
  *     <li>스케줄: {@code syncUpcomingAtMidnight}(UTC 0시), {@code syncUpcomingOnApplicationReady}(기동 완료), {@code retryPendingPlayers}(30분)</li>
- *     <li>{@code recheckFixture}: {@link FixturePreflightScheduler}(킥오프 30분 전 단발 작업)</li>
+ *     <li>{@code recheckFixture}: {@link FixtureRecheckScheduler}(킥오프 30분 전 단발 작업)</li>
  *     <li>{@code registerFixture(ApiFootballFixtureRegisterRequest)}: {@code AdminFixtureController}({@code POST /api/admin/fixtures/register/api})</li>
  *     <li>{@code fetchAndSnapshotOdds(long)}: {@link LiveEventPollingScheduler}(FT인데 odds가 없을 때)</li>
  *     <li>{@code isRequestLimitPaused}·{@code pauseForRequestLimit}: {@link LiveEventPollingScheduler}, {@link FixtureSettlementService}</li>
@@ -90,9 +94,11 @@ public class APIbasedSyncService implements FixtureSyncService {
     private final FixtureRepository fixtureRepository;
     private final FixtureSaveService fixtureSaveService;
     private final PlayerRepository playerRepository;
+    private final TeamRepository teamRepository;
     private final CompetitionClassificationRepository competitionClassificationRepository;
     private final FixtureRosterService fixtureRosterService;
     private final ApiFootballFixtureProvider fixtureProvider;
+    private final ApiFootballListingDataProvider listingDataProvider;
     private final List<FixtureOddsProvider> oddsProviderList;
     private final FeedAdminAlertService adminAlertService;
     private final ApplicationEventPublisher eventPublisher;
@@ -119,7 +125,7 @@ public class APIbasedSyncService implements FixtureSyncService {
     }
 
     /** 서버 기동이 끝나면 자정 회차를 기다리지 않고 전체 일정 동기화를 한 번 실행한다. */
-    //@EventListener(ApplicationReadyEvent.class)
+    @EventListener(ApplicationReadyEvent.class)
     public void syncUpcomingOnApplicationReady() {
         syncUpcoming();
     }
@@ -234,7 +240,7 @@ public class APIbasedSyncService implements FixtureSyncService {
      *
      * <p><strong>재시도</strong><br>
      * 선수 소속 확인이 실패했고 킥오프까지 시간이 남았다면 {@code true}를 반환한다.<br>
-     * {@link FixturePreflightScheduler}는 이 결과를 받아 5분 뒤 다시 실행한다.</p>
+     * {@link FixtureRecheckScheduler}는 이 결과를 받아 5분 뒤 다시 실행한다.</p>
      *
      * @param fixtureId 재확인할 내부 경기 ID
      * @return 킥오프까지 5분보다 많이 남아 소속 확인을 다시 예약해야 하면 {@code true}
@@ -386,16 +392,7 @@ public class APIbasedSyncService implements FixtureSyncService {
                         .fetchByIds(List.of(request.externalFixtureId()))
                         .get(request.externalFixtureId()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_FIXTURE));
-        FixtureDraft draft = new FixtureDraft(
-                snapshot.externalFixtureId(),
-                snapshot.competition(),
-                snapshot.homeTeam(),
-                snapshot.awayTeam(),
-                snapshot.kickoffAt(),
-                snapshot.externalCompetitionId(),
-                snapshot.homeExternalTeamId(),
-                snapshot.awayExternalTeamId()
-        );
+        FixtureDraft draft = toFixtureDraft(snapshot);
 
         // SCHEDULED 경기와 전체 초기 명단을 함께 저장해 폴링에 불완전한 경기 행을 노출하지 않는다.
         fixture = fixtureSaveService.register(
@@ -640,17 +637,17 @@ public class APIbasedSyncService implements FixtureSyncService {
      *
      * <p><strong>단계</strong></p>
      * <ol>
+     *     <li>최신 Opta 묶음과 지원 정규리그 분류를 회차 시작에 고정</li>
      *     <li>선수별 소속 후보 팀 조회({@code /players/squads})</li>
-     *     <li>후보 팀별 향후 일정 조회 후 지원 대회({@code competition_classification}) 경기만 남김</li>
-     *     <li>지원 일정에 등장한 후보 중 현재 클럽 확정({@link #selectCurrentTeam})</li>
-     *     <li>선수 행에 현재 소속·프로필 반영 뒤 기존 예정 경기 명단 재정리({@link #reconcileScheduledFixtures})</li>
+     *     <li>경기 일정과 무관하게 공통 판정으로 현재 클럽 확정({@link ApiFootballListingDataProvider#fetchCurrentClub})</li>
+     *     <li>선수 행에 현재 소속·프로필 반영 후 지원 일정 조회. 확인 성공 시 예정 경기 명단 재정리({@link #updateScheduledFixtureRosters})</li>
      *     <li>현재 클럽이 뛰는 경기를 명단과 함께 저장·갱신({@link #upsertFixture})</li>
      * </ol>
      *
      * @param playerList 소속과 일정을 확인할 내부 선수 목록
      * @param from 조회 시작 UTC 날짜
      * @param to 조회 종료 UTC 날짜
-     * @param failedPlayerIdSet 요청 실패로 현재 소속을 확정하지 못한 선수 ID를 받을 집합
+     * @param failedPlayerIdSet 소속 확인 또는 일정 조회를 재시도할 선수 ID를 받을 집합
      * @return 새로 생성됐거나 킥오프·상태가 변경된 경기 수
      */
     private int synchronize(
@@ -664,33 +661,88 @@ public class APIbasedSyncService implements FixtureSyncService {
         }
 
         /*
-            1단계: 선수별 소속 후보를 조회한다. 국가대표와 클럽은 아직 함께 둔다.
-
-            - /players/squads API를 통해 GET해서 player의 소속 팀 정보를 받아옴 (candidateListMap)
+            1단계: 이번 회차에서 사용할 최신 Opta 묶음과 지원 정규리그를 고정한다.
+            자료 준비가 실패하면 모든 선수를 재확인 대상으로 남기고 기존 프로필과 명단을 보존한다.
         */
-        Map<Long, List<TeamCandidate>> candidateListMap = new LinkedHashMap<>();
-        playerList.forEach(player -> {
+        CurrentClubSnapshot currentClubSnapshot;
+        try {
+            currentClubSnapshot = listingDataProvider.loadCurrentClubSnapshot();
+        } catch (ApiFootballRequestLimitException exception) {
+            throw exception;
+        } catch (RuntimeException exception) {
+            playerList.forEach(player -> failedPlayerIdSet.add(player.getId()));
+            log.error("Current club catalog preparation failed; profiles and rosters remain unchanged", exception);
+            return 0;
+        }
+
+        /*
+            2단계: 경기 일정과 무관하게 현재 클럽을 확정한다.
+
+            - /players/squads 후보에서 국가대표를 제외하고 현재 참가 정규리그를 확인한다.
+            - fetchCurrentClub 공통 판정으로 해당 선수의 소속팀을 확정한다.
+            - 최종적으로 매핑해서 assignmentMap<PlayerID, {팀정보/APIPlayerID,...}>에 저장
+            - 같은 팀의 현재 리그 조회 Map은 이번 회차 안에서만 재사용한다.
+        */
+
+        // playerId로 팀 정보/APIplayerID 등 가져오는 map
+        Map<Long, PlayerAssignment> assignmentMap = new LinkedHashMap<>();
+        Map<Long, List<Long>> currentLeagueIdsByTeam = new LinkedHashMap<>();
+        Map<Long, Set<Long>> squadPlayerIdsByTeam = new LinkedHashMap<>();
+        Map<Long, Long> observedTeamIds = new LinkedHashMap<>();
+        for (Player player : playerList) {
             try {
-                candidateListMap.put(player.getId(),
-                        fixtureProvider.fetchCandidateTeams(player.getExternalPlayerId()));
+                observedTeamIds.put(player.getId(), player.getExternalTeamId());
+                TeamCandidate selectedTeam = listingDataProvider.fetchCurrentClub(
+                        player.getExternalPlayerId(), currentClubSnapshot, currentLeagueIdsByTeam,
+                        squadPlayerIdsByTeam, observedTeamIds.get(player.getId()));
+                assignmentMap.put(player.getId(), new PlayerAssignment(
+                        player.getId(), player.getExternalPlayerId(), selectedTeam));
             } catch (ApiFootballRequestLimitException exception) {
                 throw exception;
             } catch (RuntimeException exception) {
                 failedPlayerIdSet.add(player.getId());
-                log.error("Player squad synchronization failed after retries. playerId={}",
-                        player.getId(), exception);
+                log.error("Player current club confirmation failed. playerId={}", player.getId(), exception);
             }
-        });
+        }
 
         /*
-            2단계: 후보 팀은 중복을 제거한 뒤 팀별 향후 일정을 한 번씩 조회한다.
+            3단계: 확정한 소속과 표시용 프로필을 선수 행에 반영한다.
+        */
+        for (PlayerAssignment assignment : List.copyOf(assignmentMap.values())) {
+            try {
+                Long currentLeagueId = listingDataProvider.resolveCurrentLeagueId(
+                        assignment.team().externalTeamId(), currentClubSnapshot, currentLeagueIdsByTeam);
+                transactionTemplate.executeWithoutResult(status -> {
+                    Player player = playerRepository.findWithLockById(assignment.playerId())
+                            .orElseThrow(() -> new IllegalStateException("Player disappeared during club confirmation"));
+                    if (!java.util.Objects.equals(observedTeamIds.get(assignment.playerId()), player.getExternalTeamId())) {
+                        throw new IllegalStateException("Player club changed during confirmation. playerId=" + assignment.playerId());
+                    }
+                    updateTeamCurrentLeague(assignment.team().externalTeamId(), currentLeagueId);
+                    player.updateCurrentProfile(
+                            assignment.team().externalTeamId(),
+                            assignment.team().teamName(),
+                            assignment.team().position(),
+                            assignment.team().photoUrl());
+                });
+            } catch (ApiFootballRequestLimitException exception) {
+                throw exception;
+            } catch (RuntimeException exception) {
+                failedPlayerIdSet.add(assignment.playerId());
+                assignmentMap.remove(assignment.playerId());
+                log.error("Player profile synchronization failed. playerId={}", assignment.playerId(), exception);
+            }
+        }
+
+        /*
+            4단계: 확정한 클럽은 중복을 제거한 뒤 팀별 향후 일정을 한 번씩 조회한다.
 
             - DB에서 지원되는 대회 목록을 Set으로 가지고 옴 (supportedCompetitionIdSet)
                 -> 근데 이건 많이 바뀌지 않는 정보인데 굳이 DB에서 계속 접근해서 가져오는게 너무 비효율적.
                    차라리 따로 메서드 그리고 static set으로 가지고 있다가
                    Admin이 Opta CSV(API의 teamID와 매핑) 재업로드 or 서버 재기동 시
                    해당 메서드 실행해서 static set을 업데이트하는게 좋아보임
-            - 선수들의 소속 팀(국대, U23 등 포함) 정보를 중복 없이 Set으로 담아둠 (candidateTeamIdSet)
+            - 선수들의 확정한 클럽 정보를 중복 없이 Set으로 담아둠 (candidateTeamIdSet)
             - 소속 팀 Set 내 존재하는 값들을 이용하여 해당 팀들의 일주일 간 경기를 가져옴
                 -> filter: 지원되는 대회 목록 Set 안에 값이 있어야 함
             - 종합해서 fixtureListMap<TeamID, FixtureList>로 만듦
@@ -698,9 +750,8 @@ public class APIbasedSyncService implements FixtureSyncService {
         Set<Long> supportedCompetitionIdSet = competitionClassificationRepository.findAll().stream()
                 .map(CompetitionClassification::getApiFootballLeagueId)
                 .collect(Collectors.toSet());
-        Set<Long> candidateTeamIdSet = candidateListMap.values().stream()
-                .flatMap(Collection::stream)
-                .map(TeamCandidate::externalTeamId)
+        Set<Long> candidateTeamIdSet = assignmentMap.values().stream()
+                .map(assignment -> assignment.team().externalTeamId())
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
         Map<Long, List<FixtureSnapshot>> fixtureListMap = new LinkedHashMap<>();
@@ -722,56 +773,15 @@ public class APIbasedSyncService implements FixtureSyncService {
             }
         }
 
-        /*
-            3단계: 지원 대회 일정에 실제로 등장하는 후보 하나를 현재 클럽으로 확정한다.
-
-            - 선수별로 소속 팀 리스트를 가져옴 (activeCandidateList)
-                -> filter: 해당 팀이 일주일 내로 예정된 경기가 있는 경우
-            - selectCurrentTeam을 통해 해당 선수의 진짜 소속팀을 가져옴 (국대, U23 등 제외)
-                -> 근데 U23은 진짜 어떻게 없앰?
-            - 최종적으로 매핑해서 assignmentMap<PlayerID, {팀정보/APIPlayerID,...}>에 저장
-        */
-
-        // playerId로 팀 정보/APIplayerID 등 가져오는 map
-        Map<Long, PlayerAssignment> assignmentMap = new LinkedHashMap<>();
-        for (Player player : playerList) {
-            List<TeamCandidate> candidateList = candidateListMap
-                    .getOrDefault(player.getId(), List.of());
-            // 후보 팀 중 하나라도 일정 조회에 실패했으면 현재 클럽을 잘못 고를 수 있어 이 선수는 재시도로 넘긴다.
-            boolean hasFailedCandidateTeam = candidateList.stream()
-                    .map(TeamCandidate::externalTeamId)
-                    .anyMatch(failedTeamIdSet::contains);
-            if (hasFailedCandidateTeam) {
-                failedPlayerIdSet.add(player.getId());
-                continue;
-            }
-
-            List<TeamCandidate> activeCandidateList = candidateList.stream()
-                    .filter(candidate ->
-                            !fixtureListMap.getOrDefault(candidate.externalTeamId(), List.of()).isEmpty())
-                    .toList();
-            TeamCandidate selectedTeam = selectCurrentTeam(player, activeCandidateList);
-            if (selectedTeam == null) {
-                continue;
-            }
-            assignmentMap.put(player.getId(), new PlayerAssignment(
-                    player.getId(), player.getExternalPlayerId(), selectedTeam));
-        }
-
-        /*
-            4단계: 확정한 소속과 표시용 프로필을 선수 행에 반영한다.
-        */
-        assignmentMap.values().forEach(assignment ->
-                transactionTemplate.executeWithoutResult(status ->
-                        playerRepository.findById(assignment.playerId()).ifPresent(player ->
-                                player.updateCurrentProfile(
-                                        assignment.team().externalTeamId(),
-                                        assignment.team().teamName(),
-                                        assignment.team().position(),
-                                        assignment.team().photoUrl()))));
+        assignmentMap.values().stream()
+                .filter(assignment -> failedTeamIdSet.contains(assignment.team().externalTeamId()))
+                .forEach(assignment -> failedPlayerIdSet.add(assignment.playerId()));
 
         // 기존 예정 경기 명단도 새 소속 기준으로 고쳐 이적 전 팀 경기를 계속 추적하지 않는다.
-        reconcileScheduledFixtures();
+        // 일정·소속 확인이 실패한 회차에는 기존 명단과 경기를 삭제하지 않는다.
+        if (failedPlayerIdSet.isEmpty()) {
+            updateScheduledFixtureRosters();
+        }
 
         /*
             5단계: 현재 클럽이 홈·원정으로 들어간 지원 경기만 명단과 함께 저장한다.
@@ -803,17 +813,36 @@ public class APIbasedSyncService implements FixtureSyncService {
         return changedFixtureCount;
     }
 
+    /** 선수 프로필과 같은 트랜잭션에서 확인된 팀 정규리그를 저장한다. 미확인 값은 덮어쓰지 않는다. 호출: {@link #synchronize} 3단계. */
+    private void updateTeamCurrentLeague(long externalTeamId, Long currentLeagueId) {
+        if (currentLeagueId == null) {
+            return;
+        }
+
+        // 현재 팀이 과거 시즌 카탈로그에 없으면 기존 팀 조회로 필요한 정보를 채운다.
+        Team team = teamRepository.findById(externalTeamId).orElseGet(() -> {
+            TeamInfo teamInfo = listingDataProvider.fetchTeam(externalTeamId);
+            return teamRepository.save(Team.builder()
+                    .apiFootballTeamId(teamInfo.apiFootballTeamId())
+                    .name(teamInfo.name())
+                    .logoImgUrl(teamInfo.logoImgUrl())
+                    .national(teamInfo.national())
+                    .build());
+        });
+        team.updateCurrentLeague(currentLeagueId);
+    }
+
     /**
      * 이미 저장된 예정 경기의 명단을 선수의 최신 소속 팀 기준으로 다시 만든다.
      * <p>
      * 명단에 남은 선수가 한 명도 없으면 더 이상 추적할 이유가 없는 예정 경기만 삭제한다.
      * LIVE 이후 상태는 경기 진행 데이터가 있으므로 이 정리 대상에 포함하지 않는다.
      * <p>
-     * <b>호출하는 곳</b> — {@link #synchronize} 4단계(선수 소속을 갱신한 직후).
+     * <b>호출하는 곳</b> — {@link #synchronize} 4단계(소속 갱신과 일정 조회가 성공한 뒤).
      * 경기마다 따로 트랜잭션을 열고 행을 잠근 뒤 상태를 다시 확인한다.
      * 경기를 지우면 {@code FixtureScheduleChangedEvent}를 발행해 사전 확인 예약도 취소되게 한다.
      */
-    private void reconcileScheduledFixtures() {
+    private void updateScheduledFixtureRosters() {
         fixtureRepository
                 .findByProviderAndStatusOrderByKickoffAtAscIdAsc(PROVIDER, FixtureStatus.SCHEDULED)
                 .forEach(fixture -> transactionTemplate.executeWithoutResult(status -> {
@@ -855,52 +884,6 @@ public class APIbasedSyncService implements FixtureSyncService {
     }
 
     /**
-     * <h4>지원 대회 일정에 등장한 후보에서 현재 클럽을 고른다.</h4>
-     *
-     * <p><strong>선택 기준</strong></p>
-     * <ol>
-     *     <li>후보가 없으면 팀을 확정하지 않고 {@code null} 반환</li>
-     *     <li>저장된 외부 팀 번호가 후보에 있으면 해당 팀 유지</li>
-     *     <li>저장된 팀과 일치하지 않아도 후보가 하나뿐이면 해당 팀 선택</li>
-     *     <li>그 밖의 복수 후보는 잘못된 이적 반영을 피하도록 경고 후 {@code null} 반환</li>
-     * </ol>
-     *
-     * <p><strong>호출하는 곳</strong><br>
-     * {@link #synchronize} 3단계.</p>
-     *
-     * @param player 현재 소속을 갱신할 내부 선수
-     * @param candidateList 지원 대회 일정에 등장한 소속 후보
-     * @return 확정한 현재 팀, 하나로 정할 수 없으면 {@code null}
-     */
-    private TeamCandidate selectCurrentTeam(Player player, List<TeamCandidate> candidateList) {
-        // 지원 대회 일정에 등장한 후보가 없으면 현재 팀을 자동으로 판단하지 않는다.
-        if (candidateList.isEmpty()) {
-            return null;
-        }
-
-        // 저장된 팀이 여전히 후보에 있으면 이적한 것으로 오판하지 않고 기존 팀을 유지한다.
-        if (player.getExternalTeamId() != null) {
-            TeamCandidate currentTeam = candidateList.stream()
-                    .filter(candidate -> candidate.externalTeamId() == player.getExternalTeamId())
-                    .findFirst()
-                    .orElse(null);
-            if (currentTeam != null) {
-                return currentTeam;
-            }
-        }
-
-        // 기존 팀과 일치하지 않아도 후보가 하나뿐이면 새 현재 팀으로 확정한다.
-        if (candidateList.size() == 1) {
-            return candidateList.getFirst();
-        }
-
-        // 복수 후보 중 하나를 임의로 고르면 잘못된 경기를 추적하므로 판단을 보류한다.
-        log.warn("Current club is ambiguous; player remains unchanged. playerId={}, candidateTeamIds={}",
-                player.getId(), candidateList.stream().map(TeamCandidate::externalTeamId).toList());
-        return null;
-    }
-
-    /**
      * 외부 경기 번호를 기준으로 경기와 추적 선수 명단을 생성하거나 갱신한다.
      * <p>
      * 상태·킥오프가 바뀌면 트랜잭션 커밋 뒤 30분 전 예약을 다시 잡을 수 있도록
@@ -936,16 +919,7 @@ public class APIbasedSyncService implements FixtureSyncService {
                 새 경기는 공통 저장 컴포넌트로 SCHEDULED 등록한다. 외부 상태가 LIVE·VOID여도
                 아래 applyPolledStatus가 SCHEDULED에서 그 상태로 옮기므로 결과는 같다.
             */
-            FixtureDraft draft = new FixtureDraft(
-                    snapshot.externalFixtureId(),
-                    snapshot.competition(),
-                    snapshot.homeTeam(),
-                    snapshot.awayTeam(),
-                    snapshot.kickoffAt(),
-                    snapshot.externalCompetitionId(),
-                    snapshot.homeExternalTeamId(),
-                    snapshot.awayExternalTeamId()
-            );
+            FixtureDraft draft = toFixtureDraft(snapshot);
             fixture = fixtureSaveService.register(
                     PROVIDER, draft, snapshot.kickoffAt(), Optional.empty(), null);
         }
@@ -968,6 +942,13 @@ public class APIbasedSyncService implements FixtureSyncService {
                     fixture.getId(), fixture.getKickoffAt()));
         }
         return changed;
+    }
+
+    /** 관리자 API 등록과 일정 동기화가 같은 경기 메타 변환을 사용한다. */
+    private FixtureDraft toFixtureDraft(FixtureSnapshot snapshot) {
+        return new FixtureDraft(snapshot.externalFixtureId(), snapshot.competition(),
+                snapshot.homeTeam(), snapshot.awayTeam(), snapshot.kickoffAt(),
+                snapshot.externalCompetitionId(), snapshot.homeExternalTeamId(), snapshot.awayExternalTeamId());
     }
 
     /**
@@ -1040,7 +1021,7 @@ public class APIbasedSyncService implements FixtureSyncService {
      * <p>
      * 어느 팀에도 속하지 않거나 외부 번호가 없으면 이 경기에서 제외하도록 {@code null}을 반환한다.
      * <p>
-     * <b>호출하는 곳</b> — {@link #reconcileScheduledFixtures}.
+     * <b>호출하는 곳</b> — {@link #updateScheduledFixtureRosters}.
      *
      * @param fixture 기존에 저장된 예정 경기
      * @param player 최신 소속이 반영된 선수

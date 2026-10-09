@@ -1,6 +1,15 @@
 package com.dfkef.footballstock.economy.api;
 
 import com.dfkef.footballstock.economy.dto.IntegrityReport;
+import com.dfkef.footballstock.economy.domain.AccountType;
+import com.dfkef.footballstock.economy.domain.TransactionReason;
+import com.dfkef.footballstock.economy.dto.AdminReceiptResponse;
+import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import java.time.Instant;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.RequestParam;
 import com.dfkef.footballstock.global.config.OpenApiConfig;
 import com.dfkef.footballstock.economy.service.TransactionReplayVerifier;
 import io.swagger.v3.oas.annotations.Operation;
@@ -17,11 +26,28 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequiredArgsConstructor
+@Validated
 @Tag(name = "관리자 - 무결성", description = "거래 거래 기록 재생과 통화량 무결성 검증")
 @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)
 public class AdminIntegrityController {
 
     private final TransactionReplayVerifier transactionReplayVerifier;
+    private final AccountTransactionService accountTransactionService;
+
+    /** 조건에 맞는 경제 사건을 페이지 처리한다. 필터는 그룹 선택에만 쓰고 반환 행은 자르지 않는다. */
+    @GetMapping("/api/admin/receipts")
+    @Operation(summary = "관리자 영수증 조회")
+    public AdminReceiptResponse.Receipts getReceipts(
+            @RequestParam(required = false) Long memberId,
+            @RequestParam(required = false) Long playerId,
+            @RequestParam(required = false) TransactionReason reason,
+            @RequestParam(required = false) AccountType accountType,
+            @RequestParam(required = false) Instant from,
+            @RequestParam(required = false) Instant to,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        return accountTransactionService.getReceipts(memberId, playerId, reason, accountType, from, to, page, size);
+    }
 
     /**
      * 거래 기록을 재생해 현재 잔액·보유량·통화량과 일치하는지 검사한다.

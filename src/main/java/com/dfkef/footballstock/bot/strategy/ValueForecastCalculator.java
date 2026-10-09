@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
  * <b>흐름</b> — 상장 때 {@link #initialParticipationPpm}으로 p₀를 저장하고, 틱마다 {@link #fold}가
  * p₀·q₀에서 시작해 FT 관측을 시간순으로 반영한 뒤 μ·F를 만든다.
  * <p>
- * <b>호출하는 곳</b> — {@code BotProvisioningService}(상장 때 p₀·q₀), {@code ValueTradingCycleService}(FT 관측 fold).
+ * <b>호출하는 곳</b> — {@code BotSetupService}(상장 때 p₀·q₀), {@code ValueTradingCycleService}(FT 관측 fold).
  */
 @Component
 public class ValueForecastCalculator {
@@ -45,7 +45,7 @@ public class ValueForecastCalculator {
      * 시즌마다 출전 수를 팀 경기 수로 먼저 잘라(출전율 최대 100%) 한 시즌의 초과가 다른 시즌의 결장을
      * 상쇄하지 않게 한 뒤, {@code floor((0.7×최근 + 0.3×이전) × 1,000,000)}을 한 번만 내린다.
      * <p>
-     * <b>호출하는 곳</b> — {@code BotProvisioningService.provision}(상장 때 한 번. 결과를 {@code player.participation_baseline_ppm}에 저장).
+     * <b>호출하는 곳</b> — {@code BotSetupService.setupBots}(상장 때 한 번. 결과를 {@code player.participation_baseline_ppm}에 저장).
      *
      * @param recentAppearances 최근 시즌 포함 대회 출전 수. 자료가 없으면 {@code null}
      * @param recentTeamGames 최근 시즌 소속 구간 팀 경기 수

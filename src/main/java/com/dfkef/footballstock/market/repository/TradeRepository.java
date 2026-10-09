@@ -6,9 +6,27 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 /** 체결({@link Trade}) 저장소 — 최근 체결가·체결 목록·봉 집계 입력을 조회한다. */
 public interface TradeRepository extends JpaRepository<Trade, Long> {
+    /** 종목·매수/매도 참여 회원·시각으로 체결을 필터링한다. ID 최신순은 호출자가 지정한다. 호출: {@code MarketQueryService.getAdminTrades}. */
+    @Query("""
+            select trade from Trade trade
+            where (:playerId is null or trade.playerId = :playerId)
+              and (:memberId is null or trade.buyerId = :memberId or trade.sellerId = :memberId)
+              and (:fromInclusive is null or trade.executedAt >= :fromInclusive)
+              and (:toExclusive is null or trade.executedAt < :toExclusive)
+            """)
+    Page<Trade> findAdminTrades(Long playerId, Long memberId,
+            Instant fromInclusive, Instant toExclusive, Pageable pageable);
+    /** 모멘텀 경계 검사에 필요한 지난 확인 이후의 모든 실제 체결. 호출: {@code BotContextFactory.momentumInput}({@code id}는 마지막 검사 체결 ID). */
+    List<Trade> findByPlayerIdAndIdGreaterThanOrderByExecutedAtAscIdAsc(long playerId, long id);
+
+    /** 캐시가 지워진 원래 근거 범위만 재구성한다. 신규 관찰 기간은 늘리지 않는다. 호출: {@code BotContextFactory.momentumInput}(근거 범위 [from, to)의 체결로 봉 종가 재구성). */
+    List<Trade> findByPlayerIdAndExecutedAtGreaterThanEqualAndExecutedAtLessThanOrderByExecutedAtAscIdAsc(
+            long playerId, Instant from, Instant to);
 
     /**
      * 최근 체결가 — 밴드 기준가(D16), 시가평가, 시총 표시에 쓴다.

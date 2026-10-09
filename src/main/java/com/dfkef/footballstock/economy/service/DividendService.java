@@ -2,9 +2,16 @@ package com.dfkef.footballstock.economy.service;
 
 import com.dfkef.footballstock.economy.domain.*;
 import com.dfkef.footballstock.economy.dto.EntryLine;
+import com.dfkef.footballstock.economy.dto.DividendCalculationData.Input;
 import com.dfkef.footballstock.economy.repository.DividendEntitlementRepository;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
+import com.dfkef.footballstock.feed.dto.AdminFixtureResponse;
+import com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.global.common.Money;
 import com.dfkef.footballstock.market.domain.Holding;
@@ -65,6 +72,86 @@ public class DividendService {
 
     private final StatScoreCalculator statScoreCalculator;
     private final Clock clock;
+    private final FixtureListedPlayerRepository fixtureListedPlayerRepository;
+
+    /**
+     * 경기 명단과 현재 저장된 스탯으로 배당을 미리 계산하며 어떤 지급 상태도 바꾸지 않는다.
+     * <p>정산과 같은 공식({@link #calculatePerShareAmount})을 쓴다. 스탯이 아직 없거나 난이도가 정해지지 않은 선수는
+     * 금액을 {@code null}로 둔다(0점으로 바꾸지 않는다).
+     * <p><b>흐름</b>
+     * <ol>
+     *   <li>경기·명단·선수·저장 스탯을 각각 한 번에 읽는다.</li>
+     *   <li>선수마다 홈·원정 난이도와 스탯을 계산 입력 값으로 옮긴다.</li>
+     *   <li>입력마다 점수와 주당 배당을 계산한다.</li>
+     * </ol>
+     * <p><b>호출하는 곳</b>: {@code AdminFixtureController.getDividendPreview}({@code GET /api/admin/fixtures/{fixtureId}/dividend-preview}).
+     *
+     * @param fixtureId 미리 볼 경기 ID
+     * @return 명단 선수별 스탯·점수·예상 주당 배당
+     */
+    @Transactional(readOnly = true)
+    public List<AdminFixtureResponse.DividendPreviewPlayer> getFixtureDividendPreview(long fixtureId) {
+        /*
+            1단계: 경기·명단·선수·최신 저장 스탯을 각각 한 번에 읽는다
+         */
+        Fixture fixture = fixtureRepository.findById(fixtureId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.FIXTURE_NOT_FOUND));
+        List<FixtureListedPlayer> roster = fixtureListedPlayerRepository.findByFixtureIdOrderByPlayerIdAsc(fixtureId);
+        List<Long> playerIds = roster.stream()
+                .map(FixtureListedPlayer::getPlayerId)
+                .toList();
+
+        Map<Long, Player> players = playerRepository.findAllById(playerIds).stream()
+                .collect(Collectors.toMap(Player::getId, player -> player));
+        Map<Long, PlayerMatchStat> stats = playerMatchStatRepository.findByFixtureIdAndPlayerIdIn(fixtureId, playerIds).stream()
+                .collect(Collectors.toMap(PlayerMatchStat::getPlayerId, stat -> stat));
+
+        /*
+            2단계: ORM 값은 트랜잭션 스레드에서 꺼내 독립적인 계산 입력으로 고정한다.
+                  스탯이 있으면 스탯의 홈·원정을, 없으면 명단의 홈·원정을 쓴다
+         */
+        List<Input> inputs = roster.stream().map(entry -> {
+            Player player = players.get(entry.getPlayerId());
+            if (player == null) {
+                throw new BusinessException(ErrorCode.PLAYER_NOT_FOUND);
+            }
+
+            PlayerMatchStat stat = stats.get(entry.getPlayerId());
+            MatchSide teamSide = stat == null ? entry.getTeamSide() : stat.getTeamSide();
+            Long weight = switch (teamSide) {
+                case HOME -> fixture.getHomeDifficultyWeightMilli();
+                case AWAY -> fixture.getAwayDifficultyWeightMilli();
+            };
+            Stat scoreInput = stat == null ? null : new Stat(stat.getMinutes(), stat.getGoals(),
+                    stat.getAssists(), stat.getRatingMilli(), stat.getRedCards());
+            return new Input(player.getId(), player.getName(), teamSide,
+                    scoreInput, player.getDividendUnit(), weight);
+        }).toList();
+
+        /*
+            3단계: 저장 자료만으로 계산하며 미수집 스탯은 결장 0점으로 바꾸지 않는다
+         */
+        return inputs.parallelStream().map(input -> {
+            Stat stat = input.stat();
+            Long score = stat == null ? null : statScoreCalculator.calculateMilli(stat).totalMilli();
+            Long amount = score == null || input.weight() == null ? null
+                    : calculatePerShareAmount(score, input.weight(), input.dividendUnit());
+            return new AdminFixtureResponse.DividendPreviewPlayer(input.playerId(), input.playerName(),
+                    input.teamSide(), stat == null ? null : stat.minutes(), stat == null ? null : stat.goals(),
+                    stat == null ? null : stat.assists(), stat == null ? null : stat.ratingMilli(),
+                    stat == null ? null : stat.redCards(), score, input.dividendUnit(), input.weight(), amount);
+        }).toList();
+    }
+
+    /**
+     * 정산·FT 임시 계산·관리자 미리보기에서 쓰는 동일한 정수 내림 공식.
+     * <p>주당 배당(unit) = floor(S × w ÷ 1,000) × D를 내림한 값. S·w는 ×1,000 스케일이다.
+     * 호출: {@link #settle}, {@link #onFullTime}(임시 예상액 로그), {@link #getFixtureDividendPreview}.
+     */
+    private long calculatePerShareAmount(long score, long weight, long dividendUnit) {
+        long adjustedStatScoreMilli = Math.floorDiv(Math.multiplyExact(score, weight), 1_000L);
+        return Money.dividendPerShareFloorUnit(adjustedStatScoreMilli, dividendUnit);
+    }
 
     /**
      * 경기가 끝난 순간의 배당 대상자와 보유 수량을 확정한다.
@@ -104,6 +191,19 @@ public class DividendService {
         // 체결·취소와 같은 선수 행 락 — 스냅샷을 뜨는 동안 이 종목 보유량이 바뀌지 않게 한다.
         Player player = playerRepository.findWithLockById(playerId).orElseThrow();
         Fixture fixture = fixtureRepository.findById(fixtureId).orElseThrow();
+
+        // FT 당시 저장 스탯으로 임시 예상액만 계산한다. 지급 기록과 현금은 변경하지 않는다.
+        playerMatchStatRepository.findByFixtureIdAndPlayerId(fixtureId, playerId).ifPresent(stat -> {
+            long score = statScoreCalculator.calculateMilli(new Stat(stat.getMinutes(), stat.getGoals(),
+                    stat.getAssists(), stat.getRatingMilli(), stat.getRedCards())).totalMilli();
+            Long weight = switch (stat.getTeamSide()) {
+                case HOME -> fixture.getHomeDifficultyWeightMilli();
+                case AWAY -> fixture.getAwayDifficultyWeightMilli();
+            };
+            Long amount = weight == null ? null : calculatePerShareAmount(score, weight, player.getDividendUnit());
+            log.info("Provisional dividend calculated. fixtureId={}, playerId={}, perShareAmount={}",
+                    fixtureId, playerId, amount);
+        });
 
         // 회원 ID → FT 시점 보유 주식 수(quantity + lockedQuantity). 값은 배당금이 아니라 주식 수다.
         Map<Long, Long> memberDividendMap =
@@ -159,23 +259,29 @@ public class DividendService {
      *   <li>선수의 주당 배당 단위 {@code D}와 홈·원정 난이도 {@code w}를 적용해
      *       주당 배당금을 계산한다.</li>
      *   <li>{@code onFullTime()}에서 저장한 배당 대상자를 조회한다.</li>
-     *   <li>{@code 주당 배당금 × quantityAtFt}를 회원별로 지급한다.</li>
+     *   <li>{@code 주당 배당금 × quantityAtFt}를 회원별로 지급한다. 지급 전에 탈퇴한 회원은 건너뛴다.</li>
      *   <li>지급 결과와 거래 기록을 저장한다.</li>
+     *   <li>실제로 지급한 회원별 금액을 돌려준다.</li>
      * </ol>
      *
      * <p><b>중요:</b> 이 메서드에서는 현재 {@code Holding}을 조회하지 않는다.
      * 경기 종료 후 거래가 발생해도 배당 대상 수량이 바뀌면 안 되기 때문에,
      * {@code DividendEntitlement.quantityAtFt}만 사용한다.</p>
      *
+     * <p><b>왜 금액을 돌려주나</b>: 배당 알림은 회원·경기당 한 건이라, 호출부가 선수별 지급액을 회원별로 모아야 한다.
+     * 이미 정산했거나 주당 배당이 0이거나 받을 회원이 없으면 빈 Map이다.
+     * <p><b>호출하는 곳</b>: {@code FixtureSettlementService.settleFixture}(경기 정산), 같은 서비스의 보완 지급(정산이 끝난 경기).
+     *
      * @param fixtureId 정산할 경기 ID
      * @param playerId  대상 선수 ID
+     * @return 회원 ID별 실제 지급액(unit). 지급이 없으면 빈 Map
      */
     @Transactional
-    public void settle(long fixtureId, long playerId) {
+    public Map<Long, Long> settle(long fixtureId, long playerId) {
 
         if (payoutRepository.existsByFixtureIdAndPlayerId(fixtureId, playerId)) {
             log.debug("Dividend already settled. fixtureId={}, playerId={}", fixtureId, playerId);
-            return;
+            return Map.of();
             }
 
         Instant settlementTime = clock.instant();
@@ -213,9 +319,8 @@ public class DividendService {
         };
 
         // S와 w가 둘 다 ×1,000이라 곱한 뒤 1,000으로 나눠 다시 ×1,000 스케일로 맞춘다(내림).
-        long adjustedStatScoreMilli = Math.floorDiv(S * w, 1_000L);
         // 주당 배당(unit) = (S × w) × D, 내림.
-        long dividend = Money.dividendPerShareFloorUnit(adjustedStatScoreMilli, D);
+        long dividend = calculatePerShareAmount(S, w, D);
 
         DividendPayout payout = payoutRepository.save(DividendPayout.builder()
                 .fixtureId(fixtureId)
@@ -232,7 +337,7 @@ public class DividendService {
         if (dividend == 0) {
             log.info("Dividend settled with zero per-share amount. fixtureId={}, playerId={}, payoutId={}",
                     fixtureId, playerId, payout.getId());
-            return;
+            return Map.of();
         }
 
         /*
@@ -248,6 +353,7 @@ public class DividendService {
         ));
 
         // 지갑 행 락을 회원 ID 오름차순으로 잡아 다른 트랜잭션과 서로 기다리는 교착을 피한다.
+        List<Member> withdrawnMembers = new ArrayList<>();
         memberDividendsList.entrySet().stream()
                 .sorted(Comparator.comparingLong(entry -> entry.getKey().getId()))
                 .forEach(entry -> {
@@ -255,8 +361,23 @@ public class DividendService {
                     long amount = entry.getValue();
 
                     Wallet wallet = walletRepository.findWithLockByMemberId(memberId).orElseThrow();
-                    wallet.deposit(amount);
+
+                    // FT 수량은 보존하되 지급 전에 탈퇴한 회원의 지갑·거래 기록에는 지급하지 않는다.
+                    if (memberRepository.isWithdrawnWithLock(memberId)) {
+                        withdrawnMembers.add(entry.getKey());
+                    } else {
+                        wallet.deposit(amount);
+                    }
                 });
+
+        // 탈퇴한 회원은 거래 기록·지급 결과에서도 뺀다. 남은 회원이 없으면 기록할 것이 없다.
+        withdrawnMembers.forEach(memberDividendsList::remove);
+        log.debug("Dividend recipients checked for withdrawal. fixtureId={}, playerId={}, skippedWithdrawnCount={}",
+                fixtureId, playerId, withdrawnMembers.size());
+
+        if (memberDividendsList.isEmpty()) {
+            return Map.of();
+        }
 
         List<EntryLine> transactionList =
                 memberDividendsList.entrySet().parallelStream()
@@ -291,5 +412,8 @@ public class DividendService {
         accountTransactionService.record(payout.getId(), transactionList);
         log.info("Dividend settlement completed. fixtureId={}, playerId={}, payoutId={}, recipientCount={}",
                 fixtureId, playerId, payout.getId(), memberDividendsList.size());
+        // 실제 지갑·거래 기록 반영을 마친 금액만 경기 단위 알림 집계에 반환한다.
+        return memberDividendsList.entrySet().stream().collect(Collectors.toMap(
+                entry -> entry.getKey().getId(), Map.Entry::getValue));
     }
 }

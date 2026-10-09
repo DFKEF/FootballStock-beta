@@ -4,6 +4,9 @@ import com.dfkef.footballstock.economy.domain.AccountTransaction;
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
 import com.dfkef.footballstock.economy.dto.AccountTransactionResponse;
+import com.dfkef.footballstock.economy.dto.AdminReceiptResponse;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
 import com.dfkef.footballstock.global.common.Money;
@@ -26,8 +29,8 @@ import org.springframework.transaction.annotation.Transactional;
  * 돈·주식 이동을 거래 기록으로 남기는 유일한 창구이자, 내 계좌 거래 기록 조회 서비스.
  * <p>
  * <b>기록을 부르는 곳</b> — {@code AuthService}(가입 시드), {@code ListingService}(상장 주식 발행),
- * {@code BotProvisioningService}(봇 주식·현금 배정), {@code TradeSettler}(체결 대금·수수료), {@code DividendService}(배당),
- * {@code MarketMakerReconciler}(MM 국고 이관).
+ * {@code BotSetupService}(봇 주식·현금 배정), {@code TradeSettler}(체결 대금·수수료), {@code DividendService}(배당),
+ * {@code MarketMakerOrderManager}(MM 국고 이관).
  * 지갑·보유는 각 서비스가 도메인 메서드로 바꾸고, 같은 트랜잭션에서 이 서비스로 기록을 남긴다.
  * 기록 없이 지갑·보유만 바뀌면 재생 검사기({@link TransactionReplayVerifier})의 대조에서 드러난다.
  * <p>
@@ -41,6 +44,91 @@ public class AccountTransactionService {
 
     private final AccountTransactionRepository accountTransactionRepository;
     private final Clock clock;
+
+    /**
+     * 조건을 만족하는 거래 기록 행이 있는 경제 사건을 묶음 단위로 조회한다.
+     * 먼저 groupId만 페이지 처리하고 그 페이지의 모든 거래 기록 행을 별도 조회한다. 따라서 회원·사건 종류
+     * 필터를 사용해도 상대 계좌·수수료 행이 잘리지 않는다. 최신순은 묶음의 최대 거래 기록 ID 기준이다.
+     * <p><b>흐름</b>
+     * <ol>
+     *   <li>페이지·시각 범위를 검사하고, 행 필터로 이번 페이지의 묶음 ID를 정한다.</li>
+     *   <li>그 묶음들의 모든 행을 필터 없이 읽어 묶음별로 나눈다.</li>
+     *   <li>묶음마다 행을 응답 값으로 바꾸고 현금·주식 변동 합계를 검산한다.</li>
+     * </ol>
+     * <p><b>호출하는 곳</b>: {@code AdminIntegrityController.getReceipts}({@code GET /api/admin/receipts}).
+     *
+     * @param memberId 회원 조건, 없으면 null
+     * @param playerId 종목 조건, 없으면 null
+     * @param reason 사건 종류 조건, 없으면 null
+     * @param accountType 계좌 종류 조건, 없으면 null
+     * @param from 포함할 시작 시각
+     * @param to 제외할 종료 시각
+     * @param page 0 기반 페이지
+     * @param size 페이지 크기(1~100)
+     * @return 전체 묶음 행과 거래 기록 unit 검산 합계
+     */
+    @Transactional(readOnly = true)
+    public AdminReceiptResponse.Receipts getReceipts(
+            Long memberId, Long playerId, TransactionReason reason, AccountType accountType,
+            Instant from, Instant to, int page, int size) {
+        /*
+            1단계: 행 필터로 사건의 페이지를 먼저 확정한다.
+                  시작·종료 시각을 둘 다 주면 시작이 종료보다 앞이어야 한다
+         */
+        if (page < 0 || size < 1 || size > 100 || (from != null && to != null && !from.isBefore(to))) {
+            throw new IllegalArgumentException("invalid page, size or time range");
+        }
+
+        Page<String> groupPage = accountTransactionRepository.findReceiptGroupIds(
+                memberId, playerId, reason, accountType, from, to, PageRequest.of(page, size));
+        if (groupPage.isEmpty()) {
+            return new AdminReceiptResponse.Receipts(List.of(), page, size,
+                    groupPage.getTotalElements(), groupPage.getTotalPages());
+        }
+
+        /*
+            2단계: 확정된 그룹의 모든 행과 필요한 참조를 읽는다. 이 조회에 원래 필터를 다시 넣지 않는다
+         */
+        List<AccountTransaction> transactionList = accountTransactionRepository.findReceiptLines(groupPage.getContent());
+
+        Map<String, List<AccountTransaction>> transactionMap = transactionList.stream()
+                .collect(Collectors.groupingBy(AccountTransaction::getGroupId));
+
+        /*
+            3단계: 페이지의 묶음 순서대로 행을 응답 값으로 바꾸고 합계를 검산한다.
+                  한 묶음의 현금·주식 변동 합계는 정상이면 0이다
+         */
+        List<AdminReceiptResponse.Receipt> content = groupPage.getContent().stream().map(groupId -> {
+            List<AccountTransaction> lines = transactionMap.get(groupId);
+            if (lines == null || lines.isEmpty()) {
+                throw new IllegalStateException("receipt lines not found. groupId=" + groupId);
+            }
+
+            List<AdminReceiptResponse.Line> responseLines = lines.stream()
+                    .map(line -> new AdminReceiptResponse.Line(
+                            line.getId(),
+                            line.getAccountType().name(),
+                            line.getMember() == null ? null : line.getMember().getId(),
+                            line.getPlayer() == null ? null : line.getPlayer().getId(),
+                            line.getReason().name(),
+                            line.getCashDelta(),
+                            line.getShareDelta()))
+                    .toList();
+
+            // 순수 값으로 변환한 행의 검산은 ORM 경계 밖의 독립적인 계산이다.
+            long cashDeltaUnit = responseLines.parallelStream()
+                    .mapToLong(AdminReceiptResponse.Line::cashDeltaUnit)
+                    .reduce(0L, Math::addExact);
+            long shareDelta = responseLines.parallelStream()
+                    .mapToLong(AdminReceiptResponse.Line::shareDelta)
+                    .reduce(0L, Math::addExact);
+
+            return new AdminReceiptResponse.Receipt(groupId, lines.getFirst().getCreatedAt(),
+                    lines.getFirst().getRefId(), cashDeltaUnit, shareDelta, responseLines);
+        }).toList();
+
+        return new AdminReceiptResponse.Receipts(content, page, size, groupPage.getTotalElements(), groupPage.getTotalPages());
+    }
 
     /** 선수별 국고 잔여 주식을 거래 기록 합계로 조회한다. */
     @Transactional(readOnly = true)
@@ -59,7 +147,7 @@ public class AccountTransactionService {
     /**
      * 선수 한 명의 국고 잔여 주식을 호출자 트랜잭션 안에서 조회한다. 같은 트랜잭션의 미반영 이관도 포함된다.
      * <p>
-     * <b>호출하는 곳</b> — {@code MarketMakerReconciler}(선수 락 아래 정합화).
+     * <b>호출하는 곳</b> — {@code MarketMakerOrderManager}(선수 락 아래 정합화).
      *
      * @param playerId 선수 ID
      * @return 국고 잔여 주식
@@ -78,7 +166,7 @@ public class AccountTransactionService {
      * {@code TREASURY −수량}, {@code USER(MM) +수량}, {@code reason=MM_REPLENISH} 한 묶음이다. 국고 잔량을 넘으면
      * 기록하지 않고 예외를 던져 호출자 트랜잭션을 되돌린다. MM 보유 행의 수량은 호출부가 같은 트랜잭션에서 늘린다.
      * <p>
-     * <b>호출하는 곳</b> — {@code MarketMakerReconciler}(현재 게시 계획의 매도 재고 부족분).
+     * <b>호출하는 곳</b> — {@code MarketMakerOrderManager}(현재 게시 계획의 매도 재고 부족분).
      *
      * @param player 종목
      * @param marketMaker 받는 MM 회원

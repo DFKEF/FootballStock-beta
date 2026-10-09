@@ -1,7 +1,13 @@
 package com.dfkef.footballstock.player.provider.dto;
 
 import com.dfkef.footballstock.player.provider.ListingDataProvider;
+import com.dfkef.footballstock.feed.provider.dto.ApiFootballFixtureData.TeamCandidate;
 import java.time.LocalDate;
+import java.util.List;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * {@link ListingDataProvider}가 돌려주는 상장 보조 데이터 record 모음. 인스턴스는 만들지 않는다.
@@ -16,21 +22,60 @@ public final class ListingData {
     /**
      * 관리자 상장 확인 화면에 표시할 외부 선수 정보.
      * <p>
-     * <b>쓰는 곳</b> — {@code ListingService.getListingRequest}가 관리자 입력 몸값과 합쳐 {@code ListingRequest}로 만든다.
+     * <b>쓰는 곳</b> — {@code ListingService.getListingRequest}의 표시 정보와
+     * {@code ListingService.listPlayer}의 저장 직전 소속 확인에 사용한다.
      *
      * @param externalPlayerId API-Football 선수 번호
      * @param name 선수 이름
      * @param photoUrl 선수 사진 주소
      * @param team 현재 팀 이름
      * @param position 포지션
+     * @param externalTeamId 확정한 API-Football 팀 번호. 외부 소속을 확인하지 않는 수동 입력은 null
+     * @param currentLeagueId 확정한 팀의 현재 지원 정규리그 번호. 하나로 확인하지 못하거나 수동 입력이면 null
      */
     public record PlayerListingInfo(
             long externalPlayerId,
             String name,
             String photoUrl,
             String team,
-            String position
+            String position,
+            Long externalTeamId,
+            Long currentLeagueId
     ) {
+    }
+
+    /**
+     * 현재 소속 판정 한 회차에서 사용하는 최신 Opta 지원 정규리그와 순위.
+     * <p>
+     * {@code ApiFootballListingDataProvider.loadCurrentClubSnapshot}이 만들고,
+     * 프로필 조회와 {@code APIbasedSyncService}가 같은 회차의 후보 전체에 사용한다.
+     *
+     * @param sourceAsOfDate 선택한 OPTA 묶음의 기준일
+     * @param supportedLeagueRanks DOMESTIC_LEAGUE이면서 해당 묶음에 있는 리그 ID와 순위
+     */
+    public record CurrentClubSnapshot(LocalDate sourceAsOfDate, Map<Long, Integer> supportedLeagueRanks) {
+        public CurrentClubSnapshot {
+            Objects.requireNonNull(sourceAsOfDate, "Opta snapshot date is required");
+            // 순위가 없는 지원 리그도 남겨 선택 계산이 미확정으로 처리하게 한다. 외부 변경은 차단한다.
+            supportedLeagueRanks = Collections.unmodifiableMap(new LinkedHashMap<>(supportedLeagueRanks));
+        }
+    }
+
+    /**
+     * 한 번의 소속 조회에서 검증한 후보와 자동 선택 결과. 공급자가 만들고 프로필·후보 응답에 재사용한다.
+     * @param candidates 국가대표·미지원 대회·과거 명단을 제외한 후보
+     * @param selectedTeam 자동으로 확정한 팀. 관리자 선택이 필요하면 null
+     * @param transfers 다른 구단 충돌에서 조회한 이적 기록. 조회하지 않았으면 빈 목록
+     */
+    public record CurrentClubResult(
+            List<TeamCandidate> candidates,
+            TeamCandidate selectedTeam,
+            List<TransferRecord> transfers
+    ) {
+        public CurrentClubResult {
+            candidates = List.copyOf(candidates);
+            transfers = List.copyOf(transfers);
+        }
     }
 
     /**
@@ -66,8 +111,13 @@ public final class ListingData {
      * @param date 이적 날짜
      * @param teamOutId 떠난 팀 {@code teams.out.id} — 시즌 첫 구간의 소속팀을 여기서 얻는다
      * @param teamInId 합류한 팀 {@code teams.in.id}
+     * @param type 외부 원문(Loan·N/A·이적료 등). 표시용이며 임대 종료일로 해석하지 않는다
      */
-    public record TransferRecord(LocalDate date, long teamOutId, long teamInId) {
+    public record TransferRecord(LocalDate date, long teamOutId, long teamInId, String type) {
+        /** 원문 type 없이 만드는 기존 수동 입력·과거 시즌 계산용 생성자. */
+        public TransferRecord(LocalDate date, long teamOutId, long teamInId) {
+            this(date, teamOutId, teamInId, null);
+        }
     }
 
     /**

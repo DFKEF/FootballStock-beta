@@ -31,6 +31,51 @@ public class PortfolioValuationService {
     private final PlayerRepository playerRepository;
 
     /**
+     * 관리자 목록 한 페이지의 총자산을 회원 ID별로 계산한다.
+     * 지갑·보유를 일괄 조회하고 페이지 전체에서 시세 조회를 공유한다. 예약 현금과 예약 수량을
+     * 포함하며, 지갑이 누락된 회원은 단건 평가와 동일하게 실패한다.
+     *
+     * <p><b>호출하는 곳</b>: {@code AdminMemberService}(관리자 회원·봇 목록 한 페이지).
+     *
+     * @param memberIdList 평가할 회원 ID 목록
+     * @return 회원별 총자산(unit), 입력이 비어 있으면 빈 맵
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, Long> totalAssetUnits(List<Long> memberIdList) {
+        if (memberIdList.isEmpty()) {
+            return Map.of();
+        }
+
+        /*
+            1단계: 페이지 전체의 지갑과 보유를 먼저 읽고, 평가에 필요한 가격을 한 번에 조회한다
+         */
+        Map<Long, Wallet> walletMap = walletRepository.findAllById(memberIdList).stream()
+                .collect(Collectors.toMap(Wallet::getMemberId, wallet -> wallet));
+        List<Holding> holdingList = holdingRepository.findByMemberIdIn(memberIdList);
+        Map<Long, List<Holding>> holdingMap = holdingList.stream()
+                .collect(Collectors.groupingBy(Holding::getMemberId));
+        Map<Long, Long> pricePtMap = getPricePtMap(holdingList);
+
+        /*
+            2단계: 엔티티 값은 현재 트랜잭션에서 읽어 예약분을 포함한 자산을 조립한다.
+                  총자산 = (가용 + 예약 현금) + 보유 평가액
+         */
+        Map<Long, Long> totalAssetMap = new HashMap<>();
+        for (Long memberId : memberIdList) {
+            Wallet wallet = walletMap.get(memberId);
+            if (wallet == null) {
+                throw new IllegalStateException("wallet not found. memberId=" + memberId);
+            }
+
+            long cashUnit = Math.addExact(wallet.getBalance(), wallet.getLockedBalance());
+            totalAssetMap.put(memberId, Math.addExact(cashUnit,
+                    getHoldingValueUnit(holdingMap.getOrDefault(memberId, List.of()), pricePtMap)));
+        }
+
+        return totalAssetMap;
+    }
+
+    /**
      * 회원 한 명의 총자산을 계산한다 — {@code FORMULAS.md §7}의 총자산 행이 정본이다 (D18/D25).
      * <p>
      * 처리 순서:
@@ -73,25 +118,46 @@ public class PortfolioValuationService {
                   상장가로 먼저 채우고 체결이 있는 종목만 최근 체결가로 덮는다 —
                   한 번도 체결되지 않은 종목이 값 없이 남지 않는다
          */
-        List<Long> playerIdList = holdingList.stream()
-                .map(Holding::getPlayerId)
-                .distinct()
-                .toList();
-        Map<Long, Long> pricePtMap = new HashMap<>(playerRepository.findAllById(playerIdList).stream()
-                .collect(Collectors.toMap(Player::getId, Player::getListingPrice)));
-        tradeRepository.findLatestByPlayerIdIn(playerIdList)
-                .forEach(trade -> pricePtMap.put(trade.getPlayerId(), trade.getPrice()));
+        Map<Long, Long> pricePtMap = getPricePtMap(holdingList);
 
         /*
             4단계: 보유 평가액을 더한다.
                   가격은 pt, 자산은 unit이라 곱하기 전에 Money로 단위를 맞춘다
          */
-        long holdingValueUnit = holdingList.stream()
+        long holdingValueUnit = getHoldingValueUnit(holdingList, pricePtMap);
+
+        return Math.addExact(cashUnit, holdingValueUnit);
+    }
+
+    /**
+     * 단건·일괄 평가가 공유하는 상장가와 최신 체결가 조회.
+     * 상장가로 먼저 채우고 체결이 있는 종목만 최근 체결가로 덮는다. 호출: {@code totalAssetUnit}, {@link #totalAssetUnits}.
+     */
+    private Map<Long, Long> getPricePtMap(List<Holding> holdingList) {
+        if (holdingList.isEmpty()) {
+            return Map.of();
+        }
+
+        List<Long> playerIdList = holdingList.stream()
+                .map(Holding::getPlayerId)
+                .distinct()
+                .toList();
+
+        Map<Long, Long> pricePtMap = new HashMap<>(playerRepository.findAllById(playerIdList).stream()
+                .collect(Collectors.toMap(Player::getId, Player::getListingPrice)));
+        tradeRepository.findLatestByPlayerIdIn(playerIdList)
+                .forEach(trade -> pricePtMap.put(trade.getPlayerId(), trade.getPrice()));
+
+        return pricePtMap;
+    }
+
+    /** 단건·일괄 평가가 공유하는 예약 수량 포함 평가액 계산. ORM 값을 현재 스레드에서 읽는다. 호출: {@code totalAssetUnit}, {@link #totalAssetUnits}. */
+    private long getHoldingValueUnit(List<Holding> holdingList, Map<Long, Long> pricePtMap) {
+        return holdingList.stream()
                 .mapToLong(holding -> Math.multiplyExact(
                         Money.ptToUnit(pricePtMap.get(holding.getPlayerId())),
                         Math.addExact(holding.getQuantity(), holding.getLockedQuantity())))
                 .reduce(0L, Math::addExact);
 
-        return Math.addExact(cashUnit, holdingValueUnit);
     }
 }

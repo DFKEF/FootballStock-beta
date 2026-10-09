@@ -1,14 +1,15 @@
 package com.dfkef.footballstock.market.service;
 
-import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
-import com.dfkef.footballstock.bot.domain.ValueTradingCycleOrder;
-import com.dfkef.footballstock.bot.repository.ValueTradingCycleOrderRepository;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.global.error.ErrorCode;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.domain.Order;
 import com.dfkef.footballstock.market.domain.OrderSide;
 import com.dfkef.footballstock.market.domain.OrderStatus;
+import com.dfkef.footballstock.market.domain.OrderEventPolicy;
+import com.dfkef.footballstock.market.dto.OrderExecutionData.OrderValidationResult;
+import com.dfkef.footballstock.market.dto.OrderExecutionData.OrderSubmissionStarted;
+import com.dfkef.footballstock.market.dto.OrderExecutionData.OrderBookChanged;
 import com.dfkef.footballstock.market.dto.OrderRequest;
 import com.dfkef.footballstock.market.dto.OrderModifyRequest;
 import com.dfkef.footballstock.market.dto.OrderResponse;
@@ -26,25 +27,47 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 주문 접수·체결·취소 — 4단계 거래 경로의 조립 서비스 (§11 AI 협업 경계).
  * <p>
  * 접수와 매칭은 하나의 트랜잭션이다 (D21) — 분리하면 가격-시간 우선이 깨진다.
- * 봇({@code BotEngine})도 정확히 이 서비스를 호출한다 — 봇 전용 경로는 만들지 않는다 (D9).
- * <p>
- * 외부 명령은 선수 락을 잡은 뒤 검증·예약·매칭·취소를 공유 코어 {@link OrderExecutor}에 맡기고,
- * 같은 락 안에서 {@link MarketMakerStrategy}로 수량 기반 MM 호가를 맞춘다(주문은 명령 전·후, 취소는 후).
- * 새 MM 상태가 없는 종목에서는 정합화가 아무것도 하지 않는다.
- * <p>
- * <b>호출하는 곳</b> — {@code OrderController}(사용자), {@code BotEngine}(틱마다 취소 후 주문),
- * {@code BotOrderTtlSweeper}(오래된 봇 주문 취소), {@code ListingService.changeBotIntensity}(종목 봇 주문 일괄 취소).
- * <p>
- * <b>락 순서</b> — 선수 행 → 주문 행 → 지갑·보유 행(여러 회원이면 회원 ID 오름차순). 체결과 취소가 같은 순서를 지켜 교착을 피한다(D21).
+ * 봇도 사용자와 같은 주문 서비스를 호출한다 — 봇 전용 체결 경로는 만들지 않는다 (D9).
+ * 외부 명령은 선수 락을 잡은 뒤 검증·예약·매칭·취소를 공유 코어 {@link OrderExecutor}에 맡긴다.
+ * 주문 전·후와 취소 후의 알림은 동기 이벤트이며, 수신부의 실패도 같은 명령을 롤백한다.
+ * <p><b>왜 이벤트로 알리나</b>
+ * <ul>
+ *   <li>수량 기반 MM 호가는 사용자 주문 직전과 주문·취소 직후마다 다시 맞춰야 한다.</li>
+ *   <li>그런데 이 서비스가 봇 쪽 클래스를 직접 부르면 서로를 부르는 고리가 생긴다.
+ *       봇 쪽({@code BotOrderService}·{@code MarketMakerOrderManager})도 주문을 내려고 이 서비스를 부르기 때문이다.</li>
+ *   <li>그래서 이 서비스는 봇을 모른 채 아래 두 사실만 알린다.</li>
+ * </ul>
+ * <p><b>보내는 이벤트</b>
+ * <ul>
+ *   <li>{@code OrderSubmissionStarted}: 새 주문의 검증·예약 직전에 보낸다. 받는 쪽은 MM 호가를 먼저 최신으로 맞춘다.</li>
+ *   <li>{@code OrderBookChanged}: 접수·매칭이나 취소·예약 해제가 끝난 직후에 보낸다. 받는 쪽은 바뀐 호가창에 MM 호가를 맞춘다.</li>
+ * </ul>
+ * <p><b>받는 쪽에서 알아 둘 것</b>
+ * <ul>
+ *   <li>받는 곳은 {@code BotOrderService}의 두 리스너다.</li>
+ *   <li>같은 스레드·같은 트랜잭션에서 바로 실행된다. 그래서 리스너가 실패하면 주문 명령도 함께 롤백된다.</li>
+ *   <li>봇 쪽 경로는 앞뒤 MM 갱신을 스스로 하므로 {@link OrderEventPolicy#SUPPRESS}로 알림을 끄고 부른다.
+ *       끄지 않으면 MM 갱신이 MM 갱신을 다시 부른다.</li>
+ * </ul>
+ * <p><b>호출하는 곳</b>
+ * <ul>
+ *   <li>{@code OrderController}: 사용자 주문·수정·취소·조회</li>
+ *   <li>{@code BotEngine}: 기존 일반 봇·MM 주문</li>
+ *   <li>{@code BotOrderService}·{@code MarketMakerOrderManager}·{@code ValueTradingCycleService}: 봇 주문·취소(알림 끔)</li>
+ * </ul>
+ * <p><b>락 순서</b>: 선수 행 → 주문 행 → 지갑·보유 행(여러 회원이면 회원 ID 오름차순).
  */
 @Service
 @RequiredArgsConstructor
@@ -55,11 +78,9 @@ public class OrderService {
     private final OrderRepository orderRepository;
     private final WalletRepository walletRepository;
     private final HoldingRepository holdingRepository;
-
     private final OrderExecutor orderExecutor;
-    private final ValueTradingCycleOrderRepository valueTradingCycleOrderRepository;
-    private final MarketMakerStrategy marketMakerStrategy;
     private final Clock clock;
+    private final ApplicationEventPublisher eventPublisher;
 
     /**
      * 지정가 주문을 접수하고 즉시 매칭을 시도한다.
@@ -78,10 +99,18 @@ public class OrderService {
      *   <li>잔량이 남으면 그대로 호가장에 대기
      * </ol>
      * 커밋 후 WebSocket 발행은 {@code afterCommit}(트랜잭션 밖, Week 4)에서 처리한다.
-     * <p>
-     * 목록에 없는 검사: 봇 회원이면 종목 봇 강도가 {@code OFF}일 때 {@code BOT_TRADING_DISABLED}로 거절한다.
-     * 매수 예약액은 주문가 × 수량(unit)에 올림 수수료를 더한 값이다.
-     * <b>호출하는 곳</b> — {@code OrderController.placeOrder}, {@code BotEngine.tick}, {@link #modifyOrder}(취소 뒤 재접수).
+     * <p><b>목록에 없는 것</b>
+     * <ul>
+     *   <li>봇 회원이면 종목 봇 강도가 {@code OFF}일 때 {@code BOT_TRADING_DISABLED}로 거절한다.</li>
+     *   <li>매수 예약액은 주문가 × 수량(unit)에 올림 수수료를 더한 값이다.</li>
+     *   <li>알림을 켜고({@code PUBLISH}) 접수하므로 MM 호가가 주문 전·후로 갱신된다.</li>
+     * </ul>
+     * <p><b>호출하는 곳</b>
+     * <ul>
+     *   <li>{@code OrderController.placeOrder}: 사용자 주문</li>
+     *   <li>{@code BotEngine.tick}: 기존 일반 봇 경로</li>
+     * </ul>
+     * {@link #modifyOrder}도 같은 내부 경로로 재접수한다.
      *
      * @param memberId 주문자 회원 ID
      * @param request  종목·방향·가격·수량
@@ -89,27 +118,35 @@ public class OrderService {
      */
     @Transactional
     public OrderResponse placeOrder(long memberId, OrderRequest request) {
-        return placeOrder(memberId, request, false, null, true);
+        return placeOrder(memberId, request, false, OrderEventPolicy.PUBLISH, order -> {}, null);
     }
 
     /**
-     * 봇 전략이 관리하는 호가를 접수한다. 전략 내부 정합화를 다시 호출하지 않는다.
+     * 공통 지정가 경로로 접수하고, 저장된 주문을 매칭 전에 호출부의 근거와 연결한다.
      * <p>
-     * <b>호출하는 곳</b> — {@code MarketMakerReconciler.submitLevels}(정합화 안에서 MM 주문 제출). 여기서 정합화를 또 부르면 재귀가 된다.
+     * 연결 실패 시 주문·예약·매칭도 같은 트랜잭션에서 롤백된다.
+     * 호출부가 호가 갱신을 이미 관리하면 SUPPRESS를 사용한다.
+     * <p><b>왜 매칭 전에 연결하나</b>
+     * <ul>
+     *   <li>매칭 안에서 바로 체결·정산이 일어난다.</li>
+     *   <li>정산이 "이 주문이 어느 근거·회차의 것인지"를 읽으려면 연결 행이 먼저 있어야 한다.</li>
+     * </ul>
+     * <p><b>호출하는 곳</b>(모두 SUPPRESS)
+     * <ul>
+     *   <li>{@code BotOrderService.submitBotSignal}: 근거를 연결하고, 접수 검사에서 정한 수수료율을 넘긴다.</li>
+     *   <li>{@code ValueTradingCycleService.submit}: 회차를 연결한다.</li>
+     *   <li>{@code MarketMakerOrderManager.submitLevels}: 연결할 것이 없다.</li>
+     * </ul>
+     *
+     * @param notificationMode 명령 전·후 동기 이벤트 발행 여부
+     * @param beforeMatch 주문 저장 직후·매칭 직전에 실행할 연결 작업
+     * @param admittedFeeRateBp 접수 검사에서 확정한 수수료율(BP). null이면 현재 설정값
      */
     @Transactional
-    public OrderResponse placeBotOrder(long memberId, OrderRequest request) {
-        return placeOrder(memberId, request, false, null, false);
-    }
-
-    /**
-     * Value 회차 관계를 매칭 전에 저장해 즉시 체결도 같은 회차에 반영한다.
-     * <p>
-     * <b>호출하는 곳</b> — {@code ValueTradingCycleService.submit}. 앞뒤 MM 정합화는 그 서비스가 직접 하므로 여기서는 하지 않는다.
-     */
-    @Transactional
-    public OrderResponse placeCycleOrder(long memberId, OrderRequest request, long cycleId) {
-        return placeOrder(memberId, request, false, cycleId, false);
+    public OrderResponse placeOrder(long memberId, OrderRequest request,
+                                    OrderEventPolicy notificationMode,
+                                    Consumer<Order> beforeMatch, Integer admittedFeeRateBp) {
+        return placeOrder(memberId, request, false, notificationMode, beforeMatch, admittedFeeRateBp);
     }
 
     /**
@@ -122,60 +159,84 @@ public class OrderService {
      */
     @Transactional
     public Optional<OrderResponse> placePostOnlyOrder(long memberId, OrderRequest request) {
-        return Optional.ofNullable(placeOrder(memberId, request, true, null, true));
+        return Optional.ofNullable(placeOrder(memberId, request, true, OrderEventPolicy.PUBLISH, order -> {}, null));
     }
 
     /**
-     * 공개 접수 메서드 넷과 {@link #modifyOrder}가 모이는 실제 접수 경로. 선수 락 → (사전 정합화) → 공유 코어 접수·매칭 → (사후 정합화).
+     * 공개 접수와 수정이 모이는 경로. 선수 락 → 거래 상태 확인 → 사전 알림 → 예약·저장·연결·매칭 → 사후 알림.
      *
      * @param postOnly 참이면 체결 가능한 상대가 있을 때 접수하지 않는다
-     * @param cycleId Value 회차 ID. 있으면 주문 저장 직후 매칭 전에 회차 연결을 남긴다
-     * @param reconcile 참이면 명령 전·후에 MM 호가를 정합화한다. 정합화 안에서 부를 때는 거짓
-     * @return 접수된 주문 응답. post-only로 보류했으면 {@code null}
+     * @param beforeMatch 주문 저장 직후·매칭 전에 실행할 연결 작업
+     * @param admittedFeeRateBp 확정한 수수료율(BP). null이면 현재 설정값
+     * @return 접수된 주문 응답. post-only로 보류했으면 null
      */
     private OrderResponse placeOrder(long memberId, OrderRequest request, boolean postOnly,
-                                     Long cycleId, boolean reconcile) {
+                                     OrderEventPolicy notificationMode,
+                                     Consumer<Order> beforeMatch, Integer admittedFeeRateBp) {
         Player player = playerRepository.findWithLockById(request.playerId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
         if (player.getStatus() != PlayerStatus.LISTED) {
             throw new BusinessException(ErrorCode.PLAYER_NOT_LISTED);
         }
 
-        // 명령 전 MM 정합화 — 상장 직후·재시작·직전 자원 변화로 비어 있는 MM 호가를 먼저 맞춘다.
-        if (reconcile) {
-            marketMakerStrategy.reconcile(player);
+        // 검증·예약 전에 같은 트랜잭션의 수신부에 주문 시작을 알린다.
+        if (notificationMode == OrderEventPolicy.PUBLISH) {
+            eventPublisher.publishEvent(new OrderSubmissionStarted(player.getId(), memberId));
         }
 
-        // 검증 → 예약 → 저장 → 매칭은 공유 코어가 한다.
-        Order order = orderExecutor.submit(player, memberId, request, postOnly, savedOrder -> {
-            if (cycleId != null) {
-                valueTradingCycleOrderRepository.save(new ValueTradingCycleOrder(savedOrder.getId(), cycleId));
-            }
-        });
-        if (order == null) {
-            return null;
-        }
+        // 검증 → 예약 → 저장 → 근거 연결 → 매칭은 공유 코어가 한다.
+        Order order = orderExecutor.submit(player, memberId, request, postOnly, beforeMatch, admittedFeeRateBp);
+        if (order == null) return null;
 
-        // 체결로 바뀐 N·자산을 같은 선수 락 안에서 MM 호가에 반영한다.
-        if (reconcile) {
-            marketMakerStrategy.reconcile(player);
+        // 접수·매칭이 끝난 호가창 변경을 같은 트랜잭션에서 알린다.
+        if (notificationMode == OrderEventPolicy.PUBLISH) {
+            eventPublisher.publishEvent(new OrderBookChanged(player.getId()));
         }
-
         return toOrderResponse(order);
     }
 
     /**
-     * 수량 기반 MM 종목의 MM 호가를 선수 락 아래에서 정합화한다. 새 MM 상태가 없는 종목이면 아무것도 하지 않는다.
-     * <p>
-     * <b>호출하는 곳</b> — {@code BotEngine.tick}(새 MM 봇 차례. 시작·복구·설정 전환·배당으로 바뀐 자산 반영).
+     * 기존 트랜잭션에서 선수 락 아래 고정 예산으로 접수 가능 여부만 확인한다.
+     * 예약 자산을 변경하지 않으며 정상 거절은 {@code OrderValidationResult}의 거절 사유로 반환한다.
+     * <p><b>왜 새 트랜잭션을 열지 않나</b>({@code MANDATORY})
+     * <ul>
+     *   <li>검사에서 잡은 지갑·보유 락을 같은 트랜잭션의 실제 접수까지 유지해야 한다.</li>
+     *   <li>그래야 검사와 접수 사이에 자산이 바뀌지 않는다.</li>
+     * </ul>
+     * <p>거래 중이 아닌 종목은 정상 거절이 아니라 예외다.
+     * <p><b>호출하는 곳</b>: {@code BotOrderService.submitBotSignal}(공통 접수 코어).
      *
-     * @param playerId 종목 ID
+     * @param fixedBudgetUnit 고정 매수 예산(unit)
+     * @return 이번 접수에 쓸 수수료율과 거절 사유(통과면 {@code null})
      */
-    @Transactional
-    public void reconcileMarketMaker(long playerId) {
+    @Transactional(propagation = Propagation.MANDATORY)
+    public OrderValidationResult checkOrderSubmission(long memberId, OrderRequest request, long fixedBudgetUnit) {
+        Player player = playerRepository.findWithLockById(request.playerId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
+        if (player.getStatus() != PlayerStatus.LISTED) {
+            throw new BusinessException(ErrorCode.PLAYER_NOT_LISTED);
+        }
+        return orderExecutor.checkOrderSubmission(player, memberId, request, fixedBudgetUnit);
+    }
+
+    /**
+     * 기존 트랜잭션의 선수 락 아래 최신 기준가(pt)를 조회한다. 체결이 없으면 상장가다.
+     * 기준가는 주문 가격 밴드의 중심이다.
+     * <p><b>호출하는 곳</b>: {@code BotOrderService.evaluateBotDecision}. 틱이 시작된 뒤에 난 체결까지 반영한 기준가가 필요하다.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public long referencePrice(long playerId) {
         Player player = playerRepository.findWithLockById(playerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
-        marketMakerStrategy.reconcile(player);
+        return orderExecutor.referencePrice(player);
+    }
+
+    /** 기존 선수 락 아래 최신 공통 접수 가격 범위(pt)를 조회한다. 가격 선택과 접수 검증이 같은 규칙을 쓴다. 호출: {@code BotOrderService.prepareNewSignals}. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public OrderValidator.PriceBand priceBand(long playerId) {
+        Player player = playerRepository.findWithLockById(playerId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
+        return orderExecutor.priceBand(player);
     }
 
     /**
@@ -212,7 +273,7 @@ public class OrderService {
         );
 
         orderExecutor.cancel(previousOrder);
-        return placeOrder(memberId, replacementRequest, false, null, true);
+        return placeOrder(memberId, replacementRequest, false, OrderEventPolicy.PUBLISH, order -> {}, null);
     }
 
     /**
@@ -228,25 +289,24 @@ public class OrderService {
      */
     @Transactional
     public void cancelOrder(long memberId, long orderId) {
-        cancelOrder(memberId, orderId, true);
+        cancelOrder(memberId, orderId, OrderEventPolicy.PUBLISH);
     }
 
     /**
-     * 봇 전략의 취소 명령. 취소 도중 같은 전략을 재호출하지 않는다.
-     * <p>
-     * <b>호출하는 곳</b> — {@code MarketMakerReconciler}(계획에 없는 MM 주문·OFF 정지), {@code ValueTradingCycleService}(회차 주문 정리).
+     * 단건 취소의 공통 경로. 선수 락 → 주문 락·소유자 확인 → 예약 해제 → 사후 알림.
+     * 호출부가 이미 호가 갱신을 관리하면 SUPPRESS로 중복 호출을 막는다.
+     * <p><b>호출하는 곳</b>
+     * <ul>
+     *   <li>{@link #cancelOrder(long, long)}: 사용자 취소. PUBLISH</li>
+     *   <li>{@code MarketMakerOrderManager}: 계획에 없는 MM 주문, OFF 정지. SUPPRESS</li>
+     *   <li>{@code ValueTradingCycleService}: 회차 주문 정리. SUPPRESS</li>
+     *   <li>{@code BotOrderService}: 관리 전환 때 옛 주문, 만료 주문. SUPPRESS</li>
+     * </ul>
+     *
+     * @param notificationMode 취소 뒤 {@code OrderBookChanged} 발행 여부
      */
     @Transactional
-    public void cancelBotOrder(long memberId, long orderId) {
-        cancelOrder(memberId, orderId, false);
-    }
-
-    /**
-     * 두 공개 취소 메서드가 모이는 실제 취소 경로. 선수 락 → 주문 락·소유자 확인 → 예약 해제 → (사후 정합화).
-     *
-     * @param reconcile 참이면 취소 뒤 MM 호가를 정합화한다. 정합화·회차 판단 안에서 부를 때는 거짓
-     */
-    private void cancelOrder(long memberId, long orderId, boolean reconcile) {
+    public void cancelOrder(long memberId, long orderId, OrderEventPolicy notificationMode) {
         long playerId = orderRepository.findPlayerIdByOrderId(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
 
@@ -259,11 +319,12 @@ public class OrderService {
         orderExecutor.cancel(order);
         log.info("Member order cancelled. memberId={}, orderId={}, playerId={}", memberId, orderId, playerId);
 
-        // 취소로 바뀐 호가창을 같은 선수 락 안에서 MM 호가에 반영한다.
-        if (reconcile) {
-            marketMakerStrategy.reconcile(player);
+        // 예약 해제가 끝난 호가창 변경을 같은 트랜잭션에서 알린다.
+        if (notificationMode == OrderEventPolicy.PUBLISH) {
+            eventPublisher.publishEvent(new OrderBookChanged(playerId));
         }
     }
+
 
     /** 다른 회원의 주문이면 존재를 드러내지 않도록 {@code ORDER_NOT_FOUND}로 거절한다. 호출: {@link #cancelOrder}, {@link #modifyOrder}. */
     private void verifyOrderOwner(Order order, long memberId) {
@@ -273,113 +334,122 @@ public class OrderService {
     }
 
     /**
-     * 봇 한 명이 담당 선수에 낸 활성 주문을 모두 취소하고 예약 자산을 해제한다.
-     * <p>
-     * {@link #cancelOrder(long, long)}는 사용자가 취소할 주문 ID 하나를 알고 호출하는
-     * 단건 경로다.<br>반면 {@code BotEngine}은 봇 회원 ID와 담당 선수 ID만 알고 있으며,
-     * 새 주문을 평가하기 전에 그 조합의 활성 주문을 전부 교체해야 한다.<br>Engine이 주문을
-     * 직접 조회해 {@code cancelOrder}를 반복 호출하면 활성 주문을 고르는 책임이 Engine으로
-     * 새고, 주문마다 트랜잭션이 끝나 뒤쪽 취소가 실패했을 때 앞쪽 주문만 취소될 수 있다.
-     * <br><br><b>그래서 이 메서드가 대상 조회부터 전체 취소·예약 해제까지 한 트랜잭션으로 묶는다.</b>
-     * <p>
-     * 단건 취소와 같은 player 락을 먼저 잡되, 지갑·보유 행은 방향별 합계를 계산한 뒤
-     * 한 번씩만 잠근다. {@code BotEngine}은 이 메서드가 끝난 뒤 새 스냅샷을 만든다.
-     * <p>
-     * <b>호출하는 곳</b> — {@code BotEngine.tick}(봇마다 평가 전), {@code BotOrderTtlSweeper.tick}(TTL이 지난 조합).
-     *
-     * @param memberId 봇 회원 ID
-     * @param playerId 담당 선수 ID
-    */
+     * 회원·종목의 활성 주문을 한 트랜잭션에서 취소하고 예약을 해제한다. 취소 뒤 알림을 켠다(PUBLISH).
+     * <p><b>호출하는 곳</b>: 운영 코드에는 없다. 봇 정리 경로는 알림을 끄는 인자 3개짜리를 {@code BotOrderService}에서 부른다.
+     */
     @Transactional
     public void cancelActiveOrders(long memberId, long playerId) {
-        // 체결·신규 주문과 같은 선수 락으로 취소 대상을 고정한다.
-        Player player = playerRepository.findWithLockById(playerId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
-
-        List<Order> activeOrderList = orderRepository
-                .findWithLockByMemberIdAndPlayerIdAndStatusInOrderByCreatedAtAscIdAsc(
-                        memberId,
-                        playerId,
-                        List.of(OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
-                );
-
-        if (activeOrderList.isEmpty()) {
-            return;
-        }
-
-        // 활성 주문을 취소하고, 방향별로 해제할 예약 자산을 합산한다.
-        Instant now = clock.instant();
-        long buyReservationUnit = 0L;
-        long sellReservationQuantity = 0L;
-
-        for (Order order : activeOrderList) {
-            order.cancel(now);
-
-            if (order.getSide() == OrderSide.BUY) {
-                buyReservationUnit = Math.addExact(
-                        buyReservationUnit,
-                        orderExecutor.remainingBuyReservationUnit(order)
-                );
-            } else {
-                sellReservationQuantity = Math.addExact(
-                        sellReservationQuantity,
-                        order.getRemainingQuantity()
-                );
-            }
-        }
-
-        // 합산한 예약을 지갑과 보유 행에서 한 번씩 해제한다.
-        if (buyReservationUnit > 0L) {
-            Wallet wallet = walletRepository.findWithLockByMemberId(memberId)
-                    .orElseThrow(() -> new IllegalStateException(
-                            "wallet not found. memberId=" + memberId
-                    ));
-            wallet.releaseReserved(buyReservationUnit);
-        }
-
-        if (sellReservationQuantity > 0L) {
-            Holding holding = holdingRepository.findWithLockByMemberIdAndPlayerId(
-                            memberId,
-                            playerId
-                    )
-                    .orElseThrow(() -> new IllegalStateException(
-                            "holding not found. memberId=" + memberId + " playerId=" + playerId
-                    ));
-            holding.releaseReserved(sellReservationQuantity);
-        }
-        log.debug("Active orders cancelled. memberId={}, playerId={}, orderCount={}",
-                memberId, playerId, activeOrderList.size());
-
-        // 취소로 바뀐 호가창을 같은 선수 락 안에서 MM 호가에 반영한다.
-        marketMakerStrategy.reconcile(player);
+        cancelActiveOrders(memberId, playerId, OrderEventPolicy.PUBLISH);
     }
 
     /**
-     * 종목의 모든 봇 활성 주문을 취소하고 회원별 예약 자산을 해제한다.
-     * <p>
-     * <b>호출하는 곳</b> — {@code ListingService.changeBotIntensity}(관리자가 종목 봇 강도를 바꿀 때).
-     * 주문은 회원 ID 순으로 잠겨 오고, 지갑·보유 행도 회원 ID 오름차순({@code TreeMap}·{@code TreeSet})으로 잠가 체결 경로와 교착하지 않는다.
-     *
-     * @param playerId 봇 주문을 정리할 선수 ID
+     * 회원·종목의 활성 주문을 모두 잠근 뒤 방향별 예약을 합산해 해제한다.
+     * 봇 근거 종료나 전략 판단은 호출부가 담당한다.
+     * <p><b>호출하는 곳</b>: {@code BotOrderService.cancelActiveOrders}. OFF·은퇴·기존 일반 봇의 선취소에서 SUPPRESS로 부른다.
      */
     @Transactional
-    public void cancelActiveBotOrders(long playerId) {
-        // 체결·신규 주문과 같은 선수 락으로 취소 대상을 고정한다.
-        Player player = playerRepository.findWithLockById(playerId)
+    public void cancelActiveOrders(long memberId, long playerId, OrderEventPolicy notificationMode) {
+        // 선수 락 → 이 회원·종목의 활성 주문 잠금 순서로 잡는다.
+        playerRepository.findWithLockById(playerId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
+        List<Order> activeOrderList = orderRepository
+                .findWithLockByMemberIdAndPlayerIdAndStatusInOrderByCreatedAtAscIdAsc(
+                        memberId, playerId, List.of(OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED));
+
+        cancelOrders(playerId, activeOrderList, notificationMode);
+    }
+
+    /**
+     * 선택한 주문을 소유자·종목 확인 후 회원 ID 순으로 잠그고, 활성 잔량만 취소한다.
+     * <p>
+     * 누락·다른 소유자·다른 종목은 ORDER_NOT_FOUND다. 이미 끝난 주문은 건너뛴다.
+     * 모든 주문을 확인한 뒤 취소·예약 해제를 실행하고 사후 알림은 한 번만 발행한다.
+     * <p><b>왜 확인을 먼저 다 끝내나</b>
+     * <ul>
+     *   <li>주문 행을 모두 잠그고 확인한 뒤에야 지갑·보유 행을 잠근다. 클래스에 적은 락 순서(주문 행 → 지갑·보유 행)를 지키기 위해서다.</li>
+     *   <li>확인에서 하나라도 걸리면 아무것도 바꾸지 않은 채 예외로 끝난다.</li>
+     * </ul>
+     * <p><b>호출하는 곳</b>
+     * <ul>
+     *   <li>{@code BotOrderService.applyBotDecision}: 전략이 지목한 주문</li>
+     *   <li>{@code BotOrderService.cancelActiveBotOrders}: 강도 전환</li>
+     * </ul>
+     *
+     * @param orderIdsByMemberId 회원별로 취소할 주문 ID 목록
+     */
+    @Transactional
+    public void cancelOrders(long playerId, Map<Long, List<Long>> orderIdsByMemberId,
+                             OrderEventPolicy notificationMode) {
+        /*
+            1단계: 선수 락을 잡고, 주문 ID마다 소유자를 하나로 정리한다.
+                  같은 주문 ID가 서로 다른 회원 아래 들어 있으면 거절한다
+         */
+        playerRepository.findWithLockById(playerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND));
 
-        // 수량 기반 MM의 지속 호가는 여기서 지우지 않는다. OFF면 아래 정합화가 정상 취소하고, LOW면 그대로 유지한다.
-        Long ladderMarketMakerId = marketMakerStrategy.ladderMarketMakerId(playerId).orElse(null);
-        List<Order> activeOrderList = orderRepository
-                .findWithLockByPlayerIdAndBotRoleAndStatusInOrderByMemberIdAscCreatedAtAscIdAsc(
-                        playerId,
-                        List.of(OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
-                )
-                .stream()
-                .filter(order -> !order.getMember().getId().equals(ladderMarketMakerId))
+        Map<Long, Long> ownerByOrderId = new TreeMap<>();
+        orderIdsByMemberId.forEach((memberId, orderIds) -> orderIds.forEach(orderId -> {
+            Long previousOwner = ownerByOrderId.putIfAbsent(orderId, memberId);
+            if (previousOwner != null && !previousOwner.equals(memberId)) {
+                throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
+            }
+        }));
+
+        if (ownerByOrderId.isEmpty()) return;
+
+        /*
+            2단계: 주문을 회원 ID 순으로 모두 잠그고, 누락·다른 소유자·다른 종목이 없는지 확인한다
+         */
+        List<Order> selectedOrderList = orderRepository.findWithLockByIdInOrderByMemberIdAscCreatedAtAscIdAsc(
+                List.copyOf(ownerByOrderId.keySet()));
+
+        if (selectedOrderList.size() != ownerByOrderId.size()) {
+            throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
+        }
+
+        for (Order order : selectedOrderList) {
+            verifyOrderOwner(order, ownerByOrderId.get(order.getId()));
+            if (order.getPlayer().getId() != playerId) {
+                throw new BusinessException(ErrorCode.ORDER_NOT_FOUND);
+            }
+        }
+
+        /*
+            3단계: 이미 끝난 주문은 건너뛰고, 활성 주문만 한 번에 취소한다
+         */
+        List<Order> activeOrderList = selectedOrderList.stream()
+                .filter(order -> order.getStatus() == OrderStatus.NEW || order.getStatus() == OrderStatus.PARTIALLY_FILLED)
                 .toList();
 
-        // 모든 주문에 같은 시각으로 취소를 반영하고, 회원별 예약 해제량을 합산한다.
+        cancelOrders(playerId, activeOrderList, notificationMode);
+    }
+
+    /**
+     * 이미 잠근 활성 주문들의 남은 수량을 한꺼번에 취소하고, 묶여 있던 예약을 회원별로 한 번씩 푼다.
+     * <p><b>왜 한꺼번에 하나</b>
+     * <ul>
+     *   <li>단건 취소({@code OrderExecutor.cancel})를 반복하면 주문 하나마다 지갑·보유 행을 잠근다.
+     *       그러면 같은 회원의 지갑을 여러 번 잠그고, 잠그는 순서도 주문 순서를 따라가게 된다.</li>
+     *   <li>여기서는 지갑·보유 행을 마지막에 회원 ID 오름차순으로 한 번씩만 잠근다. 클래스에 적은 락 순서를 그대로 지킨다.</li>
+     * </ul>
+     * <p><b>흐름</b>
+     * <ol>
+     *   <li>모든 주문을 같은 시각으로 취소하고, 회원별 매수 예약 금액·매도 예약 수량을 더해 둔다.</li>
+     *   <li>회원 ID 오름차순으로 지갑·보유 행을 잠그고, 더해 둔 예약을 한 번씩 해제한다.</li>
+     *   <li>{@code PUBLISH}면 {@code OrderBookChanged}를 한 번 보낸다.</li>
+     * </ol>
+     * <p><b>호출하는 곳</b>
+     * <ul>
+     *   <li>인자 3개짜리 {@code cancelActiveOrders}: 회원·종목의 활성 주문을 잠근 뒤</li>
+     *   <li>공개 {@code cancelOrders}: 소유자·종목 확인이 끝난 뒤</li>
+     * </ul>
+     */
+    private void cancelOrders(long playerId, List<Order> activeOrderList, OrderEventPolicy notificationMode) {
+        if (activeOrderList.isEmpty()) return;
+
+        /*
+            1단계: 모든 주문에 같은 시각으로 취소를 반영하고, 회원별 예약 해제량을 합산한다
+         */
         Instant now = clock.instant();
         Map<Long, Long> buyReservationByMemberId = new TreeMap<>();
         Map<Long, Long> sellReservationByMemberId = new TreeMap<>();
@@ -403,7 +473,9 @@ public class OrderService {
             }
         }
 
-        // 회원 ID 오름차순으로 지갑·보유 행을 잠그고 합산한 예약을 한 번씩 해제한다.
+        /*
+            2단계: 회원 ID 오름차순으로 지갑·보유 행을 잠그고 합산한 예약을 한 번씩 해제한다
+         */
         TreeSet<Long> memberIdSet = new TreeSet<>();
         memberIdSet.addAll(buyReservationByMemberId.keySet());
         memberIdSet.addAll(sellReservationByMemberId.keySet());
@@ -427,11 +499,15 @@ public class OrderService {
                 holding.releaseReserved(sellReservationQuantity);
             }
         }
-        log.info("Active bot orders cancelled. playerId={}, orderCount={}, memberCount={}",
+        log.debug("Active orders cancelled. playerId={}, orderCount={}, memberCount={}",
                 playerId, activeOrderList.size(), memberIdSet.size());
 
-        // 강도 전환을 MM 호가에 반영한다. OFF면 MM 주문을 정상 취소하고, LOW면 자산이 허용하는 호가를 유지한다.
-        marketMakerStrategy.reconcile(player);
+        /*
+            3단계: 알림이 켜져 있으면 바뀐 호가창을 한 번만 알린다
+         */
+        if (notificationMode == OrderEventPolicy.PUBLISH) {
+            eventPublisher.publishEvent(new OrderBookChanged(playerId));
+        }
     }
 
     /**
@@ -542,7 +618,10 @@ public class OrderService {
                 order.getStatus().name(),
                 order.getQuantity() - order.getRemainingQuantity(),
                 order.getRemainingQuantity(),
-                order.getCreatedAt()
+                order.getCreatedAt(),
+                order.getMember().getId(),
+                order.getMember().getNickname(),
+                order.getFeeRateSnapshotBp()
         );
     }
 }

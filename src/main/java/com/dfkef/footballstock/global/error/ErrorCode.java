@@ -23,12 +23,17 @@ public enum ErrorCode {
     LOGIN_FAILED(HttpStatus.UNAUTHORIZED, "Invalid email or password"),
     INVALID_REFRESH_TOKEN(HttpStatus.UNAUTHORIZED, "Invalid or expired refresh token"),
     MEMBER_NOT_FOUND(HttpStatus.NOT_FOUND, "Member not found"),
+    ACCOUNT_WITHDRAWAL_NOT_ALLOWED(HttpStatus.CONFLICT, "Sell all shares before withdrawing the account"),
+    ACCOUNT_WITHDRAWAL_CONFLICT(HttpStatus.CONFLICT, "Account assets changed; retry account withdrawal"),
     INVALID_PROFILE_IMAGE(HttpStatus.BAD_REQUEST, "Profile image must be a JPEG or PNG up to 5 MB"),
 
     // 상장·봇 강도·거래 상태
     DUPLICATE_LISTING(HttpStatus.CONFLICT, "Player is already listed"),
+    INVALID_CURRENT_CLUB(HttpStatus.BAD_REQUEST, "Selected team is not a verified current club candidate"),
     INVALID_BOT_INTENSITY(HttpStatus.BAD_REQUEST, "Bot intensity must be exactly HIGH, LOW, or OFF"),
+    INVALID_MARKET_CONFIG(HttpStatus.BAD_REQUEST, "Market configuration key or value is invalid"),
     INVALID_TRADING_STATUS(HttpStatus.BAD_REQUEST, "Trading status must be exactly LISTED or SUSPENDED"),
+    INVALID_TRADING_STOP_REASON(HttpStatus.BAD_REQUEST, "Trading stop reason must contain 1 to 255 characters"),
     PLAYER_NOT_LISTED(HttpStatus.CONFLICT, "Player is not listed for trading"),
 
     // 주문 접수 검증 (§4.1)

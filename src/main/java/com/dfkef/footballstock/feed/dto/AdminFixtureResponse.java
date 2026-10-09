@@ -16,6 +16,28 @@ public final class AdminFixtureResponse {
     }
 
     /**
+     * 저장된 최신 스탯을 사용한 주당 배당 예상액. 미수집 스탯·계산 불가 금액은 null이다.
+     * @param playerId 내부 선수 ID
+     * @param playerName 선수 이름
+     * @param teamSide 경기에서 뛴 홈·원정
+     * @param minutes 출전 시간(분). 미수집이면 null
+     * @param goals 골 수. 미수집이면 null
+     * @param assists 도움 수. 미수집이면 null
+     * @param ratingMilli 경기 평점 ×1,000. 미수집이면 null
+     * @param redCards 퇴장 수. 미수집이면 null
+     * @param statScoreMilli 현재 스탯 점수 ×1,000. 미수집이면 null
+     * @param dividendUnit 주당 배당 단위(unit)
+     * @param difficultyWeightMilli 동결된 난이도 가중치 ×1,000. 미확정이면 null
+     * @param perShareAmountUnit 예상 주당 배당(unit). 자료가 부족하면 null
+     */
+    public record DividendPreviewPlayer(
+            long playerId, String playerName, MatchSide teamSide,
+            Integer minutes, Integer goals, Integer assists, Integer ratingMilli, Integer redCards,
+            Long statScoreMilli, long dividendUnit, Long difficultyWeightMilli, Long perShareAmountUnit
+    ) {
+    }
+
+    /**
      * 경기 목록의 한 행. {@code Fixture} 엔티티에서 화면에 필요한 값만 옮긴다.
      * <p>
      * <b>만드는 곳</b> — {@code AdminFixtureController.getFixtures}.

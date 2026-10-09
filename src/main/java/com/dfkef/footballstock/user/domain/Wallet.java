@@ -16,7 +16,7 @@ import lombok.NoArgsConstructor;
  * 예약은 소유권 이동이 아니므로 회원의 실제 현금은 {@code balance + lockedBalance}다 — 총자산·정합성 검사가 둘을 더한다.
  * <p>
  * <b>바꾸는 곳</b> — 주문({@code OrderService}), 체결 정산({@code TradeSettler}), 배당({@code DividendService}),
- * 가입 시드({@code AuthService}), 봇 초기 자금({@code BotProvisioningService}). setter 없이 아래 메서드로만 바꾼다.
+ * 가입 시드({@code AuthService}), 봇 초기 자금({@code BotSetupService}). setter 없이 아래 메서드로만 바꾼다.
  * 소유권이 움직이는 경우(체결·배당·시드 등)는 호출한 서비스가 같은 트랜잭션에서 거래 기록도 남긴다.
  * <p>
  * 잔액을 바꾸는 경로는 {@code WalletRepository.findWithLockByMemberId}로 행을 잠근 뒤 진행한다(§6.1).
@@ -46,7 +46,7 @@ public class Wallet {
     /**
      * 회원 생성 직후 쓸 잔액·예약액 0의 지갑을 만든다.
      * <p>
-     * <b>호출하는 곳</b> — {@code AuthService.signup}, {@code BotProvisioningService}. 이어서 {@link #deposit}으로 시작 자금을 넣는다.
+     * <b>호출하는 곳</b> — {@code AuthService.signup}, {@code BotSetupService}. 이어서 {@link #deposit}으로 시작 자금을 넣는다.
      */
     public static Wallet createEmpty(long memberId) {
         Wallet wallet = new Wallet();
@@ -111,7 +111,7 @@ public class Wallet {
      * 잔액을 늘린다 — 매도 대금, 시드머니, 보너스, 배당.
      * <p>
      * <b>호출하는 곳</b> — {@code TradeSettler}(매도 대금), {@code DividendService}(배당), {@code AuthService}(가입 시드),
-     * {@code BotProvisioningService}(봇 초기 자금).
+     * {@code BotSetupService}(봇 초기 자금).
      *
      * @param amount 입금할 금액(unit)
      */

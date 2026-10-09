@@ -16,6 +16,10 @@ import java.time.Instant;
  * @param statScoreMilli 배당 계산에 사용한 경기 점수 S(×1,000). 난이도 w를 곱하기 전 값이다
  * @param perShareAmountUnit 주당 확정 배당(unit) = S × w × D
  * @param settledAt 배당 확정 시각
+ * @param minutes 출전 시간(분). 경기 스탯이 없으면 null
+ * @param goals 득점 수. 경기 스탯이 없으면 null
+ * @param assists 도움 수. 경기 스탯이 없으면 null
+ * @param redCards 퇴장 수. 경기 스탯이 없으면 null
  */
 public record PlayerDividendResponse(
         long fixtureId,
@@ -25,6 +29,10 @@ public record PlayerDividendResponse(
         Instant kickoffAt,
         long statScoreMilli,
         long perShareAmountUnit,
-        Instant settledAt
+        Instant settledAt,
+        Integer minutes,
+        Integer goals,
+        Integer assists,
+        Integer redCards
 ) {
 }

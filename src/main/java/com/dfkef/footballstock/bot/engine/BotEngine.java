@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.bot.engine;
 
+import com.dfkef.footballstock.bot.domain.BotStrategyType;
+
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.domain.BotLifecycleStatus;
 import com.dfkef.footballstock.bot.dto.BotContext;
@@ -19,8 +21,10 @@ import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.global.error.BusinessException;
 import com.dfkef.footballstock.market.dto.OrderRequest;
 import com.dfkef.footballstock.market.service.OrderService;
+import com.dfkef.footballstock.bot.service.BotOrderService;
 import com.dfkef.footballstock.player.domain.BotIntensity;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -40,9 +44,9 @@ import org.springframework.stereotype.Component;
  * 지속 주문을 관리하는 MM·VALUE도 {@link BotStrategy} 진입점으로 실행한다.
  * 두 전략의 주문은 틱마다 전부 취소하지 않는다.
  * <p>
- * 주문 위생 규칙: cancel-replace 방식(<b>취소가 항상 먼저</b>, {@link #tick()} 참조),
- * TTL 60초, 선수·방향별 활성 주문은 3건 이하로 유지한다 — 지키지 않으면 예약
- * 자산이 무한히 잠긴다.
+ * 모멘텀·패닉은 유효한 미체결 주문을 유지한다. 나이·빈 신규 판단으로 취소하지 않는다.
+ * 모멘텀은 봇·선수당 한 건, 패닉은 방향별 세 건 안에서 새 근거만 검토한다.
+ * 기존 주문의 예약 자산은 신규 주문 예산과 구분한다.
  * <p>
  * <b>호출하는 곳</b> — Spring 스케줄러만 {@link #tick()}을 부른다(기동 3초 뒤부터, 이전 틱이 끝나고 5초마다).
  */
@@ -57,7 +61,7 @@ public class BotEngine {
     /** 틱 위상을 어긋나게 두는 고정 오프셋(ms). 무작위 지터는 리플레이 결정론을 깨므로 쓰지 않는다. */
     private static final long TICK_PHASE_OFFSET_MILLIS = 3_000L;
 
-    /** LOW 틱 샘플링 주기 설정 키 — 이 값으로 나눠떨어지는 틱에서만 평가한다 (D10). */
+    /** LOW 신규 참여 틱 설정 키. 모멘텀·패닉의 기존 근거 검사는 비참여 틱에도 한다. */
     private static final String LOW_TICK_DIVISOR = "bot_low_tick_divisor";
 
     /** LOW 주문 수량 배율(%) 설정 키 — HIGH 수량을 이 비율로 줄인다 (D10). */
@@ -68,7 +72,9 @@ public class BotEngine {
 
     private final BotConfigRepository botConfigRepository;
     private final BotContextFactory botContextFactory;
+    private final BotInputLifecycle botInputLifecycle;
     private final OrderService orderService;
+    private final BotOrderService botOrderService;
     private final MarketConfigService marketConfigService;
     private final ValueInvestorStrategy valueInvestorStrategy;
     private final MomentumStrategy momentumStrategy;
@@ -87,23 +93,18 @@ public class BotEngine {
      * {@code @Scheduled(fixedDelay = ...)} + {@code @EnableScheduling}으로 등록하고,
      * 틱 위상을 고정 오프셋으로 어긋나게 둔다 (D31). 절차:
      * <pre>{@code
-     * sharedSnapshot = botContextFactory.loadTickSnapshot(activeBots);
-     * for (bot : activeBots) {           // bot_intensity=OFF 선수는 스킵 (D10)
-     *     // ① 취소가 먼저다 — 순서가 뒤집히면 호가가 깜빡인다 (아래 설명)
-     *     이 봇·이 선수의 활성 주문 전부 cancel → 예약 자산 해제
-     *     // ② 취소 후 가용 자산과 같은 총자산이 담긴 공통 스냅샷에서 컨텍스트를 만든다
-     *     ctx = botContextFactory.create(bot, sharedSnapshot);
-     *     intents = bot.strategy.evaluate(ctx);
-     *     // ③ 유저와 같은 경로를 탄다 (D9)
-     *     orderService.placeOrder(bot.memberId, ...);
+     * now = clock.instant();
+     * botInputLifecycle.clearExpiredClosingFixtures(now, activeBots);
+     * sharedSnapshot = botContextFactory.loadTickSnapshot(activeBots, now);
+     * for (bot : activeBots) {
+     *     OFF·은퇴 대상은 잔량 취소 후 신규 판단 생략
+     *     MM·Value는 BotStrategy의 기존 지속 주문 관리
+     *     모멘텀·패닉은 BotOrderService.evaluateBotDecision → 고정 의도 커밋
+     *                  → BotOrderService.submitBotSignal → 공통 접수·매칭·정산
+     *     LOW 비참여도 기존 근거 검사, 신규 기회는 쌓지 않음
      * }
      * }</pre>
-     * <b>cancel이 evaluate보다 먼저여야 하는 이유</b> — 수량 클램프(D44)가 가용
-     * 자산(예약 제외)을 기준으로 계산하기 때문이다. 취소를 나중에 하면 직전 틱의
-     * 자기 주문이 자산을 잡고 있어 이번 틱은 수량 0으로 계산되고, 그 뒤 취소가
-     * 일어나 호가가 사라진다. 다음 틱엔 자산이 풀려 다시 주문이 나가므로
-     * <b>호가가 틱마다 나타났다 사라지는 진동</b>이 생긴다. "cancel-replace"라는
-     * 이름 그대로 취소가 앞이다.
+     * 무효 주문의 명시 취소는 신규 의도 저장보다 먼저다. 취소 실패는 해당 봇만 격리한다.
      */
     @Scheduled(initialDelay = TICK_PHASE_OFFSET_MILLIS, fixedDelay = TICK_MILLIS)
     public void tick() {
@@ -112,7 +113,10 @@ public class BotEngine {
                   활성 봇이 비어 있어도 스냅샷은 항상 읽는다. 가격 이력 리셋을 담당하기 때문이다
          */
         List<BotConfig> activeBots = botConfigRepository.findAllByStatusOrderByBotIdAsc(BotLifecycleStatus.ACTIVE);
-        TickSnapshot sharedSnapshot = botContextFactory.loadTickSnapshot(activeBots);
+        Instant now = clock.instant();
+        // 종료 입력 정리는 전체 활성 대상의 관측 여부를 확인할 수 있는 이 경로에서만 수행한다.
+        botInputLifecycle.clearExpiredClosingFixtures(now, activeBots);
+        TickSnapshot sharedSnapshot = botContextFactory.loadTickSnapshot(activeBots, now);
         if (activeBots.isEmpty()) {
             return;
         }
@@ -142,8 +146,11 @@ public class BotEngine {
                   MM 호가와 VALUE 회차 주문은 틱마다 전부 취소하지 않는다
          */
         // 수량 기반 MM 상태가 있는 종목 ID. 이 종목의 MM 봇은 지속 호가 흐름을 탄다.
-        Set<Long> ladderPlayerIdSet = marketMakerStateRepository.findAllById(activeBots.stream()
-                        .map(bot -> bot.getPlayer().getId()).distinct().toList())
+        Set<Long> ladderPlayerIdSet = marketMakerStateRepository.findAllById(
+                        activeBots.stream()
+                                .map(bot -> bot.getPlayer().getId())
+                                .distinct()
+                                .toList())
                 .stream()
                 .map(state -> state.getPlayerId())
                 .collect(Collectors.toSet());
@@ -160,7 +167,7 @@ public class BotEngine {
             boolean hasLadderState = ladderPlayerIdSet.contains(bot.getPlayer().getId());
             // MM 상태도 Value 전망도 없는 OFF 봇은 전략을 풀 필요 없이 여기서 취소하고 넘긴다. 나머지 OFF는 아래 흐름이 처리한다.
             if (intensity == BotIntensity.OFF && !hasLadderState && valueForecast == null) {
-                orderService.cancelActiveOrders(bot.getBotId(), bot.getPlayer().getId());
+                botOrderService.cancelActiveOrders(bot.getBotId(), bot.getPlayer().getId());
                 continue;
             }
 
@@ -168,13 +175,13 @@ public class BotEngine {
             if (strategy.managesOrders(hasLadderState, valueForecast)) {
                 try {
                     // MM 지속 호가는 LOW 정책을 적용하지 않는다. Value 회차는 기존 LOW 정책을 유지한다.
-                    if (valueForecast != null && intensity == BotIntensity.LOW && isDrained(bot, sharedSnapshot)) {
+                    if (valueForecast != null && intensity == BotIntensity.LOW && isHoldingEmpty(bot, sharedSnapshot)) {
                         strategy.retire(bot);
                         log.info("bot retired. botId={} playerId={}", bot.getBotId(), bot.getPlayer().getId());
                         continue;
                     }
                     if (valueForecast != null && intensity == BotIntensity.LOW
-                            && !isSampledTick(bot, currentTick, lowTickDivisor)) {
+                            && !isEvaluationTurn(bot, currentTick, lowTickDivisor)) {
                         continue;
                     }
                     strategy.manageOrders(bot, valueForecast,
@@ -191,8 +198,13 @@ public class BotEngine {
                 취소가 실패하면 이 봇만 이번 틱을 건너뛴다. 예약이 남은 자산으로 평가하면
                 수량이 틀어지고, 다른 봇의 순회까지 멈출 이유는 없다
              */
+            // 모멘텀·패닉은 근거가 살아 있는 주문을 유지하므로 틱마다 선취소하지 않는다.
+            boolean retainsSignalOrders = bot.getStrategy() == BotStrategyType.MOMENTUM
+                    || bot.getStrategy() == BotStrategyType.PANIC;
             try {
-                orderService.cancelActiveOrders(bot.getBotId(), bot.getPlayer().getId());
+                if (!retainsSignalOrders) {
+                    botOrderService.cancelActiveOrders(bot.getBotId(), bot.getPlayer().getId());
+                }
             } catch (RuntimeException exception) {
                 log.warn("bot cancel failed. botId={} playerId={}",
                         bot.getBotId(), bot.getPlayer().getId(), exception);
@@ -206,18 +218,54 @@ public class BotEngine {
 
             /*
                 은퇴 판정은 LOW에서만 한다 (D43 / S17).
-                취소로 예약을 푼 뒤라야 재고가 진짜 0인지 볼 수 있고,
+                가용 재고와 예약 재고를 합쳐 실제 보유가 0인지 보고,
                 HIGH의 재고 0은 은퇴가 아니라 기존 현금으로 매수를 재개할 상태다
              */
-            if (intensity == BotIntensity.LOW && isDrained(bot, sharedSnapshot)) {
-                bot.retire(clock.instant());
-                botConfigRepository.save(bot);
-                log.info("bot retired. botId={} playerId={}", bot.getBotId(), bot.getPlayer().getId());
+            if (intensity == BotIntensity.LOW && isHoldingEmpty(bot, sharedSnapshot)) {
+                try {
+                    if (retainsSignalOrders) {
+                        botOrderService.cancelActiveOrders(bot.getBotId(), bot.getPlayer().getId());
+                    }
+                    bot.retire(clock.instant());
+                    botConfigRepository.save(bot);
+                    log.info("bot retired. botId={} playerId={}", bot.getBotId(), bot.getPlayer().getId());
+                } catch (RuntimeException exception) {
+                    log.warn("bot retirement failed. botId={} playerId={}",
+                            bot.getBotId(), bot.getPlayer().getId(), exception);
+                }
                 continue;
             }
 
-            // LOW는 결정론적으로 고른 틱에서만 평가한다 — 무작위 샘플링은 리플레이 재현을 깬다 (D31).
-            if (intensity == BotIntensity.LOW && !isSampledTick(bot, currentTick, lowTickDivisor)) {
+            // 지속 주문의 근거 검사는 LOW 비참여 틱에도 한다. 새 의도 저장과 실제 접수는 별도 트랜잭션이다.
+            if (retainsSignalOrders) {
+                // LOW 비참여 틱이면 기존 근거 검사만 하고 새 기회는 만들지 않는다.
+                boolean allowNewOrders = intensity != BotIntensity.LOW
+                        || isEvaluationTurn(bot, currentTick, lowTickDivisor);
+                long quantityPercent = intensity == BotIntensity.LOW ? lowQuantityPercent : HIGH_QUANTITY_PERCENT;
+
+                try {
+                    // 판단과 고정 의도 저장을 먼저 커밋한다.
+                    List<Long> pending = botOrderService.evaluateBotDecision(bot, sharedSnapshot, strategy,
+                            allowNewOrders, quantityPercent);
+
+                    // 커밋된 PENDING 의도마다 따로 접수한다. 한 의도의 실패가 다른 의도의 접수를 막지 않는다.
+                    for (long signalId : pending) {
+                        try {
+                            botOrderService.submitBotSignal(bot.getBotId(), bot.getPlayer().getId(), signalId, strategy);
+                        } catch (RuntimeException exception) {
+                            log.warn("bot intent submission failed. botId={} playerId={} signalId={}",
+                                    bot.getBotId(), bot.getPlayer().getId(), signalId, exception);
+                        }
+                    }
+                } catch (RuntimeException exception) {
+                    log.warn("bot decision failed. botId={} playerId={}",
+                            bot.getBotId(), bot.getPlayer().getId(), exception);
+                }
+                continue;
+            }
+
+            // 기존 MM·Value의 LOW 신규 참여 정책은 유지한다.
+            if (intensity == BotIntensity.LOW && !isEvaluationTurn(bot, currentTick, lowTickDivisor)) {
                 continue;
             }
 
@@ -236,7 +284,7 @@ public class BotEngine {
                 BotContext ctx = botContextFactory.create(bot, sharedSnapshot);
 
                 // 담당 전략으로 이번 틱의 주문 의도를 계산한다.
-                List<OrderIntent> intents = strategy.evaluate(ctx);
+                List<OrderIntent> intents = strategy.evaluate(ctx).newOrders();
 
                 /*
                     유저와 같은 경로를 탄다. 한 봇의 거절이 순회를 멈추지 않도록 여기서 잡고,
@@ -254,7 +302,7 @@ public class BotEngine {
                     try {
                         OrderRequest request = new OrderRequest(
                                 intent.playerId(), intent.side(), intent.price(), quantity);
-                        if ("MM".equals(bot.getStrategy())) {
+                        if (bot.getStrategy() == BotStrategyType.MM) {
                             orderService.placePostOnlyOrder(bot.getBotId(), request);
                         } else {
                             orderService.placeOrder(bot.getBotId(), request);
@@ -278,7 +326,7 @@ public class BotEngine {
      * @param snapshot 이번 틱의 공유 스냅샷 — 재고는 {@code quantity + lockedQuantity} 합계다
      * @return 재고가 0이면 참
      */
-    private boolean isDrained(BotConfig botConfig, TickSnapshot snapshot) {
+    private boolean isHoldingEmpty(BotConfig botConfig, TickSnapshot snapshot) {
         AssetSnapshot asset = snapshot.assetMap().get(botConfig.getBotId());
 
         return asset != null && asset.quantity() == 0L;
@@ -294,7 +342,7 @@ public class BotEngine {
      * @param lowTickDivisor 몇 틱에 한 번 평가할지
      * @return 평가 대상이면 참
      */
-    private boolean isSampledTick(BotConfig botConfig, long currentTick, long lowTickDivisor) {
+    private boolean isEvaluationTurn(BotConfig botConfig, long currentTick, long lowTickDivisor) {
         if (lowTickDivisor <= 1L) {
             return true;
         }
@@ -303,19 +351,17 @@ public class BotEngine {
     }
 
     /**
-     * {@code bot_config.strategy} 문자열로 이번 틱에 실행할 전략 구현체를 고른다.
+     * {@code bot_config.strategy} 열거형으로 이번 틱에 실행할 전략 구현체를 고른다.
      *
      * @param botConfig 전략을 고를 봇 설정
      * @return 해당 전략 구현체
      */
     private BotStrategy resolveStrategy(BotConfig botConfig) {
         return switch (botConfig.getStrategy()) {
-            case "VALUE" -> valueInvestorStrategy;
-            case "MOMENTUM" -> momentumStrategy;
-            case "PANIC" -> panicStrategy;
-            case "MM" -> marketMakerStrategy;
-            default -> throw new IllegalStateException(
-                    "Unknown bot strategy: " + botConfig.getStrategy() + ". botId=" + botConfig.getBotId());
+            case VALUE -> valueInvestorStrategy;
+            case MOMENTUM -> momentumStrategy;
+            case PANIC -> panicStrategy;
+            case MM -> marketMakerStrategy;
         };
     }
 }

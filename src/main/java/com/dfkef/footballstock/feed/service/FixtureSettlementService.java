@@ -1,6 +1,10 @@
 package com.dfkef.footballstock.feed.service;
 
 import com.dfkef.footballstock.economy.service.DividendService;
+import com.dfkef.footballstock.user.service.NotificationService;
+import com.dfkef.footballstock.user.dto.NotificationCreateData;
+import com.dfkef.footballstock.user.domain.NotificationType;
+import java.util.TreeMap;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayerId;
@@ -71,6 +75,7 @@ public class FixtureSettlementService {
     private final APIbasedSyncService apiBasedSyncService;
     private final FeedAdminAlertService adminAlertService;
     private final TransactionTemplate transactionTemplate;
+    private final NotificationService notificationService;
     private final Clock clock;
 
     /**
@@ -309,7 +314,11 @@ public class FixtureSettlementService {
             6단계: 이미 경기 정산이 끝났다면 보완한 선수 한 명만 지급한다
          */
         if (fixture.getStatus() == FixtureStatus.SETTLED) {
-            dividendService.settle(fixtureId, playerId);
+            Map<Long, Long> paidAmounts = dividendService.settle(fixtureId, playerId);
+            // 정산 완료 뒤 추가 지급은 남아 있는 경기 배당 알림에만 합산한다.
+            for (Map.Entry<Long, Long> entry : paidAmounts.entrySet()) {
+                notificationService.supplementDividend(entry.getKey(), fixtureId, entry.getValue());
+            }
         }
     }
 
@@ -351,12 +360,41 @@ public class FixtureSettlementService {
 
         /*
             3단계: 선수별로 최종 배당을 지급한다.
-                   선수 락을 순서대로 잡아야 해서 병렬로 돌리지 않는다
+                   선수 락을 순서대로 잡아야 해서 병렬로 돌리지 않는다.
+                   실제로 지급된 금액만 회원별로 더하고, 선수 수와 첫 선수 이름도 함께 모은다
          */
-        playerIdList.forEach(playerId -> dividendService.settle(fixtureId, playerId));
+        Map<Long, Long> memberAmounts = new TreeMap<>();
+        Map<Long, Integer> memberPlayerCounts = new TreeMap<>();
+        Map<Long, String> memberPlayerNames = new TreeMap<>();
+
+        for (Long playerId : playerIdList) {
+            Map<Long, Long> paidAmounts = dividendService.settle(fixtureId, playerId);
+            if (paidAmounts.isEmpty()) {
+                continue;
+            }
+
+            String playerName = playerRepository.findById(playerId).orElseThrow(
+                    () -> new BusinessException(ErrorCode.PLAYER_NOT_FOUND)).getName();
+
+            for (Map.Entry<Long, Long> entry : paidAmounts.entrySet()) {
+                memberAmounts.merge(entry.getKey(), entry.getValue(), Math::addExact);
+                memberPlayerCounts.merge(entry.getKey(), 1, Math::addExact);
+                memberPlayerNames.putIfAbsent(entry.getKey(), playerName);
+            }
+        }
 
         /*
-            4단계: 경기를 정산 완료로 닫는다
+            4단계: 모든 선수의 실제 지급이 끝난 뒤 회원·경기당 한 건을 같은 트랜잭션에 저장한다
+         */
+        for (Map.Entry<Long, Long> entry : memberAmounts.entrySet()) {
+            notificationService.createNotification(new NotificationCreateData(
+                    entry.getKey(), NotificationType.DIVIDEND_PAID, Long.toString(fixtureId),
+                    memberPlayerNames.get(entry.getKey()), memberPlayerCounts.get(entry.getKey()),
+                    entry.getValue(), null));
+        }
+
+        /*
+            5단계: 경기를 정산 완료로 닫는다
          */
         fixture.markSettled();
         log.info("Fixture settled. fixtureId={}, players={}", fixtureId, playerIdList.size());

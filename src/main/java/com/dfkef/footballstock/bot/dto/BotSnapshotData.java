@@ -1,7 +1,9 @@
 package com.dfkef.footballstock.bot.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.dfkef.footballstock.feed.domain.EventType;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -33,7 +35,7 @@ public final class BotSnapshotData {
      * <b>쓰는 곳</b> — {@code BotEngine.tick}(재고 0 은퇴 판정), {@code BotContextFactory.create}.
      *
      * @param now 반응 지연 판정에 공통으로 사용할 틱 시각
-     * @param assetMap 봇 ID별 취소 후 가용 현금·재고
+     * @param assetMap 봇 ID별 총 현금·재고와 예약분
      * @param referencePriceMap 선수별 현재 기준가
      * @param referencePriceHistoryMap 선수별 최근 틱 기준가 이력
      * @param listingPriceMap 선수별 상장가
@@ -53,19 +55,43 @@ public final class BotSnapshotData {
             Map<RatingKey, RatingSnapshot> ratingMap,
             int feeRateBp
     ) {
-
+        /** 선수 락 아래 갱신한 시각·자산·기준가로 해당 봇의 주문 판단용 스냅샷을 만든다. */
+        public TickSnapshot forOrderDecision(Instant now, long botId, AssetSnapshot asset,
+                                              long playerId, long referencePricePt) {
+            Map<Long, Long> prices = new HashMap<>(referencePriceMap);
+            prices.put(playerId, referencePricePt);
+            return new TickSnapshot(now, Map.of(botId, asset), Map.copyOf(prices),
+                    referencePriceHistoryMap, listingPriceMap, activeEventList,
+                    esRelativeMilliMap, ratingMap, feeRateBp);
+        }
     }
 
     /**
-     * 봇의 기존 주문을 취소한 직후와 같은 가용 자산.
+     * 봇의 총 현금·보유량과 기존 주문의 예약 자산.
      * <p>
      * 잠금분을 합친 값({@code balance + lockedBalance}, {@code quantity + lockedQuantity})이다.
-     * {@code BotEngine}이 평가 전에 봇의 활성 주문을 모두 취소하므로 취소 뒤 가용 자산과 같아진다.
+     * 총보유량은 은퇴 판정에 사용하고, 예약분을 제외한 가용 자산은 신규 주문 판단에 사용한다.
      *
-     * @param balanceUnit 가용 현금(unit)
-     * @param quantity 담당 선수의 가용 수량(주)
+     * @param balanceUnit 예약분을 포함한 총 현금(unit)
+     * @param quantity 예약분을 포함한 담당 선수의 총보유량(주)
+     * @param lockedBalanceUnit 매수 주문에 예약된 현금(unit)
+     * @param lockedQuantity 매도 주문에 예약된 수량(주)
      */
-    public record AssetSnapshot(long balanceUnit, long quantity) {
+    public record AssetSnapshot(long balanceUnit, long quantity, long lockedBalanceUnit, long lockedQuantity) {
+        /** 예약 자산이 없는 스냅샷을 만든다. */
+        public AssetSnapshot(long balanceUnit, long quantity) {
+            this(balanceUnit, quantity, 0L, 0L);
+        }
+
+        /** 신규 매수 주문에 사용할 수 있는 현금(unit). */
+        public long availableBalanceUnit() {
+            return Math.subtractExact(balanceUnit, lockedBalanceUnit);
+        }
+
+        /** 신규 매도 주문에 사용할 수 있는 수량(주). */
+        public long availableQuantity() {
+            return Math.subtractExact(quantity, lockedQuantity);
+        }
     }
 
     /**
@@ -135,24 +161,189 @@ public final class BotSnapshotData {
     /**
      * 같은 평점 입력을 한 번만 노출하기 위한 자연키.
      * <p>
-     * <b>쓰는 곳</b> — {@code BotContextFactory}의 메모리 평점 Map 키이자 봇별 "이미 본 평점" 기록.
+     * <b>쓰는 곳</b> — {@code BotInputLifecycle}의 메모리 평점 Map 키이자 봇별 "이미 본 평점" 기록.
      *
      * @param fixtureId 내부 경기 ID
      * @param externalPlayerId 외부 선수 번호
      * @param ratingSnapshotId provider가 정한 평점 스냅샷 ID
      */
     public record RatingKey(long fixtureId, long externalPlayerId, String ratingSnapshotId) {
+        /** DB 관측과 메모리 정리가 함께 사용하는 경기·선수·스냅샷 식별자. */
+        public String observationKey() {
+            return fixtureId + ":" + externalPlayerId + ":" + ratingSnapshotId;
+        }
     }
 
     /**
      * 특정 시점에 provider가 수신한 선수 팀과 평점.
      * <p>
-     * <b>만드는 곳</b> — {@code BotContextFactory.updateRating}(provider가 공급한 평점). DB에 저장하지 않는 메모리 값이다.
+     * <b>만드는 곳</b> — {@code BotInputLifecycle.updateRating}(provider가 공급한 평점). DB에 저장하지 않는 메모리 값이다.
      *
      * @param externalTeamId 해당 시점의 외부 팀 번호
      * @param ratingMilli 선수 평점 × 1,000. 미산출이면 {@code null}
      * @param receivedAt provider가 스냅샷을 받은 시각
      */
     public record RatingSnapshot(Long externalTeamId, Integer ratingMilli, Instant receivedAt) {
+    }
+
+    /**
+     * 선수·α 조합의 E[s] 계산 입력 — 상장 시점 E[S]₀(×1,000)와 뉴스 계수.
+     * Factory가 파라미터에서 만들고 Calculator의 이력 계산에서 사용한다.
+     * @param es0BaselineMilli 상장 기대 스탯 점수 ×1,000
+     * @param newsFactorMilli 부상·출전 정지·복귀 계수 묶음
+     */
+    public record ExpectationInput(long es0BaselineMilli, NewsFactorMilli newsFactorMilli) {
+    }
+
+    /**
+     * VALUE 봇의 뉴스 계수(×1,000). 900이면 E[s]에 0.9를 곱한다. 0 이하는 거절한다.
+     * Factory가 params를 읽어 만들고 Calculator가 뉴스 종류별로 사용한다.
+     * @param injury 부상 계수 ×1,000
+     * @param suspension 출전 정지 계수 ×1,000
+     * @param returned 복귀 계수 ×1,000
+     */
+    public record NewsFactorMilli(long injury, long suspension, long returned) {
+        public NewsFactorMilli {
+            if (injury <= 0 || suspension <= 0 || returned <= 0) {
+                throw new IllegalArgumentException("news factors must be positive");
+            }
+        }
+
+        public long forEvent(EventType eventType) {
+            return switch (eventType) {
+                case INJURY -> injury;
+                case SUSPENSION -> suspension;
+                case RETURN -> returned;
+                default -> throw new IllegalArgumentException("unsupported E[s] news type: " + eventType);
+            };
+        }
+    }
+
+    /**
+     * E[s] fold에 넣을 사건 하나 — 정산 경기(관측값)나 뉴스(종류).
+     * Calculator가 값 입력에서 만들고 시간순 기대치 계산에 사용한다.
+     * @param occurredAt 경기 시작 또는 뉴스 수신 시각
+     * @param isMatch 정산 경기 여부
+     * @param id 정산 또는 뉴스 ID. 같은 종류·시각의 정렬 기준
+     * @param observedSMilli 경기 관측값 ×1,000. 뉴스면 null
+     * @param eventType 뉴스 종류. 경기면 null
+     */
+    public record ExpectationHistory(
+            Instant occurredAt,
+            boolean isMatch,
+            long id,
+            Long observedSMilli,
+            EventType eventType
+    ) {
+        public static ExpectationHistory match(Instant occurredAt, long id, long observedSMilli) {
+            return new ExpectationHistory(occurredAt, true, id, observedSMilli, null);
+        }
+
+        public static ExpectationHistory news(Instant occurredAt, long id, EventType eventType) {
+            return new ExpectationHistory(occurredAt, false, id, null, eventType);
+        }
+    }
+
+    /**
+     * 봇·담당 선수 재고 조회 키. Factory의 일괄 보유량 조회 결과를 묶는다.
+     * @param botId 봇 회원 ID
+     * @param playerId 내부 선수 ID
+     */
+    public record BotPlayerKey(long botId, long playerId) {
+    }
+
+    /**
+     * 워터마크는 경기 단위 상태다 — 새 경기 = 새 키 = 자동 초기화 (BOT-DESIGN §2.3).
+     * Lifecycle의 기존 메모리 관측에서 생성·사용한다. 영속 판단 상태와 별개다.
+     * @param botId 봇 회원 ID
+     * @param fixtureId 내부 경기 ID
+     */
+    public record WatermarkKey(long botId, long fixtureId) {
+    }
+
+    /**
+     * 봇이 마지막으로 본 평점의 경기와 그때 담당 선수의 팀 번호. {@code PanicStrategy}의 상대 팀 골 판정에 쓰인다.
+     * Lifecycle이 보관하고 Factory가 새 평점 없는 Context에도 전달한다.
+     * @param fixtureId 내부 경기 ID
+     * @param externalTeamId 평점 당시 외부 팀 번호. 미확인이면 null
+     */
+    public record FixtureTeamContext(long fixtureId, Long externalTeamId) {
+    }
+
+    /**
+     * provider가 달라도 같은 경기 사건인지 가르는 키 — 경기·분·종류·선수와 정정 대상.
+     * Factory의 영속 관측 조회와 Lifecycle의 메모리 관측에서 같은 식별 기준을 사용한다.
+     * @param fixtureId 내부 경기 ID
+     * @param minute 경기 경과 분. 미확인이면 null
+     * @param eventType 사건 종류
+     * @param externalPlayerId 외부 선수 번호
+     * @param supersededEventType 정정 대상 원본 종류
+     * @param supersededExternalPlayerId 정정 대상 원본 선수 번호
+     */
+    public record EventIncidentKey(
+            long fixtureId,
+            Integer minute,
+            EventType eventType,
+            Long externalPlayerId,
+            EventType supersededEventType,
+            Long supersededExternalPlayerId
+    ) {
+        /** 공급자와 무관하게 "같은 사건"을 가리는 키 — 경기·분·종류·선수·정정 원본. */
+        public static EventIncidentKey from(EventSnapshot event) {
+            return new EventIncidentKey(event.fixtureId(), event.minute(), event.eventType(), event.externalPlayerId(),
+                    event.supersededEventType(), event.supersededExternalPlayerId());
+        }
+    }
+    /**
+     * 메모리 관측 경로에서 Context에 전달할 평점·경기·팀과 갱신 전 워터마크.
+     * BotInputLifecycle.observeRating이 만들고 BotContextFactory.create가 사용한다.
+     *
+     * @param fixtureTeamContext 마지막으로 노출된 경기·외부 팀 문맥. 미관측이면 null
+     * @param ratingMilli 이번에 새로 본 평점 ×1,000. 새 평점이 없으면 null
+     * @param buyRatingUpperBoundMilli 매수 판단 기준 ×1,000. 첫 유효 평점은 그 평점으로 시작
+     * @param sellRatingLowerBoundMilli 매도 판단 기준 ×1,000. 첫 유효 평점은 그 평점으로 시작
+     */
+    public record RatingObservation(
+            FixtureTeamContext fixtureTeamContext,
+            Integer ratingMilli,
+            @JsonProperty("buyWatermarkMilli") int buyRatingUpperBoundMilli,
+            @JsonProperty("sellWatermarkMilli") int sellRatingLowerBoundMilli
+    ) {
+    }
+    /**
+     * Factory의 패닉 조회 결과. panicInput에서 만들고 createForOrderDecision에서 Context를 조립한다.
+     *
+     * @param input 경기별 저장 상태·근거 검증 자료·관측 대상
+     * @param ratingMilli 새 평점 ×1,000. 새 평점이 없으면 null
+     * @param externalTeamId 판단 경기의 외부 팀 번호
+     * @param buyRatingUpperBoundMilli 저장된 매수 워터마크 ×1,000
+     * @param sellRatingLowerBoundMilli 저장된 매도 워터마크 ×1,000
+     * @param visibleEvents 이번에 판단할 새 사건
+     */
+    public record PanicInputSnapshot(
+            PanicData.Input input, Integer ratingMilli, Long externalTeamId,
+            @JsonProperty("buyWatermarkMilli") int buyRatingUpperBoundMilli,
+            @JsonProperty("sellWatermarkMilli") int sellRatingLowerBoundMilli, List<BotVisibleEvent> visibleEvents
+    ) {
+    }
+    /**
+     * 정산 경기 조회를 끝낸 뒤 Calculator에 넘기는 값. Factory가 Repository projection에서 만든다.
+     * @param kickoffAt 경기 시작 시각. 이력 정렬 기준
+     * @param payoutId 정산 기록 ID
+     * @param statScoreMilli 확정 스탯 점수 ×1,000
+     * @param difficultyWeightMilli 상대 난이도 가중치 ×1,000
+     */
+    public record SettledExpectationInput(
+            Instant kickoffAt, long payoutId, long statScoreMilli, long difficultyWeightMilli
+    ) {
+    }
+
+    /**
+     * 활성 뉴스 조회를 끝낸 뒤 Calculator에 넘기는 값. Factory가 Repository projection에서 만든다.
+     * @param receivedAt 뉴스 수신 시각. 이력 정렬 기준
+     * @param eventId 뉴스 사건 ID
+     * @param eventType 부상·출전 정지·복귀 종류
+     */
+    public record NewsExpectationInput(Instant receivedAt, long eventId, EventType eventType) {
     }
 }

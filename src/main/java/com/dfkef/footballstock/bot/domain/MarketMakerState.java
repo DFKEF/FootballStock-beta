@@ -1,6 +1,6 @@
 package com.dfkef.footballstock.bot.domain;
 
-import com.dfkef.footballstock.bot.dto.MarketMakerLadderData.LadderProfile;
+import com.dfkef.footballstock.bot.dto.MarketMakerOrderPlanData.PriceScheduleSettings;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -23,8 +23,8 @@ import lombok.NoArgsConstructor;
  * {@link #netSoldQuantity}(N)는 실제 MM 체결로만 바뀐다 — 매도 +수량, 매수 −수량. 초기 배분·국고 이관·
  * 주문 접수·취소는 N을 바꾸지 않는다. 음수도 허용한다.
  * <p>
- * <b>만드는 곳</b> — {@code BotProvisioningService.provision}(선수 상장).
- * <b>바꾸는 곳</b> — {@code TradeSettler}(N, 체결 정산과 같은 트랜잭션), {@code MarketMakerReconciler}(공백 원인).
+ * <b>만드는 곳</b> — {@code BotSetupService.setupBots}(선수 상장).
+ * <b>바꾸는 곳</b> — {@code TradeSettler}(N, 체결 정산과 같은 트랜잭션), {@code MarketMakerOrderManager}(공백 원인).
  * 모두 선수 행 락 아래에서 바꾼다.
  */
 @Entity
@@ -64,12 +64,12 @@ public class MarketMakerState {
     /** 마지막 정합화에서 매도 호가를 끝까지 못 낸 원인. 없으면 {@code null}. */
     @Enumerated(EnumType.STRING)
     @Column(length = 30)
-    private LadderQuoteReason sellReason;
+    private MarketMakerOrderBlockReason sellReason;
 
     /** 마지막 정합화에서 매수 호가를 끝까지 못 낸 원인. 없으면 {@code null}. */
     @Enumerated(EnumType.STRING)
     @Column(length = 30)
-    private LadderQuoteReason buyReason;
+    private MarketMakerOrderBlockReason buyReason;
 
     /** 매도·매수 호가 사유를 마지막으로 기록한 시각. */
     private Instant quoteReasonUpdatedAt;
@@ -81,31 +81,31 @@ public class MarketMakerState {
     /**
      * MM 상태를 N=0으로 만든다.
      * <p>
-     * <b>호출하는 곳</b> — {@code BotProvisioningService.provision}(상장 트랜잭션 끝, MM 봇 회원을 저장한 뒤).
+     * <b>호출하는 곳</b> — {@code BotSetupService.setupBots}(상장 트랜잭션 끝, MM 봇 회원을 저장한 뒤).
      *
      * @param playerId 종목 ID
      * @param marketMakerId MM 봇 회원 ID
-     * @param ladderProfile 상장가로 고정한 프로필
+     * @param priceScheduleSettings 상장가로 고정한 프로필
      * @param createdAt 생성 시각
      * @return N=0인 상태
      */
-    public static MarketMakerState create(long playerId, long marketMakerId, LadderProfile ladderProfile,
+    public static MarketMakerState create(long playerId, long marketMakerId, PriceScheduleSettings priceScheduleSettings,
                                           Instant createdAt) {
         MarketMakerState state = new MarketMakerState();
         state.playerId = playerId;
         state.marketMakerId = marketMakerId;
-        state.listingPricePt = ladderProfile.listingPricePt();
-        state.stepQuantity = ladderProfile.stepQuantity();
-        state.halfSpreadPt = ladderProfile.halfSpreadPt();
-        state.stepPt = ladderProfile.stepPt();
+        state.listingPricePt = priceScheduleSettings.listingPricePt();
+        state.stepQuantity = priceScheduleSettings.stepQuantity();
+        state.halfSpreadPt = priceScheduleSettings.halfSpreadPt();
+        state.stepPt = priceScheduleSettings.stepPt();
         state.netSoldQuantity = 0L;
         state.createdAt = createdAt;
         return state;
     }
 
-    /** 저장된 값으로 가격표 프로필을 복원한다. 호출: {@code MarketMakerReconciler.snapshot}(정합화 계획 입력). */
-    public LadderProfile ladderProfile() {
-        return new LadderProfile(listingPricePt, stepQuantity, halfSpreadPt, stepPt);
+    /** 저장된 값으로 가격표 프로필을 복원한다. 호출: {@code MarketMakerOrderManager.snapshot}(정합화 계획 입력). */
+    public PriceScheduleSettings priceScheduleSettings() {
+        return new PriceScheduleSettings(listingPricePt, stepQuantity, halfSpreadPt, stepPt);
     }
 
     /**
@@ -129,13 +129,13 @@ public class MarketMakerState {
     }
 
     /**
-     * 정합화 결과의 공백 원인을 남긴다. <b>호출하는 곳</b> — {@code MarketMakerReconciler}.
+     * 정합화 결과의 공백 원인을 남긴다. <b>호출하는 곳</b> — {@code MarketMakerOrderManager}.
      *
      * @param sellReason 매도 공백 원인
      * @param buyReason 매수 공백 원인
      * @param quoteReasonUpdatedAt 호가 사유 기록 시각
      */
-    public void recordReconciliation(LadderQuoteReason sellReason, LadderQuoteReason buyReason,
+    public void recordOrderBlockReasons(MarketMakerOrderBlockReason sellReason, MarketMakerOrderBlockReason buyReason,
                                      Instant quoteReasonUpdatedAt) {
         this.sellReason = sellReason;
         this.buyReason = buyReason;

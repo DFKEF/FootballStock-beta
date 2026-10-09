@@ -1,7 +1,16 @@
 package com.dfkef.footballstock.global.common;
 
+import lombok.extern.slf4j.Slf4j;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import com.dfkef.footballstock.market.dto.MarketConfigResponse;
 
 /**
  * {@link MarketConfig}에 문자열로 저장된 설정값을 꺼내 필요한 타입으로 바꿔 주는 서비스.
@@ -12,6 +21,7 @@ import org.springframework.stereotype.Service;
  * 캐시가 없어 호출할 때마다 DB에서 읽는다. 값을 바꾸면 다음 호출부터 반영되지만,
  * {@code LiveEventPollingScheduler}의 주기처럼 서버 기동 때 한 번 읽어 두는 값은 재시작해야 바뀐다.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class MarketConfigService {
@@ -20,6 +30,73 @@ public class MarketConfigService {
     private static final String DAILY_BONUS_THRESHOLD_PT = "daily_bonus_threshold_pt";
 
     private final MarketConfigRepository marketConfigRepository;
+
+    /**
+     * 저장된 설정과 서버 재시작이 필요한 키를 조회한다.
+     * <p>{@code live_polling_interval_millis}는 스케줄러가 기동할 때 한 번 읽으므로, 바꿔도 재시작해야 적용된다.
+     * <p><b>호출하는 곳</b>: {@code AdminMarketConfigController.getSettings}({@code GET /api/admin/market-config}).
+     */
+    @Transactional(readOnly = true)
+    public MarketConfigResponse getSettings() {
+        Map<String, String> values = marketConfigRepository.findAll().stream()
+                .collect(Collectors.toMap(MarketConfig::getKey, MarketConfig::getValue));
+        return new MarketConfigResponse(values, Set.of("live_polling_interval_millis"));
+    }
+
+    /**
+     * 관리자 단일 설정 변경 경로. 키·값 검증과 반영을 동일 트랜잭션에서 처리한다.
+     * <p><b>값 규칙</b>
+     * <ul>
+     *   <li>새 키는 만들지 않는다. 이미 있는 키만 바꾼다.</li>
+     *   <li>지금 값이 {@code AUTUMN_SPRING}·{@code SPRING_AUTUMN}인 키는 그 두 값 중 하나만 받는다.</li>
+     *   <li>그 밖의 키는 정수만 받는다. {@code fee_rate_bp}는 0~10,000, {@code bot_low_quantity_percent}는 0~100, 나머지는 양수다.</li>
+     * </ul>
+     * <p><b>호출하는 곳</b>: {@code AdminMarketConfigController.updateSetting}({@code PATCH /api/admin/market-config/{key}}).
+     *
+     * @return 변경 뒤 전체 설정
+     */
+    @Transactional
+    public MarketConfigResponse updateSetting(String key, String value) {
+        /*
+            1단계: 기존 설정을 한 번 조회해 알 수 없는 키와 잘못된 값을 먼저 거절한다
+         */
+        List<MarketConfig> configs = marketConfigRepository.findAll();
+        Map<String, MarketConfig> configsByKey = configs.stream()
+                .collect(Collectors.toMap(MarketConfig::getKey, config -> config));
+        MarketConfig config = configsByKey.get(key);
+        if (config == null || value == null) {
+            throw new BusinessException(ErrorCode.INVALID_MARKET_CONFIG);
+        }
+        if (Set.of("AUTUMN_SPRING", "SPRING_AUTUMN").contains(config.getValue())) {
+            if (!Set.of("AUTUMN_SPRING", "SPRING_AUTUMN").contains(value)) {
+                throw new BusinessException(ErrorCode.INVALID_MARKET_CONFIG);
+            }
+        } else {
+            long number;
+            try {
+                number = Long.parseLong(value);
+            } catch (NumberFormatException exception) {
+                throw new BusinessException(ErrorCode.INVALID_MARKET_CONFIG);
+            }
+            boolean valid = switch (key) {
+                case "fee_rate_bp" -> number >= 0 && number <= 10_000;
+                case "bot_low_quantity_percent" -> number >= 0 && number <= 100;
+                default -> number > 0;
+            };
+            if (!valid) {
+                throw new BusinessException(ErrorCode.INVALID_MARKET_CONFIG);
+            }
+        }
+
+        /*
+            2단계: 검증이 끝난 값만 도메인 메서드로 적용하고, 변경 뒤 전체 설정을 돌려준다
+         */
+        log.info("Market config updated. key={}, previousValue={}, value={}", key, config.getValue(), value);
+        config.updateValue(value);
+        Map<String, String> updatedValues = configs.stream()
+                .collect(Collectors.toMap(MarketConfig::getKey, MarketConfig::getValue));
+        return new MarketConfigResponse(updatedValues, Set.of("live_polling_interval_millis"));
+    }
 
     /**
      * 현재 주문에 적용할 수수료율을 basis point로 조회한다.

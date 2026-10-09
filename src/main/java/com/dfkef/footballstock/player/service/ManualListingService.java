@@ -2,6 +2,7 @@ package com.dfkef.footballstock.player.service;
 
 import com.dfkef.footballstock.feed.provider.ManualPlayerDataProvider;
 import com.dfkef.footballstock.player.dto.ListingRequest;
+import com.dfkef.footballstock.player.dto.AdminPlayerResponse;
 import com.dfkef.footballstock.player.dto.ManualListingRequest;
 import com.dfkef.footballstock.player.provider.dto.ListingData.PlayerListingInfo;
 import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
@@ -41,10 +42,10 @@ public class ManualListingService {
      *
      * @param request 선수 기본 정보와 상장 계산에 필요한 과거 데이터
      * @param teamSeasonFixturesCsv 팀·시즌별 경기 목록 CSV
-     * @return 생성된 선수 ID
+     * @return 생성된 선수 ID와 실제 계산에서 제외한 미분류 대회 경고
      */
     @Transactional
-    public long listPlayer(ManualListingRequest request, MultipartFile teamSeasonFixturesCsv) {
+    public AdminPlayerResponse.ListingResult listPlayer(ManualListingRequest request, MultipartFile teamSeasonFixturesCsv) {
         ListingRequest listingRequest = request.listingRequest();
         long externalPlayerId = listingRequest.externalPlayerId();
 
@@ -66,7 +67,9 @@ public class ManualListingService {
                 listingRequest.name(),
                 listingRequest.photoUrl(),
                 listingRequest.team(),
-                listingRequest.position());
+                listingRequest.position(),
+                null,
+                null);
 
         Map<Long, TeamInfo> teamMap = request.teams().stream()
                 .collect(Collectors.toUnmodifiableMap(

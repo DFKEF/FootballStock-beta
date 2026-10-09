@@ -4,6 +4,12 @@ import com.dfkef.footballstock.market.domain.CandleInterval;
 import com.dfkef.footballstock.market.dto.ChartResponse;
 import com.dfkef.footballstock.market.dto.OrderbookResponse;
 import com.dfkef.footballstock.market.dto.TradeResponse;
+import com.dfkef.footballstock.market.dto.AdminTradeResponse;
+import com.dfkef.footballstock.global.config.OpenApiConfig;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import org.springframework.validation.annotation.Validated;
 import com.dfkef.footballstock.market.service.ChartQueryService;
 import com.dfkef.footballstock.market.service.MarketQueryService;
 import java.time.Clock;
@@ -26,12 +32,27 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequiredArgsConstructor
+@Validated
 @Tag(name = "시장 조회", description = "선수별 호가·체결·차트와 현재 수수료율 조회")
 public class MarketQueryController {
 
     private final MarketQueryService marketQueryService;
     private final ChartQueryService chartQueryService;
     private final Clock clock;
+
+    /** 종목·참여 회원·ISO 시각 범위로 최신 체결을 조회한다. 종료 시각은 포함하지 않는다. */
+    @GetMapping("/api/admin/trades")
+    @Operation(summary = "관리자 체결 조회")
+    @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)
+    public AdminTradeResponse.Trades getTrades(
+            @RequestParam(required = false) Long playerId,
+            @RequestParam(required = false) Long memberId,
+            @RequestParam(required = false) Instant from,
+            @RequestParam(required = false) Instant to,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        return marketQueryService.getAdminTrades(playerId, memberId, from, to, page, size);
+    }
 
     /**
      * 선수 한 명의 상위 매수·매도 호가를 조회한다.

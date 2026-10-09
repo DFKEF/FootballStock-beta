@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.bot.service;
 
+import com.dfkef.footballstock.bot.domain.BotStrategyType;
+
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.domain.ValueBotState;
 import com.dfkef.footballstock.bot.domain.ValueBotState.ForecastChange;
@@ -11,6 +13,8 @@ import com.dfkef.footballstock.bot.repository.ValueBotStateRepository;
 import com.dfkef.footballstock.bot.repository.ValueTradingCycleRepository;
 import com.dfkef.footballstock.bot.repository.ValueTradingCycleOrderRepository;
 import com.dfkef.footballstock.bot.strategy.BotStrategy;
+import com.dfkef.footballstock.bot.strategy.BotOrderPriceCalculator;
+import com.dfkef.footballstock.bot.dto.BotOrderPriceData.PriceSelection;
 import com.dfkef.footballstock.bot.strategy.MarketMakerStrategy;
 import com.dfkef.footballstock.bot.strategy.ValueForecastCalculator;
 import com.dfkef.footballstock.bot.dto.ValueForecastData.Forecast;
@@ -28,6 +32,8 @@ import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.service.OrderExecutor;
 import com.dfkef.footballstock.market.service.OrderService;
+import com.dfkef.footballstock.market.domain.OrderEventPolicy;
+import com.dfkef.footballstock.bot.domain.ValueTradingCycleOrder;
 import com.dfkef.footballstock.market.service.OrderValidator.PriceBand;
 import com.dfkef.footballstock.player.domain.BotIntensity;
 import com.dfkef.footballstock.player.domain.Player;
@@ -68,7 +74,7 @@ import tools.jackson.databind.ObjectMapper;
  * 지갑·보유를 선수 락 아래에서 읽고 바꾸는 일은 트랜잭션이 필요하므로 이 서비스가 맡는다.
  * <p>
  * <b>호출하는 곳</b> — {@code BotEngine.tick}({@link #loadForecasts} 틱당 한 번, {@link #evaluate}·{@link #retire} 봇마다),
- * {@code BotProvisioningService}(설정 키).
+ * {@code BotSetupService}(설정 키).
  */
 @Service
 @RequiredArgsConstructor
@@ -92,6 +98,7 @@ public class ValueTradingCycleService {
     private final StatScoreCalculator statScoreCalculator;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final BotOrderPriceCalculator botOrderPriceCalculator = new BotOrderPriceCalculator();
 
     /**
      * 전망에 넣는 경기 상태 — FT와 최종 스탯이 확정된 경기. 배당 지급 취소({@code SETTLEMENT_CANCELED})도
@@ -128,7 +135,7 @@ public class ValueTradingCycleService {
     @Transactional(readOnly = true)
     public Map<Long, Forecast> loadForecasts(List<BotConfig> activeBotList) {
         List<BotConfig> valueBotList = activeBotList.stream()
-                .filter(bot -> "VALUE".equals(bot.getStrategy()))
+                .filter(bot -> bot.getStrategy() == BotStrategyType.VALUE)
                 .toList();
         if (valueBotList.isEmpty()) {
             return Map.of();
@@ -207,7 +214,7 @@ public class ValueTradingCycleService {
         if (player.getStatus() != PlayerStatus.LISTED) {
             return;
         }
-        marketMakerStrategy.reconcile(player);
+        marketMakerStrategy.manageOrders(player);
 
         ValueBotState state = valueBotStateRepository.findById(botId).orElse(null);
         List<ValueTradingCycle> liveCycleList = valueTradingCycleRepository
@@ -338,7 +345,8 @@ public class ValueTradingCycleService {
             long quantity = valueInvestorStrategy.cycleBuyQuantity(
                     buyLimitPt, buyCycle.remainingBudgetUnit(), feeRateBp);
             if (quantity > 0L) {
-                holdReason = submit(player, botId, OrderSide.BUY, buyLimitPt, quantity, buyCycle, holdReason);
+                long originalLimitPt = valueInvestorStrategy.cycleBuyLimitPt(fairValuePt, Long.MAX_VALUE);
+                holdReason = submit(player, botId, OrderSide.BUY, originalLimitPt, quantity, buyCycle, holdReason);
             }
         }
         // 부분 매도 회차는 부분·전량 신호 어느 쪽이든, 전량 매도 회차는 전량 신호가 다시 있을 때만 잔여분을 낸다.
@@ -355,7 +363,8 @@ public class ValueTradingCycleService {
             if (sellLimitPt > band.upperPt()) {
                 holdReason = "SELL_PRICE_BAND";
             } else if (quantity > 0L) {
-                holdReason = submit(player, botId, OrderSide.SELL, sellLimitPt, quantity, sellCycle, holdReason);
+                long originalLimitPt = valueInvestorStrategy.cycleSellLimitPt(fairValuePt, thresholdBp, 1L);
+                holdReason = submit(player, botId, OrderSide.SELL, originalLimitPt, quantity, sellCycle, holdReason);
             }
         }
 
@@ -391,15 +400,59 @@ public class ValueTradingCycleService {
                 .forEach(cycle -> cycle.close("RETIRED", now));
         bot.retire(now);
         botConfigRepository.save(bot);
-        marketMakerStrategy.reconcile(player);
+        marketMakerStrategy.manageOrders(player);
     }
 
-    /** 공유 코어로 회차 주문을 낸다. 접수 거절은 사용량을 늘리지 않고 이유만 남긴다. 호출: {@link #evaluate}. */
+    /*
+        PRIVATE
+     */
+
+    /** 확정 수량에 필요한 최신 반대 호가를 고르고 공유 코어로 회차 주문을 낸다. 접수 거절은 사용량을 늘리지 않고 이유만 남긴다. 호출: {@link #evaluate}. */
     private String submit(Player player, long botId, OrderSide side, long limitPt, long quantity,
                           ValueTradingCycle cycle, String holdReason) {
+        /*
+            1단계: 지정가가 지금 접수 범위 밖이면 주문하지 않는다.
+                  수량은 기존 회차 예산·목표로 확정했다. 최신 접수 범위와 실제 반대 잔량으로 최초 지정가만 고른다
+         */
+        PriceBand band = orderExecutor.priceBand(player);
+        if (side == OrderSide.BUY && limitPt < band.lowerPt()) {
+            return "BUY_PRICE_BAND";
+        }
+        if (side == OrderSide.SELL && limitPt > band.upperPt()) {
+            return "SELL_PRICE_BAND";
+        }
+
+        /*
+            2단계: 실제 반대 호가를 읽어 이번 주문가를 고른다
+         */
+        long effectiveLimitPt = botOrderPriceCalculator.effectiveLimitPt(
+                side, limitPt, band.lowerPt(), band.upperPt());
+
+        OrderSide counterSide = side == OrderSide.BUY ? OrderSide.SELL : OrderSide.BUY;
+        List<OrderRepository.OrderBookLevel> levels = orderRepository.findOppositePriceLevels(
+                player.getId(), botId, counterSide.name(), effectiveLimitPt);
+
+        PriceSelection selection = botOrderPriceCalculator.selectPrice(
+                side, limitPt, band.lowerPt(), band.upperPt(), quantity, levels);
+
+        log.debug("Value order price selected. botId={}, playerId={}, cycleId={}, basis={}, observedFixtureCount={}, "
+                        + "originalLimitPt={}, effectiveLimitPt={}, targetQuantity={}, observedQuantity={}, "
+                        + "lastRequiredPricePt={}, sufficient={}, selectedPricePt={}",
+                botId, player.getId(), cycle.getId(), cycle.getCycleType(), cycle.getObservedFixtureCount(),
+                selection.originalLimitPt(), selection.effectiveLimitPt(), selection.targetQuantity(),
+                selection.observedQuantity(), selection.lastRequiredPricePt(), selection.sufficient(),
+                selection.selectedPricePt());
+
+        /*
+            3단계: 공유 코어로 접수한다.
+                  접수 거절은 사용량을 늘리지 않고 거절 코드만 보류 이유로 돌려준다
+         */
         try {
-            orderService.placeCycleOrder(botId,
-                    new OrderRequest(player.getId(), side, limitPt, quantity), cycle.getId());
+            // 앞뒤 MM 갱신은 이 서비스가 직접 하므로 알림은 끄고, 주문 저장 직후·매칭 전에 회차 연결을 남긴다.
+            orderService.placeOrder(botId,
+                    new OrderRequest(player.getId(), side, selection.selectedPricePt(), quantity), OrderEventPolicy.SUPPRESS,
+                    savedOrder -> valueTradingCycleOrderRepository.save(
+                            new ValueTradingCycleOrder(savedOrder.getId(), cycle.getId())), null);
             return holdReason;
         } catch (BusinessException exception) {
             log.warn("Value cycle order rejected. botId={}, playerId={}, cycleId={}, errorCode={}",
@@ -410,7 +463,7 @@ public class ValueTradingCycleService {
 
     /** 사후 MM 정합화 뒤 보류 이유를 남기고 상태를 저장한다. 호출: {@link #evaluate}(모든 종료 경로). */
     private void finish(Player player, ValueBotState state, String holdReason, Instant now) {
-        marketMakerStrategy.reconcile(player);
+        marketMakerStrategy.manageOrders(player);
         state.recordHold(holdReason, now);
         valueBotStateRepository.save(state);
     }
@@ -424,7 +477,7 @@ public class ValueTradingCycleService {
                         botId, playerId, ACTIVE_STATUS_LIST)
                 .stream()
                 .filter(order -> cycleId == null || cycleId.equals(cycleId(order)))
-                .forEach(order -> orderService.cancelBotOrder(botId, order.getId()));
+                .forEach(order -> orderService.cancelOrder(botId, order.getId(), OrderEventPolicy.SUPPRESS));
     }
 
     /**
@@ -441,7 +494,7 @@ public class ValueTradingCycleService {
                         botId, playerId, ACTIVE_STATUS_LIST)
                 .stream()
                 .filter(order -> !openCycleIdSet.contains(cycleId(order)))
-                .forEach(order -> orderService.cancelBotOrder(botId, order.getId()));
+                .forEach(order -> orderService.cancelOrder(botId, order.getId(), OrderEventPolicy.SUPPRESS));
     }
 
     /** 회차 하나의 활성 주문. 비어 있어야 잔여분을 새로 낸다. 호출: {@link #evaluate} 6단계. */
@@ -480,6 +533,10 @@ public class ValueTradingCycleService {
                 .totalMilli();
         return new Observation(row.getFixtureId(), row.getKickoffAt(), row.getMinutes(), statScoreMilli);
     }
+
+    /*
+        DTO
+     */
 
     /** 같은 전망을 공유하는 선수·αp·αq 조합. {@link #loadForecasts}에서 같은 계산을 두 번 하지 않도록 Map 키로 쓴다. */
     private record ForecastKey(long playerId, int alphaPBp, int alphaQBp) {

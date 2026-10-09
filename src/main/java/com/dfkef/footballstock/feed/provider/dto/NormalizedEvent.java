@@ -49,4 +49,32 @@ public record NormalizedEvent(
         Integer minute,
         String supersedesExternalEventId
 ) {
+    /** 수기 경기 입력의 공급자·경기 번호를 강제하고 나머지 사건 정보는 유지한다. */
+    public NormalizedEvent forFixture(String provider, long fixtureId) {
+        return new NormalizedEvent(provider, externalEventId, fixtureId, externalPlayerId,
+                externalTeamId, playerName, eventType, minute, supersedesExternalEventId);
+    }
+
+    /** 수기 뉴스의 공급자·선수 번호를 강제하고 경기·팀·경과 분은 비운다. */
+    public NormalizedEvent forPlayerNews(String provider, long externalPlayerId) {
+        return new NormalizedEvent(provider, externalEventId, null, externalPlayerId,
+                null, playerName, eventType, null, supersedesExternalEventId);
+    }
+
+    /** 카드 정정 대상만 연결한다. 현재 사건의 선수·종류·시각은 유지한다. */
+    public NormalizedEvent withSupersedesExternalEventId(String supersedesExternalEventId) {
+        return new NormalizedEvent(provider, externalEventId, fixtureId, externalPlayerId,
+                externalTeamId, playerName, eventType, minute, supersedesExternalEventId);
+    }
+
+    /**
+     * VAR 사건의 종류·경기·분을 유지하고 취소 대상의 선수 정보·원본 키를 연결한다.
+     * @param externalEventId 취소 사건 키. 도움 취소는 원래 VAR 키에 ASSIST를 붙인다
+     * @param previousEvent 취소 대상 원본 사건
+     */
+    public NormalizedEvent forCancellation(String externalEventId, NormalizedEvent previousEvent) {
+        return new NormalizedEvent(provider, externalEventId, fixtureId,
+                previousEvent.externalPlayerId, previousEvent.externalTeamId, previousEvent.playerName,
+                eventType, minute, previousEvent.externalEventId);
+    }
 }

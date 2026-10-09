@@ -24,6 +24,8 @@ public enum AccountType {
     TREASURY,
     /** 수수료가 들어가 사라지는 계좌 — 여기 쌓인 만큼 돈이 소각된 것. 체결 때 {@code TradeSettler}가 기록한다. */
     FEE_SINK,
+    /** 탈퇴 때 포기한 잔여 현금의 소각 계좌. 수수료와 구분한다. {@code AuthService.withdraw}가 기록하고, 재생 검사는 소각으로 센다. */
+    WITHDRAWAL_SINK,
     /** 배당이 나오는 계좌 — 여기서 나간 만큼 돈이 새로 발행된 것. {@code DividendService.settle}이 기록한다. */
     DIVIDEND_POOL,
     /** 보너스가 나오는 발행처 계좌 — 가입 시드머니({@code SEED})도 여기서 나온다. */

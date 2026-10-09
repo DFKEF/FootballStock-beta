@@ -72,9 +72,16 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
                    fixture.kickoff_at AS kickoffAt,
                    payout.stat_score_milli AS statScoreMilli,
                    payout.per_share_amount AS perShareAmountUnit,
-                   payout.settled_at AS settledAt
+                   payout.settled_at AS settledAt,
+                   stat.minutes AS minutes,
+                   stat.goals AS goals,
+                   stat.assists AS assists,
+                   stat.red_cards AS redCards
             FROM dividend_payout AS payout
             JOIN fixture ON fixture.id = payout.fixture_id
+            LEFT JOIN player_match_stat AS stat
+                ON stat.fixture_id = payout.fixture_id
+               AND stat.player_id = payout.player_id
             WHERE payout.player_id = :playerId
               AND payout.settled_at IS NOT NULL
             ORDER BY fixture.kickoff_at DESC, payout.fixture_id DESC
@@ -176,5 +183,17 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
          * @return 배당 정산 시각
          */
         Instant getSettledAt();
+
+        /** 출전 시간(분). 스탯이 없는 경기에는 null을 반환한다. */
+        Integer getMinutes();
+
+        /** 득점 수. 스탯이 없는 경기에는 null을 반환한다. */
+        Integer getGoals();
+
+        /** 도움 수. 스탯이 없는 경기에는 null을 반환한다. */
+        Integer getAssists();
+
+        /** 퇴장 수. 스탯이 없는 경기에는 null을 반환한다. */
+        Integer getRedCards();
     }
 }

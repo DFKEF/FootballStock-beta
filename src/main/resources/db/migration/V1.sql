@@ -11,7 +11,22 @@ CREATE TABLE member
     role            VARCHAR(20)  NOT NULL,
     profile_img_url VARCHAR(255),
     created_at      DATETIME(6)  NOT NULL,
+    withdrawn_at    DATETIME(6)  NULL,
     PRIMARY KEY (id)
+);
+
+-- 회원별 알림 수신 여부와 화면 설정. 설정이 없는 기존 회원은 기본값을 사용한다.
+CREATE TABLE member_settings
+(
+    member_id                          BIGINT      NOT NULL,
+    trade_notification_enabled         BOOLEAN     NOT NULL DEFAULT TRUE,
+    dividend_notification_enabled      BOOLEAN     NOT NULL DEFAULT TRUE,
+    fixture_notification_enabled       BOOLEAN     NOT NULL DEFAULT TRUE,
+    player_status_notification_enabled BOOLEAN     NOT NULL DEFAULT FALSE,
+    theme                              VARCHAR(10) NOT NULL DEFAULT 'LIGHT',
+    default_chart                      VARCHAR(10) NOT NULL DEFAULT 'LINE',
+    PRIMARY KEY (member_id),
+    FOREIGN KEY (member_id) REFERENCES member (id)
 );
 
 CREATE TABLE wallet
@@ -33,9 +48,12 @@ CREATE TABLE notification
     title       VARCHAR(100) NOT NULL,
     message     VARCHAR(500) NOT NULL,
     amount_unit BIGINT       NULL,
+    source_key  VARCHAR(128) NOT NULL,
+    player_count INT        NULL,
     read_at     DATETIME(6)  NULL,
     created_at  DATETIME(6)  NOT NULL,
     PRIMARY KEY (id),
+    UNIQUE KEY uk_notification_source (member_id, type, source_key),
     INDEX idx_notification_member_created (member_id, created_at, id),
     FOREIGN KEY (member_id) REFERENCES member (id)
 );
@@ -62,7 +80,7 @@ CREATE TABLE player
     photo_url          VARCHAR(255),
     team               VARCHAR(255) NOT NULL,
     position           VARCHAR(20)  NOT NULL,
-    market_value_eur_m INT          NOT NULL,
+    market_value_eur_k INT          NOT NULL,
     listing_price      BIGINT       NOT NULL,
     total_shares       BIGINT       NOT NULL,
     es0_baseline_milli BIGINT       NOT NULL,
@@ -70,6 +88,8 @@ CREATE TABLE player
     participation_baseline_ppm BIGINT NULL,
     bot_intensity      VARCHAR(10)  NOT NULL,
     status             VARCHAR(20)  NOT NULL,
+    trading_stop_reason VARCHAR(255) NULL,
+    trading_stopped_at DATETIME(6)   NULL,
     listed_at          DATETIME(6) NOT NULL,
     PRIMARY KEY (id)
 );
@@ -345,16 +365,6 @@ CREATE TABLE player_match_event
     FOREIGN KEY (supersedes_event_id) REFERENCES player_match_event (id)
 );
 
--- ERD에 추가해야함 (1)
-CREATE TABLE team
-(
-    api_football_team_id BIGINT       NOT NULL,
-    name                 VARCHAR(100) NOT NULL,
-    logo_img_url         VARCHAR(255),
-    national             BOOLEAN      NOT NULL,
-    PRIMARY KEY (api_football_team_id)
-);
-
 CREATE TABLE competition
 (
     api_football_league_id BIGINT       NOT NULL,
@@ -363,6 +373,18 @@ CREATE TABLE competition
     listing_supported      BOOLEAN      NOT NULL,
     fixture_supported      BOOLEAN      NOT NULL,
     PRIMARY KEY (api_football_league_id)
+);
+
+-- ERD에 추가해야함 (1)
+CREATE TABLE team
+(
+    api_football_team_id BIGINT       NOT NULL,
+    name                 VARCHAR(100) NOT NULL,
+    logo_img_url         VARCHAR(255),
+    current_league_id    BIGINT NULL,
+    national             BOOLEAN      NOT NULL,
+    PRIMARY KEY (api_football_team_id),
+    FOREIGN KEY (current_league_id) REFERENCES competition (api_football_league_id)
 );
 
 CREATE TABLE competition_classification
@@ -474,6 +496,90 @@ CREATE TABLE market_config
     PRIMARY KEY (config_key)
 );
 
+-- 모멘텀의 유지 경계와 실제 체결 검사 위치. 주문 시간 제한과 독립적으로 복구한다.
+CREATE TABLE momentum_bot_state
+(
+    bot_id                    BIGINT       NOT NULL,
+    player_id                 BIGINT       NOT NULL,
+    direction                 VARCHAR(4)   NULL,
+    boundary_pt               BIGINT       NOT NULL,
+    boundary_applied_trade_id BIGINT       NULL,
+    boundary_applied_at       DATETIME(6)  NULL,
+    last_checked_trade_id     BIGINT       NULL,
+    invalidated_at            DATETIME(6)  NULL,
+    last_signal_key           VARCHAR(191) NULL,
+    basis                     JSON         NULL,
+    reason                    VARCHAR(80)  NULL,
+    updated_at                DATETIME(6)  NOT NULL,
+    PRIMARY KEY (bot_id),
+    FOREIGN KEY (bot_id) REFERENCES bot_config (bot_id),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+-- 취소·FT 이후에도 경기별 평점 관측과 사용한 계단을 유지한다.
+CREATE TABLE panic_bot_state
+(
+    bot_id               BIGINT      NOT NULL,
+    fixture_id           BIGINT      NOT NULL,
+    player_id            BIGINT      NOT NULL,
+    baseline_seen        BOOLEAN     NOT NULL,
+    last_rating_milli    INT         NULL,
+    buy_watermark_milli  INT         NOT NULL,
+    sell_watermark_milli INT         NOT NULL,
+    external_team_id     BIGINT      NULL,
+    updated_at           DATETIME(6) NOT NULL,
+    PRIMARY KEY (bot_id, fixture_id),
+    FOREIGN KEY (bot_id) REFERENCES bot_config (bot_id),
+    FOREIGN KEY (fixture_id) REFERENCES fixture (id),
+    FOREIGN KEY (player_id) REFERENCES player (id)
+);
+
+-- 두 전략이 공유하는 고정 주문 의도·근거·실제 주문 연결. 체결 수량은 orders·trade가 정본이다.
+CREATE TABLE bot_order_signal
+(
+    id          BIGINT       NOT NULL AUTO_INCREMENT,
+    bot_id      BIGINT       NOT NULL,
+    player_id   BIGINT       NOT NULL,
+    strategy    VARCHAR(16)  NOT NULL,
+    signal_key  VARCHAR(191) NOT NULL,
+    fixture_id  BIGINT       NULL,
+    side        VARCHAR(4)   NULL,
+    price_pt    BIGINT       NULL,
+    quantity    BIGINT       NULL,
+    budget_unit BIGINT       NOT NULL,
+    status      VARCHAR(16)  NOT NULL,
+    order_id    BIGINT       NULL,
+    end_reason  VARCHAR(80)  NULL,
+    evidence    JSON         NOT NULL,
+    created_at  DATETIME(6)  NOT NULL,
+    updated_at  DATETIME(6)  NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_bot_order_signal_basis (bot_id, signal_key),
+    UNIQUE KEY uk_bot_order_signal_order (order_id),
+    KEY idx_bot_order_signal_pending (status, bot_id, player_id),
+    FOREIGN KEY (bot_id) REFERENCES bot_config (bot_id),
+    FOREIGN KEY (player_id) REFERENCES player (id),
+    FOREIGN KEY (fixture_id) REFERENCES fixture (id),
+    FOREIGN KEY (order_id) REFERENCES orders (id)
+);
+
+-- 관측 기록은 판단·의도와 같은 트랜잭션에서 저장한다.
+CREATE TABLE bot_input_observation
+(
+    id          BIGINT       NOT NULL AUTO_INCREMENT,
+    bot_id      BIGINT       NOT NULL,
+    input_kind  VARCHAR(16)  NOT NULL,
+    input_key   VARCHAR(191) NOT NULL,
+    fixture_id  BIGINT       NULL,
+    received_at DATETIME(6)  NOT NULL,
+    observed_at DATETIME(6)  NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_bot_input_observation_input (bot_id, input_kind, input_key),
+    KEY idx_bot_input_observation_fixture (fixture_id, bot_id),
+    FOREIGN KEY (bot_id) REFERENCES bot_config (bot_id),
+    FOREIGN KEY (fixture_id) REFERENCES fixture (id)
+);
+
 /*
     시장 운영 파라미터 시드 (PLAYER-EXCHANGE-DESIGN §3.5 초기값).
     수수료율 0.25% = 25bp, 선수당 발행량 10,000주, 대회 factor는 ×1,000 정수.
@@ -487,7 +593,7 @@ VALUES ('fee_rate_bp', '25'),
        ('settlement_grace_minutes', '1440'),
        -- 라이브 폴링 주기(ms) — 서버 기동 때 한 번 읽는다. 킥오프 전 대기 구간도 이 값이고, 1분 미만이면 1분이다.
        ('live_polling_interval_millis', '300000'),
-       -- 봇 주문 위생 (§7.1b) — TTL 60초, LOW는 2틱에 한 번 절반 수량으로 참여한다 (D10).
+       -- 미관리 봇 주문의 TTL. 모멘텀·패닉의 유효 관리 주문에는 적용하지 않는다. LOW는 신규 참여만 줄인다.
        ('bot_order_ttl_seconds', '60'),
        ('bot_low_tick_divisor', '2'),
        ('bot_low_quantity_percent', '50'),

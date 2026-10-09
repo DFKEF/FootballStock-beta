@@ -6,12 +6,12 @@ package com.dfkef.footballstock.bot.domain;
  * 가격이 맞지 않아 기다리는 상태와 자산이 실제로 떨어진 상태를 구분하려고 둔다.
  * 원인이 없으면 {@code null}로 남기고, 일어나지 않은 원인을 추측해 기록하지 않는다.
  * <p>
- * <b>만드는 곳</b> — {@code MarketMakerLadderCalculator.plan}(자산·밴드), {@code MarketMakerReconciler}(비활성화).
+ * <b>만드는 곳</b> — {@code MarketMakerOrderPlanCalculator.plan}(자산·밴드), {@code MarketMakerOrderManager}(비활성화).
  * <b>저장하는 곳</b> — {@code MarketMakerState}의 매도·매수 사유.
  * <b>읽는 곳</b> — 코드에서는 다시 읽지 않는다. MM 호가가 비었을 때 {@code mm_ladder_state}를 조회해 원인을 확인하는 진단값이다.
  */
-public enum LadderQuoteReason {
-    /** 수수료를 포함한 MM 현금으로 다음 매수 단계를 다 채우지 못했다. 정하는 곳: {@code MarketMakerLadderCalculator.plan}의 매수 루프. */
+public enum MarketMakerOrderBlockReason {
+    /** 수수료를 포함한 MM 현금으로 다음 매수 단계를 다 채우지 못했다. 정하는 곳: {@code MarketMakerOrderPlanCalculator.plan}의 매수 루프. */
     INSUFFICIENT_CASH,
 
     /** MM 보유 주식과 국고 잔량을 모두 써서 다음 매도 단계를 채우지 못했다. */
@@ -30,5 +30,5 @@ public enum LadderQuoteReason {
     DISABLED,
 
     /** 정합화가 수렴하지 않아 명령 전체를 되돌렸다. 롤백되므로 로그에만 남는다. */
-    RECONCILIATION_FAILED
+    ORDER_UPDATE_FAILED
 }

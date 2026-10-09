@@ -5,9 +5,20 @@ import jakarta.persistence.LockModeType;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import com.dfkef.footballstock.bot.domain.BotLifecycleStatus;
 
 /** {@link Wallet} 저장소. 단순 조회는 기본 메서드({@code findById} 등)를, 잔액을 바꿀 때는 잠금 조회를 쓴다. */
 public interface WalletRepository extends JpaRepository<Wallet, Long> {
+
+    /** 지정 생명주기 봇의 예약 포함 현금을 한 번에 집계한다. 호출: {@code TransactionReplayVerifier.verify}(은퇴 봇 현금). */
+    @Query("""
+            select coalesce(sum(wallet.balance + wallet.lockedBalance), 0)
+            from Wallet wallet, BotConfig bot
+            where wallet.memberId = bot.botId and bot.status = :status
+            """)
+    long sumBotCashByStatus(@Param("status") BotLifecycleStatus status);
 
     /**
      * 잔액을 갱신하는 경로는 항상 이 메서드를 거친다 — {@code SELECT ... FOR UPDATE} (§6.1).

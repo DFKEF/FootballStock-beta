@@ -2,12 +2,13 @@ package com.dfkef.footballstock.bot.strategy;
 
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.dto.BotContext;
+import com.dfkef.footballstock.bot.dto.BotDecisionData.Decision;
 import com.dfkef.footballstock.bot.dto.OrderIntent;
-import com.dfkef.footballstock.bot.service.MarketMakerReconciler;
+import com.dfkef.footballstock.bot.service.MarketMakerOrderManager;
 import com.dfkef.footballstock.bot.dto.ValueForecastData.Forecast;
 import com.dfkef.footballstock.global.common.Money;
 import com.dfkef.footballstock.market.domain.OrderSide;
-import com.dfkef.footballstock.market.service.OrderService;
+import com.dfkef.footballstock.bot.service.BotOrderService;
 import com.dfkef.footballstock.player.domain.Player;
 import java.util.ArrayList;
 import java.util.List;
@@ -38,16 +39,16 @@ import tools.jackson.databind.JsonNode;
 @Component
 public class MarketMakerStrategy implements BotStrategy {
 
-    // OrderService가 이 전략을 주입받으므로, 순환 주입을 피하려고 필요할 때 꺼낸다.
-    private final ObjectProvider<OrderService> orderServiceProvider;
-    private final MarketMakerReconciler marketMakerReconciler;
+    // BotOrderService가 이 전략을 사용하므로, 엔진의 MM 진입 때 기존 지연 참조로 꺼낸다.
+    private final ObjectProvider<BotOrderService> botOrderServiceProvider;
+    private final MarketMakerOrderManager marketMakerOrderManager;
 
     /** 스프링이 쓰는 생성자. 수량 기반 MM 정합화에 필요한 의존성을 받는다. */
     @Autowired
-    public MarketMakerStrategy(ObjectProvider<OrderService> orderServiceProvider,
-                               MarketMakerReconciler marketMakerReconciler) {
-        this.orderServiceProvider = orderServiceProvider;
-        this.marketMakerReconciler = marketMakerReconciler;
+    public MarketMakerStrategy(ObjectProvider<BotOrderService> botOrderServiceProvider,
+                               MarketMakerOrderManager marketMakerOrderManager) {
+        this.botOrderServiceProvider = botOrderServiceProvider;
+        this.marketMakerOrderManager = marketMakerOrderManager;
     }
 
     /** 의존성 없이 {@code evaluate(ctx)} 순수 계산만 쓰는 생성자. 지속 주문 메서드를 부르면 NPE가 난다. */
@@ -62,28 +63,28 @@ public class MarketMakerStrategy implements BotStrategy {
     }
 
     /**
-     * MM 차례의 한 틱 — 선수 락을 잡는 {@code OrderService.reconcileMarketMaker}로 정합화만 한다.
+     * MM 차례의 한 틱 — 선수 락을 잡는 {@code BotOrderService.manageMarketMakerOrders}로 정합화만 한다.
      * 외부 주문이 없어도 상장 직후·재시작·강도 전환·배당으로 바뀐 자산이 이 틱에 호가로 반영된다.
      */
     @Override
     public void manageOrders(BotConfig bot, Forecast forecast, long quantityPercent) {
-        orderServiceProvider.getObject().reconcileMarketMaker(bot.getPlayer().getId());
+        botOrderServiceProvider.getObject().manageMarketMakerOrders(bot.getPlayer().getId());
     }
 
     /**
-     * 선수 락을 이미 잡은 호출부에서 MM 호가를 정합화한다. {@link MarketMakerReconciler#reconcile}로 넘긴다.
-     * <b>호출하는 곳</b> — {@code OrderService}(명령 전·후), {@code ValueTradingCycleService}(판단 전·후).
+     * 선수 락을 이미 잡은 호출부에서 MM 호가를 정합화한다. {@link MarketMakerOrderManager#manageOrders}로 넘긴다.
+     * <b>호출하는 곳</b> — {@code BotOrderService}(명령 전·후), {@code ValueTradingCycleService}(판단 전·후).
      */
-    public void reconcile(Player player) {
-        marketMakerReconciler.reconcile(player);
+    public void manageOrders(Player player) {
+        marketMakerOrderManager.manageOrders(player);
     }
 
     /**
      * 종목의 수량 기반 MM 회원 ID. 없으면 빈 값.
-     * <b>호출하는 곳</b> — {@code OrderService.cancelActiveBotOrders}(강도 변경 때 MM 지속 호가를 일괄 취소에서 뺀다).
+     * <b>호출하는 곳</b> — {@code BotOrderService.cancelActiveBotOrders}(강도 변경 때 MM 지속 호가를 일괄 취소에서 뺀다).
      */
-    public Optional<Long> ladderMarketMakerId(long playerId) {
-        return marketMakerReconciler.ladderMarketMakerId(playerId);
+    public Optional<Long> findMarketMakerId(long playerId) {
+        return marketMakerOrderManager.findMarketMakerId(playerId);
     }
 
     /**
@@ -115,7 +116,7 @@ public class MarketMakerStrategy implements BotStrategy {
      * @return 매수 호가(있으면 먼저), 매도 호가(있으면 다음) 순서의 목록. 관망하면 빈 목록
      */
     @Override
-    public List<OrderIntent> evaluate(BotContext ctx) {
+    public Decision evaluate(BotContext ctx) {
 
         /*
             1단계: params에서 halfSpread, skewFactor, maxAbsSkew, quoteSize, 재고 한도를 읽는다.
@@ -155,7 +156,7 @@ public class MarketMakerStrategy implements BotStrategy {
          */
         long mid = ctx.referencePricePt();
         if (mid <= 0L) {
-            return List.of();
+            return Decision.orders(List.of());
         }
 
         /*
@@ -201,6 +202,6 @@ public class MarketMakerStrategy implements BotStrategy {
             orderIntents.add(new OrderIntent(ctx.playerId(), OrderSide.SELL, sellPricePt, sellQuantity));
         }
 
-        return orderIntents;
+        return Decision.orders(orderIntents);
     }
 }

@@ -46,7 +46,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
  */
 @Slf4j
 @Component
-public class FixturePreflightScheduler {
+public class FixtureRecheckScheduler {
 
     private static final String PROVIDER = "API_FOOTBALL";
     private static final Duration PREFLIGHT_LEAD_TIME = Duration.ofMinutes(30);  // 킥오프보다 이만큼 앞서 재확인한다
@@ -66,7 +66,7 @@ public class FixturePreflightScheduler {
      * @param apiBasedSyncService 예약 시각에 선수 소속과 경기 일정을 재확인할 서비스
      * @param clock 예약 기준 시각을 한 번에 읽기 위한 시계
      */
-    public FixturePreflightScheduler(
+    public FixtureRecheckScheduler(
             @Qualifier("taskScheduler") TaskScheduler taskScheduler,
             FixtureRepository fixtureRepository,
             APIbasedSyncService apiBasedSyncService,
@@ -133,11 +133,14 @@ public class FixturePreflightScheduler {
         Instant preflightAt = fixture.getKickoffAt().minus(PREFLIGHT_LEAD_TIME);
         // 30분 전 시각이 아직이면 그때, 이미 지났으면 100ms 뒤 바로 실행한다.
         Instant executionAt = preflightAt.isAfter(now) ? preflightAt : now.plusMillis(100);
+
+        // 단발 작업을 등록하고, 나중에 취소할 수 있게 경기 ID로 기억해 둔다.
         ScheduledFuture<?> scheduledTask = taskScheduler.schedule(
                 () -> runPreflight(fixture.getId()), executionAt);
         if (scheduledTask != null) {
             preflightTaskMap.put(fixture.getId(), scheduledTask);
         }
+
         log.debug("Fixture preflight scheduled. fixtureId={}, executionAt={}",
                 fixture.getId(), executionAt);
     }
@@ -159,6 +162,7 @@ public class FixturePreflightScheduler {
     private void runPreflight(long fixtureId) {
         // 실행을 시작한 작업부터 Map에서 빼야 재확인 중 새로 예약된 작업을 지우지 않는다.
         preflightTaskMap.remove(fixtureId);
+
         try {
             boolean retryRequired = apiBasedSyncService.recheckFixture(fixtureId);
             if (retryRequired) {
@@ -179,12 +183,14 @@ public class FixturePreflightScheduler {
      */
     private void scheduleRetry(long fixtureId) {
         cancel(fixtureId);
+
         Instant executionAt = clock.instant().plus(FAILED_PREFLIGHT_RETRY_DELAY);
         ScheduledFuture<?> scheduledTask = taskScheduler.schedule(
                 () -> runPreflight(fixtureId), executionAt);
         if (scheduledTask != null) {
             preflightTaskMap.put(fixtureId, scheduledTask);
         }
+
         log.warn("Fixture preflight retry scheduled. fixtureId={}, executionAt={}",
                 fixtureId, executionAt);
     }

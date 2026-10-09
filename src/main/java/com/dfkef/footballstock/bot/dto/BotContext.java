@@ -1,19 +1,18 @@
 package com.dfkef.footballstock.bot.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 import tools.jackson.databind.JsonNode;
 
 /**
  * 봇 하나가 보는 세계의 스냅샷.
  * <p>
- * TODO 5단계: 시장 스냅샷(최근 체결가·호가)·보유·잔액 필드를 확정할 것.
- * <b>{@code MarketMakerStrategy}를 쓰기 전에 먼저 확정해야 한다</b> — 그 전략이
- * 요구하는 최소 입력은 다음과 같다 (BOT-DESIGN §2.4):
+ * 전략이 요구하는 시장 입력과 자산을 묶는다 (BOT-DESIGN §2):
  * <ul>
  *   <li>대상 선수 ID
  *   <li>기준가 = 최근 체결가, 없으면 상장가
- *   <li>취소 후 가용 현금과 같은 총 현금 ({@code balance + lockedBalance})
- *   <li>취소 후 가용 재고와 같은 총 재고 ({@code quantity + lockedQuantity})
+ *   <li>모멘텀·패닉은 예약 제외 가용 현금·주식, MM·Value 기존 계산은 총자산 입력 유지
+ *   <li>실제 봉·체결, 저장된 판단·근거·주문 상태는 목적별 입력으로 구분
  *   <li>{@code bot_config.params} — halfSpread·quoteSize·targetInventory 등
  * </ul>
  * 가용 현금·재고가 필요한 이유는 수량 클램프다 — 자산을 넘는 호가를 내면
@@ -37,11 +36,13 @@ import tools.jackson.databind.JsonNode;
  * @param externalPlayerId 담당 선수의 외부 선수 ID. 외부 매핑이 없으면 {@code null}
  * @param externalTeamId 담당 선수의 경기 당시 외부 팀 ID. 경기 정보가 없으면 {@code null}
  * @param ratingMilli    담당 선수의 라이브 평점 × 1,000. 아직 없으면 {@code null}
- * @param buyWatermarkMilli 현재 Context 생성 직전까지 노출된 매수 평점 상한
- * @param sellWatermarkMilli 현재 Context 생성 직전까지 노출된 매도 평점 하한
+ * @param buyRatingUpperBoundMilli 현재 Context 생성 직전까지 노출된 매수 평점 상한
+ * @param sellRatingLowerBoundMilli 현재 Context 생성 직전까지 노출된 매도 평점 하한
  * @param visibleEvents  이 봇에게 보이는 이벤트. D31의 핵심 — 이미
  *                       {@code receivedAt <= now - reactionLatency} 필터를 통과한
  *                       것만 담겨 있고, 봇 구현체는 이 필터의 존재 자체를 모른다
+ * @param momentumInput 실제 봉·체결과 모멘텀의 저장 판단. 다른 전략이면 null
+ * @param panicInput 경기별 평점·사건 근거와 패닉의 저장 판단. 다른 전략이면 null
  */
 public record BotContext(
         long botMemberId,
@@ -57,8 +58,34 @@ public record BotContext(
         Long externalPlayerId,
         Long externalTeamId,
         Integer ratingMilli,
-        int buyWatermarkMilli,
-        int sellWatermarkMilli,
-        List<BotVisibleEvent> visibleEvents
+        @JsonProperty("buyWatermarkMilli") int buyRatingUpperBoundMilli,
+        @JsonProperty("sellWatermarkMilli") int sellRatingLowerBoundMilli,
+        List<BotVisibleEvent> visibleEvents,
+        MomentumData.Input momentumInput,
+        PanicData.Input panicInput
 ) {
+    /** 접수 직전 검증용 복사본. 새 사건·관측을 소비하지 않고 기존 근거만 검사한다. */
+    public BotContext forPanicValidation() {
+        return new BotContext(botMemberId, playerId, referencePricePt, referencePriceHistoryPt,
+                listingPricePt, esRelativeMilli, availableBalanceUnit, availableQuantity, feeRateBp,
+                params, externalPlayerId, externalTeamId, ratingMilli,
+                buyRatingUpperBoundMilli, sellRatingLowerBoundMilli, List.of(), momentumInput,
+                panicInput.forValidation());
+    }
+
+    /**
+     * 원래 컨텍스트에서 평점·워터마크·사건만 바꾼 계산용 복사본.
+     * 저장 입력은 비워 PanicStrategy.calculateOrders가 계산만 하게 한다.
+     * @param rating 계산할 평점(×1,000). 이벤트만 계산하면 null
+     * @param buyWatermark 이미 사용한 매수 평점 상한(×1,000)
+     * @param sellWatermark 이미 사용한 매도 평점 하한(×1,000)
+     * @param events 계산할 사건 목록
+     */
+    public BotContext forPanicCalculation(Integer rating, int buyWatermark,
+                                          int sellWatermark, List<BotVisibleEvent> events) {
+        return new BotContext(botMemberId, playerId, referencePricePt, referencePriceHistoryPt,
+                listingPricePt, esRelativeMilli, availableBalanceUnit, availableQuantity, feeRateBp,
+                params, externalPlayerId, externalTeamId, rating, buyWatermark, sellWatermark,
+                events, null, null);
+    }
 }

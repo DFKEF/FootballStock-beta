@@ -3,6 +3,7 @@ package com.dfkef.footballstock.bot.strategy;
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.domain.ValueCycleType;
 import com.dfkef.footballstock.bot.dto.BotContext;
+import com.dfkef.footballstock.bot.dto.BotDecisionData.Decision;
 import com.dfkef.footballstock.bot.dto.OrderIntent;
 import com.dfkef.footballstock.bot.service.ValueTradingCycleService;
 import com.dfkef.footballstock.bot.dto.ValueForecastData.Forecast;
@@ -94,7 +95,7 @@ public class ValueInvestorStrategy implements BotStrategy {
      * @return 매수 또는 매도 의도 한 건. 관망하면 빈 목록
      */
     @Override
-    public List<OrderIntent> evaluate(BotContext ctx) {
+    public Decision evaluate(BotContext ctx) {
 
         /*
             1단계: params에서 margin, size를 읽는다.
@@ -175,7 +176,7 @@ public class ValueInvestorStrategy implements BotStrategy {
             6단계: 계산된 수량이 0주면 주문 없이 관망한다.
                   실제 주문 제출은 BotEngine이 담당하고 전략은 OrderIntent만 만든다
          */
-        return orderIntents;
+        return Decision.orders(orderIntents);
     }
 
     /*

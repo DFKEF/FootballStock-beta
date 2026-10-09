@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Set;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 /**
  * {@link AccountTransaction} 저장소 — 회원 계좌 거래 기록 조회와 화면·리더보드용 집계.
@@ -15,6 +17,10 @@ import org.springframework.data.jpa.repository.Query;
  * 저장은 {@code AccountTransactionService.record}의 {@code saveAll}로만 한다. 재생 검사기는 기본 {@code findAll}로 전부 읽는다.
  */
 public interface AccountTransactionRepository extends JpaRepository<AccountTransaction, Long> {
+
+    /** UTC 날짜 구간에 같은 회원에게 보너스를 이미 지급했는지 확인한다. 호출: {@code WalletService.claimDailyBonus}. */
+    boolean existsByMemberIdAndReasonAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+            long memberId, TransactionReason reason, Instant fromInclusive, Instant toExclusive);
 
     /** 국고 계좌의 선수별 주식 변동 합계. */
     @Query("""
@@ -195,6 +201,41 @@ public interface AccountTransactionRepository extends JpaRepository<AccountTrans
          */
         Long getCashDeltaUnit();
     }
+
+    /**
+     * 조건을 만족하는 거래 기록 행이 있는 묶음 ID만 페이지 처리한다. 묶음의 최대 ID 내림차순으로
+     * 정렬해 동일 시각 사건도 안정적으로 나누며, 총건수는 distinct groupId를 센다.
+     * 조건 값이 {@code null}이면 그 조건은 적용하지 않는다. 호출: {@code AccountTransactionService.getReceipts}(1단계).
+     */
+    @Query(value = """
+            select entry.groupId from AccountTransaction entry
+            where (:memberId is null or entry.member.id = :memberId)
+              and (:playerId is null or entry.player.id = :playerId)
+              and (:reason is null or entry.reason = :reason)
+              and (:accountType is null or entry.accountType = :accountType)
+              and (:fromInclusive is null or entry.createdAt >= :fromInclusive)
+              and (:toExclusive is null or entry.createdAt < :toExclusive)
+            group by entry.groupId order by max(entry.id) desc
+            """, countQuery = """
+            select count(distinct entry.groupId) from AccountTransaction entry
+            where (:memberId is null or entry.member.id = :memberId)
+              and (:playerId is null or entry.player.id = :playerId)
+              and (:reason is null or entry.reason = :reason)
+              and (:accountType is null or entry.accountType = :accountType)
+              and (:fromInclusive is null or entry.createdAt >= :fromInclusive)
+              and (:toExclusive is null or entry.createdAt < :toExclusive)
+            """)
+    Page<String> findReceiptGroupIds(Long memberId, Long playerId,
+            TransactionReason reason, AccountType accountType, Instant fromInclusive, Instant toExclusive,
+            Pageable pageable);
+
+    /** 확정된 묶음에 대해서만 거래 기록 전체 행·회원·선수를 읽는다. 행 필터나 페이지 제한을 다시 적용하지 않는다. 호출: {@code AccountTransactionService.getReceipts}(2단계). */
+    @Query("""
+            select entry from AccountTransaction entry
+            left join fetch entry.member left join fetch entry.player
+            where entry.groupId in :groupIdList order by entry.id asc
+            """)
+    List<AccountTransaction> findReceiptLines(List<String> groupIdList);
 
     // TODO 3단계: 재생 검사기용 전체 스트리밍 조회, 통화량 지표 집계 쿼리 (§3.4)
 }

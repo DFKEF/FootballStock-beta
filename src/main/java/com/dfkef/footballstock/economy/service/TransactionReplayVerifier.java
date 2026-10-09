@@ -3,6 +3,9 @@ package com.dfkef.footballstock.economy.service;
 import com.dfkef.footballstock.economy.domain.AccountTransaction;
 import com.dfkef.footballstock.economy.domain.AccountType;
 import com.dfkef.footballstock.economy.dto.IntegrityReport;
+import com.dfkef.footballstock.economy.dto.IntegrityMismatchType;
+import com.dfkef.footballstock.bot.domain.BotLifecycleStatus;
+import java.util.EnumMap;
 import com.dfkef.footballstock.economy.repository.AccountTransactionRepository;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
@@ -59,6 +62,11 @@ public class TransactionReplayVerifier {
     public IntegrityReport verify() {
         List<AccountTransaction> transactions = accountTransactionRepository.findAll();
         List<String> mismatches = new ArrayList<>();
+        // 분류별 건수는 0으로 모두 채워 두어, 불일치가 없는 분류도 응답에 나오게 한다.
+        Map<IntegrityMismatchType, Long> mismatchCounts = new EnumMap<>(IntegrityMismatchType.class);
+        for (IntegrityMismatchType type : IntegrityMismatchType.values()) {
+            mismatchCounts.put(type, 0L);
+        }
 
         /*
             재생 결과를 모으는 합계들
@@ -84,6 +92,7 @@ public class TransactionReplayVerifier {
 
             if (transaction.getShareDelta() != 0L) {
                 if (transaction.getPlayer() == null) {
+                    mismatchCounts.merge(IntegrityMismatchType.SHARE_WITHOUT_PLAYER, 1L, Long::sum);
                     mismatches.add("transaction id=" + transaction.getId()
                             + " has shareDelta without player");
                 } else {
@@ -99,6 +108,7 @@ public class TransactionReplayVerifier {
                 circulatingSupplyUnit += transaction.getCashDelta();
 
                 if (transaction.getMember() == null) {
+                    mismatchCounts.merge(IntegrityMismatchType.USER_WITHOUT_MEMBER, 1L, Long::sum);
                     mismatches.add("USER transaction id=" + transaction.getId() + " has no member");
                     continue;
                 }
@@ -115,41 +125,49 @@ public class TransactionReplayVerifier {
                     || accountType == AccountType.LIQUIDITY_POOL) {
                 // 발행처 행은 돈이 나가는 음수라 부호를 뒤집어 더한다.
                 totalIssuedUnit -= transaction.getCashDelta();
-            } else if (accountType == AccountType.FEE_SINK) {
+            } else if (accountType == AccountType.FEE_SINK || accountType == AccountType.WITHDRAWAL_SINK) {
+                // 수수료와 탈퇴로 포기한 현금은 모두 시장에서 사라진 돈이라 소각으로 더한다.
                 totalBurnedUnit += transaction.getCashDelta();
             }
         }
 
         cashByGroup.forEach((groupId, sum) -> {
             if (sum != 0L) {
+                mismatchCounts.merge(IntegrityMismatchType.GROUP_CASH_SUM, 1L, Long::sum);
                 mismatches.add("groupId=" + groupId + " cash sum=" + sum);
             }
         });
         sharesByGroup.forEach((groupId, sum) -> {
             if (sum != 0L) {
+                mismatchCounts.merge(IntegrityMismatchType.GROUP_SHARE_SUM, 1L, Long::sum);
                 mismatches.add("groupId=" + groupId + " share sum=" + sum);
             }
         });
         sharesByPlayer.forEach((playerId, sum) -> {
             if (sum != 0L) {
+                mismatchCounts.merge(IntegrityMismatchType.PLAYER_SHARE_SUM, 1L, Long::sum);
                 mismatches.add("playerId=" + playerId + " share sum=" + sum);
             }
         });
 
         cashByMember.forEach((memberId, amount) -> {
             if (amount < 0L) {
+                mismatchCounts.merge(IntegrityMismatchType.NEGATIVE_WALLET, 1L, Long::sum);
                 mismatches.add("negative replayed wallet memberId=" + memberId + " amount=" + amount);
             }
         });
         sharesByHolding.forEach((key, quantity) -> {
             if (quantity < 0L) {
+                mismatchCounts.merge(IntegrityMismatchType.NEGATIVE_HOLDING, 1L, Long::sum);
                 mismatches.add("negative replayed holding memberId=" + key.memberId()
                         + " playerId=" + key.playerId() + " quantity=" + quantity);
             }
         });
 
-        compareWallets(cashByMember, mismatches);
-        compareHoldings(sharesByHolding, mismatches);
+        compareWallets(cashByMember, mismatches, mismatchCounts);
+        compareHoldings(sharesByHolding, mismatches, mismatchCounts);
+        // 은퇴한 봇은 더 주문하지 않으므로, 그 지갑의 현금은 유통량 안에 있지만 움직이지 않는 돈이다. 따로 집계해 보여 준다.
+        long retiredBotFrozenCashUnit = walletRepository.sumBotCashByStatus(BotLifecycleStatus.RETIRED);
 
         if (mismatches.isEmpty()) {
             log.info("Transaction replay verification completed. transactionCount={}, consistent=true",
@@ -163,11 +181,14 @@ public class TransactionReplayVerifier {
                 List.copyOf(mismatches),
                 circulatingSupplyUnit,
                 totalIssuedUnit,
-                totalBurnedUnit);
+                totalBurnedUnit,
+                mismatchCounts,
+                retiredBotFrozenCashUnit);
     }
 
     /** 재생한 회원별 현금과 실제 지갑의 {@code balance + lockedBalance}를 대조한다. 한쪽에만 있는 회원은 0으로 보고 비교한다. */
-    private void compareWallets(Map<Long, Long> expectedByMember, List<String> mismatches) {
+    private void compareWallets(Map<Long, Long> expectedByMember, List<String> mismatches,
+                                Map<IntegrityMismatchType, Long> mismatchCounts) {
         Map<Long, Long> actualByMember = new HashMap<>();
         for (Wallet wallet : walletRepository.findAll()) {
             actualByMember.put(
@@ -182,6 +203,7 @@ public class TransactionReplayVerifier {
             long expected = expectedByMember.getOrDefault(memberId, 0L);
             long actual = actualByMember.getOrDefault(memberId, 0L);
             if (expected != actual) {
+                mismatchCounts.merge(IntegrityMismatchType.WALLET_STATE, 1L, Long::sum);
                 mismatches.add("wallet memberId=" + memberId
                         + " expected=" + expected + " actual=" + actual);
             }
@@ -189,7 +211,8 @@ public class TransactionReplayVerifier {
     }
 
     /** 재생한 (회원, 선수)별 주식과 실제 보유의 {@code quantity + lockedQuantity}를 대조한다. 국고·발행 계좌는 보유 행이 없어 대상이 아니다. */
-    private void compareHoldings(Map<HoldingKey, Long> expectedByHolding, List<String> mismatches) {
+    private void compareHoldings(Map<HoldingKey, Long> expectedByHolding, List<String> mismatches,
+                                 Map<IntegrityMismatchType, Long> mismatchCounts) {
         Map<HoldingKey, Long> actualByHolding = new HashMap<>();
         for (Holding holding : holdingRepository.findAll()) {
             HoldingKey key = new HoldingKey(holding.getMemberId(), holding.getPlayerId());
@@ -203,6 +226,7 @@ public class TransactionReplayVerifier {
             long expected = expectedByHolding.getOrDefault(key, 0L);
             long actual = actualByHolding.getOrDefault(key, 0L);
             if (expected != actual) {
+                mismatchCounts.merge(IntegrityMismatchType.HOLDING_STATE, 1L, Long::sum);
                 mismatches.add("holding memberId=" + key.memberId()
                         + " playerId=" + key.playerId()
                         + " expected=" + expected + " actual=" + actual);

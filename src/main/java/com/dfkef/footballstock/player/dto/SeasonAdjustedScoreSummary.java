@@ -5,9 +5,11 @@ import java.util.Set;
 /**
  * 상장 기준값 계산과 근거 저장에 사용하는 한 시즌의 계산 결과.
  * <p>
- * <b>만드는 곳</b> — {@code ListingService.calculateSeasonAdjustedScores}(최신 시즌이 앞에 오는 목록).
+ * <b>만드는 곳</b> — {@code ListingService.calculateSeasonAdjustedScores}·{@code ListingService.previewListing}
+ * (최신 시즌이 앞에 오는 목록).
  * <br><b>쓰는 곳</b> — {@code ListingService.listPlayer}가 두 시즌 값을 {@code Es0Calculator}에 넘기고,
  * 같은 값을 영수증 {@code Es0SeasonInputSnapshot}으로 저장한다(계산용 값과 저장용 엔티티를 이름으로 구분).
+ * 미리보기는 같은 단위의 계산 근거와 포함 대회 ID를 응답하며 저장하지 않는다.
  *
  * @param seasonYear 시즌 연도
  * @param adjustedScoreSumMilli 보정 점수 합계 × 1,000

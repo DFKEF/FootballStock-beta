@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.player.provider;
 
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
 import com.dfkef.footballstock.player.provider.dto.ListingData.CompetitionCalendar;
 import com.dfkef.footballstock.player.provider.dto.ListingData.PlayerListingInfo;
 import com.dfkef.footballstock.player.provider.dto.ListingData.TeamInfo;
@@ -40,9 +42,23 @@ public interface ListingDataProvider {
      * 관리자 상장 확인 화면에 표시할 선수 정보를 가져온다.
      *
      * @param externalPlayerId API-Football {@code player.id}
-     * @return 선수 이름·사진·최근 시즌 팀·포지션
+     * @return 선수 이름·사진·확인된 현재 클럽·포지션
      */
     PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId);
+
+    /**
+     * 관리자 선택을 현재 후보와 다시 검증한다. 수동 공급자는 준비된 정보만 사용한다.
+     * @param externalPlayerId 외부 선수 ID
+     * @param selectedTeamId 선택한 외부 팀 ID. null이면 자동 판정
+     * @return 검증된 선수 표시 정보
+     */
+    default PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId, Long selectedTeamId) {
+        PlayerListingInfo playerInfo = fetchPlayerListingInfo(externalPlayerId);
+        if (selectedTeamId != null && !selectedTeamId.equals(playerInfo.externalTeamId())) {
+            throw new BusinessException(ErrorCode.INVALID_CURRENT_CLUB);
+        }
+        return playerInfo;
+    }
 
     /**
      * 팀 하나의 카탈로그 정보를 가져온다 — {@code /teams?id}.

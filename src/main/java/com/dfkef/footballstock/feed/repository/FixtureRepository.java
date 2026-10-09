@@ -29,8 +29,8 @@ public interface FixtureRepository extends JpaRepository<Fixture, Long> {
     /**
      * 서버 기동 시 30분 전 단발 작업을 복구할 경기를 킥오프·ID 순으로 조회한다.
      * <p>
-     * <b>호출하는 곳</b> — {@code FixturePreflightScheduler.restoreScheduledTasks}(기동 뒤 예약 복구),
-     * {@code APIbasedSyncService.reconcileScheduledFixtures}(예정 경기 명단 재정리).
+     * <b>호출하는 곳</b> — {@code FixtureRecheckScheduler.restoreScheduledTasks}(기동 뒤 예약 복구),
+     * {@code APIbasedSyncService.updateScheduledFixtureRosters}(예정 경기 명단 재정리).
      *
      * @param provider 경기 공급자
      * @param status 복구할 상태. 현재 호출자는 {@code SCHEDULED}를 전달한다
@@ -123,7 +123,7 @@ public interface FixtureRepository extends JpaRepository<Fixture, Long> {
 
     /** 선수 명단에 연결된 가장 가까운 예정 경기 한 건을 조회한다. */
     @Query("""
-            SELECT fixture,
+            SELECT fixture AS fixture,
                    fixturePlayer.teamSide AS side
             FROM Fixture fixture, FixtureListedPlayer fixturePlayer
             WHERE fixturePlayer.fixtureId = fixture.id

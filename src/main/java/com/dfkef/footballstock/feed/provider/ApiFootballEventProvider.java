@@ -284,10 +284,7 @@ public class ApiFootballEventProvider implements MatchEventProvider {
                     }
 
                     NormalizedEvent previousEvent = previousEventList.getFirst();
-                    return new NormalizedEvent(
-                            event.provider(), event.externalEventId(), event.fixtureId(),
-                            event.externalPlayerId(), event.externalTeamId(), event.playerName(),
-                            event.eventType(), event.minute(), previousEvent.externalEventId());
+                    return event.withSupersedesExternalEventId(previousEvent.externalEventId());
                 })
                 .toList();
 
@@ -330,11 +327,7 @@ public class ApiFootballEventProvider implements MatchEventProvider {
                     }
 
                     NormalizedEvent previousEvent = previousEventList.getFirst();
-                    NormalizedEvent cancelEvent = new NormalizedEvent(
-                            event.provider(), event.externalEventId(), event.fixtureId(),
-                            previousEvent.externalPlayerId(), previousEvent.externalTeamId(), previousEvent.playerName(),
-                            event.eventType(), event.minute(),
-                            previousEvent.externalEventId());
+                    NormalizedEvent cancelEvent = event.forCancellation(event.externalEventId(), previousEvent);
 
                     // 남은 대상이 레드면 기존 레드 하나만 취소한다.
                     if (cancelledEventType == EventType.RED_CARD) {
@@ -357,12 +350,8 @@ public class ApiFootballEventProvider implements MatchEventProvider {
                         도움도 사라졌다면 도움 선수의 취소 이벤트를 별도로 만든다.
                         같은 VAR 원본에서 두 행이 나오므로 키 끝에 |ASSIST를 붙여 UNIQUE 충돌을 피한다.
                      */
-                    NormalizedEvent assistCancel = new NormalizedEvent(
-                            event.provider(), event.externalEventId() + "|" + EventType.ASSIST,
-                            event.fixtureId(), previousAssist.externalPlayerId(), previousAssist.externalTeamId(),
-                            previousAssist.playerName(),
-                            event.eventType(), event.minute(),
-                            previousAssist.externalEventId());
+                    NormalizedEvent assistCancel = event.forCancellation(
+                            event.externalEventId() + "|" + EventType.ASSIST, previousAssist);
                     return Stream.of(cancelEvent, assistCancel);
                 })
                 .toList();

@@ -20,7 +20,7 @@ import lombok.NoArgsConstructor;
  * 둘의 합이 실제 보유량이다(배당 스냅샷·총자산 평가도 합계로 본다). 다 팔아도 행은 지우지 않고 수량 0으로 남는다.
  * <p>
  * <b>바꾸는 곳</b> — {@code OrderService}(매도 예약·취소 해제), {@code TradeSettler}(체결 시 매수 증가·매도 차감),
- * {@code BotProvisioningService}(상장 때 시장조성 봇 초기 재고).
+ * {@code BotSetupService}(상장 때 시장조성 봇 초기 재고).
  * <b>읽는 곳</b> — {@code HoldingQueryService}(보유 화면), {@code PortfolioValuationService}(총자산),
  * {@code DividendService}(FT 보유 스냅샷), {@code BotContextFactory}(봇 재고).
  */
@@ -69,7 +69,7 @@ public class Holding {
     /**
      * 첫 매수 체결 시 사용할 수량·원가 0의 빈 보유 행을 만든다.
      * <p>
-     * <b>호출하는 곳</b> — {@code TradeSettler.settle}(매수자에게 보유 행이 없을 때), {@code BotProvisioningService.provision}(시장조성 봇 초기 재고).
+     * <b>호출하는 곳</b> — {@code TradeSettler.settle}(매수자에게 보유 행이 없을 때), {@code BotSetupService.setupBots}(시장조성 봇 초기 재고).
      */
     public static Holding createEmpty(long memberId, long playerId) {
         Holding holding = new Holding();
@@ -118,7 +118,7 @@ public class Holding {
      * 둘을 따로 열지 않는 이유: 평균원가법은 수량과 {@link #totalCost}가 항상 같이
      * 움직여야 성립한다. 한쪽만 부를 수 있으면 평단가가 조용히 틀어진다.
      * <p>
-     * <b>호출하는 곳</b> — {@code TradeSettler.settle}(매수 체결), {@code BotProvisioningService.provision}(시장조성 봇 초기 재고, 원가 0).
+     * <b>호출하는 곳</b> — {@code TradeSettler.settle}(매수 체결), {@code BotSetupService.setupBots}(시장조성 봇 초기 재고, 원가 0).
      *
      * @param quantity 늘어난 수량
      * @param cost     그 수량의 체결 금액(unit)

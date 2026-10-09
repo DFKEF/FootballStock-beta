@@ -20,7 +20,8 @@ public final class ApiFootballFixtureData {
      * 선수 프로필과 함께 받은 소속 후보 팀 하나.
      * <p>
      * <b>만드는 곳</b> — {@code ApiFootballFixtureProvider.fetchCandidateTeams}({@code /players/squads}). 국가대표팀과 클럽팀이 함께 올 수 있다.
-     * <b>쓰는 곳</b> — {@code APIbasedSyncService.synchronize}가 지원 대회 일정에 등장하는 후보만 남겨 현재 클럽을 고르고 {@code PlayerAssignment}에 담는다.
+     * <b>쓰는 곳</b> — {@code ApiFootballListingDataProvider.fetchClubTeams}가 국가대표를 제외하고,
+     * {@code APIbasedSyncService.synchronize}가 경기 일정과 무관하게 현재 클럽을 골라 {@code PlayerAssignment}에 담는다.
      *
      * @param externalTeamId API-Football 팀 번호
      * @param teamName 팀 이름

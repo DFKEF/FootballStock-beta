@@ -17,6 +17,7 @@ import com.dfkef.footballstock.player.service.ListingService;
 import com.dfkef.footballstock.player.service.ManualListingService;
 import com.dfkef.footballstock.player.service.PlayerService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Positive;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -24,7 +25,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import java.util.List;
@@ -34,7 +34,6 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/admin/players")
 @RequiredArgsConstructor
-@Validated
 @Tag(name = "관리자 - 선수", description = "대회 데이터 가져오기와 선수 상장·봇 강도 관리")
 @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)
 public class AdminPlayerController {
@@ -118,17 +117,37 @@ public class AdminPlayerController {
      * 관리자가 상장 전에 확인할 선수 정보를 가져온다.
      *
      * @param playerId API-Football {@code player.id}
-     * @param marketValueEurM 관리자 입력 몸값(백만 유로 단위)
+     * @param marketValueEurK 관리자 입력 몸값(천 유로 단위, 최소 10k)
+     * @param selectedTeamId 관리자 선택 외부 팀 ID. 생략하면 자동 판정
      * @return API-Football 표시 정보와 관리자 입력 몸값을 합친 상장 요청
      */
     @PostMapping("/list-player/get-profile")
     @Operation(summary = "상장 전 선수 정보 조회", description = "API-Football 선수 ID와 관리자 입력 몸값으로 확인용 상장 요청을 만듭니다.")
     public ListingRequest getPlayerInfo(
             @RequestParam @Positive long playerId,
-            @RequestParam @Positive int marketValueEurM
+            @RequestParam @Min(10) int marketValueEurK,
+            @RequestParam(required = false) @Positive Long selectedTeamId
     ) {
-        return listingService.getListingRequest(
-                playerId, marketValueEurM, apiFootballListingDataProvider);
+        return selectedTeamId == null
+                ? listingService.getListingRequest(playerId, marketValueEurK, apiFootballListingDataProvider)
+                : listingService.getListingRequest(playerId, marketValueEurK, selectedTeamId, apiFootballListingDataProvider);
+    }
+
+    /** 자동 판정과 관리자 선택에 사용할 현재 지원 클럽 후보를 조회한다. 조회 실패는 후보 없음으로 바꾸지 않는다. */
+    @GetMapping("/current-club-candidates")
+    @Operation(summary = "현재 클럽 후보 조회", description = "현재 명단을 확인한 후보와 같은 구단 Opta·다른 구단 이적 판정 결과를 반환합니다.")
+    public AdminPlayerResponse.CurrentClubCandidates getCurrentClubCandidates(
+            @RequestParam @Positive long externalPlayerId) {
+        return apiFootballListingDataProvider.fetchCurrentClubCandidates(externalPlayerId);
+    }
+
+    /** 기존 선수의 관리자 선택을 재검증하고 현재 프로필만 변경한다. 상장 동결값·자산은 유지한다. */
+    @PatchMapping("/{id}/current-club")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "현재 클럽 선택", description = "현재 검증된 후보 중 선택한 팀으로 기존 선수 프로필·팀 리그를 변경합니다.")
+    public void changeCurrentClub(@PathVariable @Positive long id,
+                                  @RequestParam @Positive long externalTeamId) {
+        listingService.changeCurrentClub(id, externalTeamId, apiFootballListingDataProvider);
     }
 
     /** 저장 없이 상장 계산과 항목별 검사를 미리 확인한다. */
@@ -143,12 +162,12 @@ public class AdminPlayerController {
      * 선수를 신규 상장한다.
      *
      * @param request API-Football 선수 ID·표시 정보·몸값
-     * @return 생성된 선수 ID
+     * @return 생성된 선수 ID와 실제 계산에서 제외한 미분류 대회 경고
      */
     @PostMapping("/list-player")
     @Operation(summary = "선수 상장", description = "관리자가 확인한 선수 정보로 신규 종목을 상장합니다.")
     @ResponseStatus(HttpStatus.CREATED)
-    public long listPlayer(@Valid @RequestBody ListingRequest request) {
+    public AdminPlayerResponse.ListingResult listPlayer(@Valid @RequestBody ListingRequest request) {
         return listingService.listPlayer(
                 request, apiFootballPlayerStatsProvider,
                 apiFootballListingDataProvider);
@@ -159,14 +178,14 @@ public class AdminPlayerController {
      *
      * @param request 선수 기본 정보와 상장 계산에 필요한 과거 데이터
      * @param teamSeasonFixturesCsv 팀·시즌별 경기 목록 CSV
-     * @return 생성된 선수 ID
+     * @return 생성된 선수 ID와 실제 계산에서 제외한 미분류 대회 경고
      */
     @PostMapping(value = "/list-player/manual", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(
             summary = "수동 선수 상장",
             description = "선수·시즌·팀 데이터 JSON과 팀·시즌 경기 CSV로 외부 API 없이 종목을 상장합니다.")
     @ResponseStatus(HttpStatus.CREATED)
-    public long listPlayerByManual(
+    public AdminPlayerResponse.ListingResult listPlayerByManual(
             @Valid @RequestPart("request") ManualListingRequest request,
             @RequestPart("teamSeasonFixturesCsv") MultipartFile teamSeasonFixturesCsv
     ) {
@@ -185,10 +204,11 @@ public class AdminPlayerController {
         listingService.changeBotIntensity(id, value);
     }
 
-    /** 선수의 신규 주문 가능 상태를 변경한다. */
+    /** 선수의 신규 주문 가능 상태를 변경한다. 정지할 때는 사유({@code reason})를 함께 남길 수 있다. */
     @PatchMapping("/{id}/trading-status")
     @Operation(summary = "선수 거래정지·재개", description = "선수 거래 상태를 LISTED 또는 SUSPENDED로 변경합니다.")
-    public void changeTradingStatus(@PathVariable long id, @RequestParam String value) {
-        listingService.changeTradingStatus(id, value);
+    public void changeTradingStatus(@PathVariable long id, @RequestParam String value,
+                                    @RequestParam(required = false) String reason) {
+        listingService.changeTradingStatus(id, value, reason);
     }
 }

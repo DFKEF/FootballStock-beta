@@ -12,7 +12,7 @@ import java.time.Instant;
  * <p>
  * <b>발행하는 곳</b> — {@code APIbasedSyncService}(경기 등록, 일정 동기화에서 새 경기·킥오프·상태 변경, 추적할 선수가 없어 경기를 지웠을 때),
  * {@code LiveEventPollingScheduler.publishScheduleChange}(폴링으로 킥오프·상태가 바뀌었을 때).
- * <b>받는 곳</b> — {@code FixturePreflightScheduler.reschedule}(커밋 뒤).
+ * <b>받는 곳</b> — {@code FixtureRecheckScheduler.reschedule}(커밋 뒤).
  *
  * @param fixtureId 내부 경기 ID
  * @param kickoffAt 저장이 끝난 최신 킥오프 시각

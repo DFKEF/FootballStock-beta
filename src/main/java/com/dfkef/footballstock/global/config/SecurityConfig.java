@@ -2,6 +2,7 @@ package com.dfkef.footballstock.global.config;
 
 import com.dfkef.footballstock.global.auth.JwtAuthFilter;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpMethod;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -19,8 +20,9 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
  * <p>
  * <b>정책 요약</b>
  * <ul>
- *   <li>로그인 없이 열림: Swagger, 가입·로그인·토큰 재발급, {@code /api/players/**}(선수·차트·호가·체결 조회), 수수료율 조회
+ *   <li>로그인 없이 열림: Swagger, 가입·로그인·토큰 재발급, {@code /api/players/**}(선수·차트·호가·체결 조회), 수수료율 조회, 프로필 사진 GET·HEAD
  *   <li>{@code /api/admin/**}: {@code ADMIN} 역할만
+ *   <li>{@code POST /api/notifications}(관리자 공지 발송): {@code ADMIN} 역할만. 같은 경로의 조회·읽음·삭제는 로그인만 필요
  *   <li>그 밖의 모든 요청: 로그인 필요(없으면 401)
  * </ul>
  * 세션을 만들지 않고, 요청마다 {@link JwtAuthFilter}가 토큰으로 회원을 확인한다.
@@ -60,6 +62,8 @@ public class SecurityConfig {
                         .authenticationEntryPoint((request, response, authException) ->
                                 response.sendError(HttpServletResponse.SC_UNAUTHORIZED)))
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, "/api/auth/profile-image/*").permitAll()
+                        .requestMatchers(HttpMethod.HEAD, "/api/auth/profile-image/*").permitAll()
                         .requestMatchers(
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**",
@@ -74,6 +78,7 @@ public class SecurityConfig {
                                 "/api/market/commission"
                         ).permitAll()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/notifications").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();

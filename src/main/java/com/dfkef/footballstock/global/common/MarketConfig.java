@@ -33,4 +33,9 @@ public class MarketConfig {
 
     @Column(name = "config_value", nullable = false)
     private String value;
+
+    /** 기존 설정 행의 검증된 값을 변경한다. 호출: {@code MarketConfigService.updateSetting}(검증을 마친 뒤). */
+    public void updateValue(String value) {
+        this.value = value;
+    }
 }

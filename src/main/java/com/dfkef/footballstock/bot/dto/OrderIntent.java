@@ -14,4 +14,13 @@ import com.dfkef.footballstock.market.domain.OrderSide;
  * @param quantity 주문 수량(주)
  */
 public record OrderIntent(long playerId, OrderSide side, long price, long quantity) {
+    /** 선수·방향·지정가를 유지하고 주문 수량(주)만 바꾼다. */
+    public OrderIntent withQuantity(long quantity) {
+        return new OrderIntent(playerId, side, price, quantity);
+    }
+
+    /** 확정한 선수·방향·수량은 유지하고 최초 지정가(pt)를 선택한다. 호출: {@code BotDecisionData.Signal.withPriceSelection}. */
+    public OrderIntent withPrice(long price) {
+        return new OrderIntent(playerId, side, price, quantity);
+    }
 }

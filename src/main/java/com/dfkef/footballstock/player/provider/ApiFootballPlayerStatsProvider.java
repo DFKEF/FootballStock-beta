@@ -89,7 +89,7 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
      * Provider는 다음 원시 정보만 보존한다.
      * <ol>
      *   <li>{@code team.id}와 {@code league.id}를 결과에 그대로 보존
-     *   <li>출전 수({@code games.appearences}, API 원문 철자)가 0인 조각은 뺀다
+     *   <li>출전 수({@code games.appearences}, API 원문 철자)가 0이거나 팀 ID가 0으로 읽히는 조각은 뺀다
      *   <li>{@code games.rating}(문자열 실수)을 × 1,000 정수로 환산 — 없으면 {@code null}을 그대로 담는다
      *   <li>퇴장 수 = {@code cards.red + cards.yellowred}, 선발 수 = {@code games.lineups}
      * </ol>
@@ -131,6 +131,8 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
                 externalPlayerId, season, statistics.size());
         return statistics.valueStream()
                 .filter(jsonNode -> jsonNode.path("games").path("appearences").asInt() > 0)
+                // 팀 정보가 없는 조각은 제외해 상장 검사에서 /teams?id=0을 호출하지 않는다.
+                .filter(jsonNode -> jsonNode.path("team").path("id").asLong() != 0L)
                 .map(jsonNode -> {
                     // 한 시즌에 이적했다면 같은 대회라도 팀별로 조각이 따로 온다.
                     long teamId = jsonNode.path("team").path("id").asLong();

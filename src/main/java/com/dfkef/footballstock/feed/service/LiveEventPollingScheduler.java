@@ -1,6 +1,6 @@
 package com.dfkef.footballstock.feed.service;
 
-import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.event.FixtureScheduleChangedEvent;
@@ -45,7 +45,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 한 경기의 실패는 같은 회차의 다른 경기를 막지 않는다.</p>
  *
  * <p><strong>커밋 뒤 후처리</strong><br>
- * 트랜잭션이 끝난 경기만 {@code BotContextFactory}에 평점을 공급한다.<br>
+ * 트랜잭션이 끝난 경기만 {@code BotInputLifecycle}에 평점을 공급한다.<br>
  * {@code VOID}면 봇 평점 메모리를 바로 지우고, {@code FINISHED}면 5분 뒤 정리하도록 표시한다.</p>
  */
 @Slf4j
@@ -62,7 +62,7 @@ public class LiveEventPollingScheduler {
     private final ApiFootballEventProvider eventProvider;
     private final EventIngestService eventIngestService;
     private final StatIngestService statIngestService;
-    private final BotContextFactory botContextFactory;
+    private final BotInputLifecycle botInputLifecycle;
     private final APIbasedSyncService apiBasedSyncService;
     private final FeedAdminAlertService adminAlertService;
     private final ApplicationEventPublisher eventPublisher;
@@ -166,7 +166,7 @@ public class LiveEventPollingScheduler {
                                     && Integer.valueOf(0).equals(statLine.ratingMilli())
                                     ? null
                                     : statLine.ratingMilli();
-                            botContextFactory.updateRating(
+                            botInputLifecycle.updateRating(
                                     fixture.getId(),
                                     statLine.externalPlayerId(),
                                     statLine.externalTeamId(),
@@ -177,9 +177,9 @@ public class LiveEventPollingScheduler {
                         });
 
                 if (result.outcome() == PollOutcome.VOID) {
-                    botContextFactory.clearFixture(fixture.getId());
+                    botInputLifecycle.clearFixture(fixture.getId());
                 } else if (result.outcome() == PollOutcome.FINISHED) {
-                    botContextFactory.markFixtureClosing(fixture.getId(), now);
+                    botInputLifecycle.markFixtureClosing(fixture.getId(), now);
                 }
 
             } catch (RuntimeException exception) {
@@ -187,6 +187,11 @@ public class LiveEventPollingScheduler {
             }
         });
     }
+
+
+    /*
+        PRIVATE
+     */
 
     /**
      * <h4>통합 API 스냅샷 한 건을 잠근 경기 하나에 반영한다.</h4>
@@ -297,10 +302,6 @@ public class LiveEventPollingScheduler {
         publishScheduleChange(fixture, kickoffChanged, previousStatus);
         return new PollResult(PollOutcome.NONE, List.of());
     }
-
-    /*
-        PRIVATE
-     */
 
     /**
      * <h4>같은 경기 응답의 선수 스탯을 봇이 읽는 최신 평점으로 변환한다.</h4>

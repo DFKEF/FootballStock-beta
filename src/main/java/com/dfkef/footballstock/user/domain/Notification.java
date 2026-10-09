@@ -8,6 +8,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import java.time.Instant;
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -23,7 +24,8 @@ import lombok.NoArgsConstructor;
  * <b>읽는 곳</b> — {@code NotificationService}(목록·미읽음 수·읽음·삭제). 행은 {@code @Builder} 생성자로 만든다.
  */
 @Entity
-@Table(name = "notification")
+@Table(name = "notification", uniqueConstraints = @UniqueConstraint(
+        name = "uk_notification_source", columnNames = {"member_id", "type", "source_key"}))
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Notification {
@@ -49,6 +51,13 @@ public class Notification {
     /** 체결·배당처럼 금액이 있는 알림의 금액(unit). 금액이 없는 알림이면 {@code null}. */
     private Long amountUnit;
 
+    /** 사건의 안정된 키. 체결·경기는 원본 ID, 관리자 발송·상태 변경은 UUID다. */
+    @Column(nullable = false, length = 128)
+    private String sourceKey;
+
+    /** 경기 알림에 포함된 보유·지급 선수 수. */
+    private Integer playerCount;
+
     /** 처음 읽은 시각. 안 읽었으면 {@code null} — 미읽음 수는 이 값이 비어 있는 행을 센다. */
     private Instant readAt;
 
@@ -62,6 +71,8 @@ public class Notification {
             String title,
             String message,
             Long amountUnit,
+            String sourceKey,
+            Integer playerCount,
             Instant createdAt
     ) {
         this.memberId = memberId;
@@ -69,6 +80,8 @@ public class Notification {
         this.title = title;
         this.message = message;
         this.amountUnit = amountUnit;
+        this.sourceKey = sourceKey;
+        this.playerCount = playerCount;
         this.createdAt = createdAt;
     }
 
@@ -81,5 +94,18 @@ public class Notification {
         if (this.readAt == null) {
             this.readAt = readAt;
         }
+    }
+
+    /**
+     * 기존 경기 알림에 누락 선수의 추가 지급액만 합산한다.
+     * <p>문구도 합산한 금액·선수 수로 다시 쓴다. 호출: {@code NotificationService.supplementDividend}.
+     */
+    public void supplementDividend(long amountUnit, int playerCount) {
+        this.amountUnit = Math.addExact(this.amountUnit, amountUnit);
+        this.playerCount = Math.addExact(this.playerCount == null ? 0 : this.playerCount, playerCount);
+
+        this.message = "보유 선수 " + this.playerCount + "명의 경기 배당 "
+                + java.math.BigDecimal.valueOf(this.amountUnit, 3).stripTrailingZeros().toPlainString()
+                + "pt가 지급되었습니다.";
     }
 }

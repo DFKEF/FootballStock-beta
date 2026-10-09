@@ -1,5 +1,7 @@
 package com.dfkef.footballstock.market.service;
 
+import com.dfkef.footballstock.bot.domain.BotStrategyType;
+
 import com.dfkef.footballstock.bot.domain.BotConfig;
 import com.dfkef.footballstock.bot.repository.BotConfigRepository;
 import com.dfkef.footballstock.economy.domain.TransactionReason;
@@ -43,7 +45,6 @@ import org.springframework.transaction.annotation.Transactional;
 public class LeaderboardService {
 
     private static final long BP_DENOMINATOR = 10_000L;
-    private static final String MARKET_MAKER_STRATEGY = "MM";
     private static final Set<TransactionReason> EXTERNAL_PAYMENT_REASON_SET = Set.of(
             TransactionReason.SEED,
             TransactionReason.DAILY_BONUS
@@ -105,7 +106,7 @@ public class LeaderboardService {
         Map<Long, Member> memberMap = memberRepository.findAllById(memberIdList).stream()
                 .collect(Collectors.toMap(Member::getId, Function.identity()));
         Set<Long> marketMakerIdSet = botConfigRepository.findAllById(memberIdList).stream()
-                .filter(botConfig -> MARKET_MAKER_STRATEGY.equals(botConfig.getStrategy()))
+                .filter(botConfig -> botConfig.getStrategy() == BotStrategyType.MM)
                 .map(BotConfig::getBotId)
                 .collect(Collectors.toSet());
         Instant todayStart = today.atStartOfDay(ZoneOffset.UTC).toInstant();

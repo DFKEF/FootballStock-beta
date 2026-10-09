@@ -6,6 +6,10 @@ import com.dfkef.footballstock.market.domain.Trade;
 import com.dfkef.footballstock.market.event.TradeExecutedEvent;
 import com.dfkef.footballstock.market.repository.OrderRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
+import com.dfkef.footballstock.user.service.NotificationService;
+import com.dfkef.footballstock.user.dto.NotificationCreateData;
+import com.dfkef.footballstock.user.domain.NotificationType;
+import com.dfkef.footballstock.global.common.Money;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -32,6 +36,7 @@ public class MatchingEngine {
     private final TradeSettler tradeSettler;
     private final Clock clock;
     private final ApplicationEventPublisher eventPublisher;
+    private final NotificationService notificationService;
 
     /**
      * 체결 의존성과 커밋 후 처리할 이벤트 발행기를 연결한다.
@@ -41,6 +46,7 @@ public class MatchingEngine {
      * @param tradeSettler 체결 정산기
      * @param clock 체결 시각 기준
      * @param eventPublisher 체결 이벤트 발행기
+     * @param notificationService 체결 알림 생성기. 아래 보조 생성자들은 {@code null}을 넘겨 알림을 만들지 않는다
      */
     @Autowired
     public MatchingEngine(
@@ -48,13 +54,15 @@ public class MatchingEngine {
             TradeRepository tradeRepository,
             TradeSettler tradeSettler,
             Clock clock,
-            ApplicationEventPublisher eventPublisher
+            ApplicationEventPublisher eventPublisher,
+            NotificationService notificationService
     ) {
         this.orderRepository = orderRepository;
         this.tradeRepository = tradeRepository;
         this.tradeSettler = tradeSettler;
         this.clock = clock;
         this.eventPublisher = eventPublisher;
+        this.notificationService = notificationService;
     }
 
     /**
@@ -73,7 +81,13 @@ public class MatchingEngine {
             TradeSettler tradeSettler,
             Clock clock
     ) {
-        this(orderRepository, tradeRepository, tradeSettler, clock, event -> { });
+        this(orderRepository, tradeRepository, tradeSettler, clock, event -> { }, null);
+    }
+
+    /** 기존 독립 실행용 이벤트 발행 생성자를 유지한다. 알림 서비스 없이 만들어 체결 알림은 만들지 않는다. 쓰는 곳: 테스트. */
+    public MatchingEngine(OrderRepository orderRepository, TradeRepository tradeRepository,
+            TradeSettler tradeSettler, Clock clock, ApplicationEventPublisher eventPublisher) {
+        this(orderRepository, tradeRepository, tradeSettler, clock, eventPublisher, null);
     }
 
     /**
@@ -156,6 +170,19 @@ public class MatchingEngine {
                     .build());
 
             tradeSettler.settle(trade, buyOrder, sellOrder, price, tradeQuantity);
+
+            // 실제 체결 당사자별 알림도 주문 트랜잭션에 포함한다. 금액은 체결가 × 수량을 unit으로 바꾼 값이다.
+            if (notificationService != null) {
+                long amountUnit = Math.multiplyExact(Math.multiplyExact(price, tradeQuantity), Money.UNIT_PER_PT);
+                String sourceKey = Long.toString(trade.getId());
+                String playerName = incoming.getPlayer().getName();
+                notificationService.createNotification(new NotificationCreateData(
+                        buyOrder.getMember().getId(), NotificationType.TRADE_EXECUTED,
+                        sourceKey, playerName, null, amountUnit, "매수"));
+                notificationService.createNotification(new NotificationCreateData(
+                        sellOrder.getMember().getId(), NotificationType.TRADE_EXECUTED,
+                        sourceKey, playerName, null, amountUnit, "매도"));
+            }
 
             /*
                Order 정보 업데이트

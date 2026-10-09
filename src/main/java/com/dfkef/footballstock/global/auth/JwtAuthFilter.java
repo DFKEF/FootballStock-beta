@@ -4,6 +4,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import com.dfkef.footballstock.user.repository.MemberRepository;
 import java.io.IOException;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -38,6 +39,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     private static final String BEARER_PREFIX = "Bearer ";
 
     private final JwtTokenProvider jwtTokenProvider;
+    private final MemberRepository memberRepository;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
@@ -53,6 +55,15 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             if (jwtTokenProvider.validateAccessToken(token)) {
                 long memberId = jwtTokenProvider.getMemberId(token);
                 String role = jwtTokenProvider.getRole(token);
+                // 서명이 유효해도 탈퇴한 회원이나 DB 역할이 달라진 계정은 인증하지 않는다. 인증 없이 다음 필터로 넘겨 401이 된다.
+                boolean activeMember = memberRepository.findById(memberId)
+                        .filter(member -> member.getWithdrawnAt() == null)
+                        .filter(member -> member.getRole().name().equals(role))
+                        .isPresent();
+                if (!activeMember) {
+                    filterChain.doFilter(request, response);
+                    return;
+                }
                 // 인증 주체 = 회원 ID. hasRole("ADMIN")은 "ROLE_ADMIN" 권한을 찾으므로 역할 앞에 ROLE_를 붙인다.
                 UsernamePasswordAuthenticationToken authentication =
                         new UsernamePasswordAuthenticationToken(

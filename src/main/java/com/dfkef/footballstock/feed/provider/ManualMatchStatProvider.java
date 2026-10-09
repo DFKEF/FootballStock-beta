@@ -1,6 +1,6 @@
 package com.dfkef.footballstock.feed.provider;
 
-import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
 import com.dfkef.footballstock.feed.provider.dto.ManualStatSnapshot;
 import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.feed.service.StatIngestService;
@@ -25,7 +25,7 @@ import org.springframework.stereotype.Component;
 public class ManualMatchStatProvider implements MatchStatProvider {
 
     private final StatIngestService statIngestService;
-    private final BotContextFactory botContextFactory;
+    private final BotInputLifecycle botInputLifecycle;
     private final Clock clock;
 
     @Override
@@ -40,7 +40,7 @@ public class ManualMatchStatProvider implements MatchStatProvider {
      * <ol>
      *   <li>평점 자연키와 스탯 목록이 비었는지 검사한다.</li>
      *   <li>{@code StatIngestService.ingest}로 배당 입력({@code player_match_stat})을 저장한다.</li>
-     *   <li>같은 스탯의 팀·평점을 {@code BotContextFactory.updateRating}으로 봇 메모리에 넣는다. 같은 자연키가 다시 오면 처음 값만 유지된다.</li>
+     *   <li>같은 스탯의 팀·평점을 {@code BotInputLifecycle.updateRating}으로 봇 메모리에 넣는다. 같은 자연키가 다시 오면 처음 값만 유지된다.</li>
      * </ol>
      *
      * @param fixtureId 대상 경기 ID (내부 ID)
@@ -61,7 +61,7 @@ public class ManualMatchStatProvider implements MatchStatProvider {
 
         // 수기 입력 시점의 팀과 평점을 명시한 자연키 스냅샷으로 공급한다.
         Instant receivedAt = clock.instant();
-        statLineList.forEach(statLine -> botContextFactory.updateRating(
+        statLineList.forEach(statLine -> botInputLifecycle.updateRating(
                 fixtureId,
                 statLine.externalPlayerId(),
                 statLine.externalTeamId(),
@@ -81,7 +81,7 @@ public class ManualMatchStatProvider implements MatchStatProvider {
      * @param fixtureId 종료를 선언한 내부 경기 ID
      */
     public void markFixtureClosing(long fixtureId) {
-        botContextFactory.markFixtureClosing(fixtureId, clock.instant());
+        botInputLifecycle.markFixtureClosing(fixtureId, clock.instant());
         log.info("Manual fixture marked closing: fixtureId={}", fixtureId);
     }
 

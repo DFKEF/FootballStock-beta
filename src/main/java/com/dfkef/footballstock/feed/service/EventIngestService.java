@@ -1,6 +1,11 @@
 package com.dfkef.footballstock.feed.service;
 
 import com.dfkef.footballstock.economy.service.DividendService;
+import com.dfkef.footballstock.economy.domain.DividendEntitlement;
+import com.dfkef.footballstock.economy.repository.DividendEntitlementRepository;
+import com.dfkef.footballstock.user.service.NotificationService;
+import com.dfkef.footballstock.user.dto.NotificationCreateData;
+import com.dfkef.footballstock.user.domain.NotificationType;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
@@ -14,6 +19,9 @@ import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.ArrayList;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -43,6 +51,8 @@ public class EventIngestService {
     private final PlayerRepository playerRepository;
     private final FixtureRosterService fixtureRosterService;
     private final DividendService dividendService;
+    private final DividendEntitlementRepository entitlementRepository;
+    private final NotificationService notificationService;
     private final Clock clock;
 
     /**
@@ -140,6 +150,8 @@ public class EventIngestService {
      *   <li>선수 <b>id 오름차순</b>으로 각 선수 락을 잡고
      *       {@code DividendService.onFullTime(fixtureId, playerId)}를 순차 호출
      *       (보유 스냅샷 생성, D23) — 순서 고정은 데드락 방지
+     *   <li>FT 수량을 받은 회원마다 경기 종료 알림을 경기당 한 건 만든다
+     *       ({@code NotificationService.createNotification}, 같은 트랜잭션)
      * </ol>
      * <p>
      * 이 메서드는 실제 배당금을 지급하지 않는다. 여기서 확정한 보유량 스냅샷을
@@ -182,6 +194,28 @@ public class EventIngestService {
                    선수 락을 순서대로 잡아야 해서 병렬로 돌리지 않는다
          */
         playerIdList.forEach(playerId -> dividendService.onFullTime(fixtureId, playerId));
+
+        /*
+            4단계: 저장된 FT 수량의 수신자만 회원별로 모아 경기당 한 건을 생성한다.
+                   한 회원이 이 경기 선수를 여럿 가졌으면 첫 선수 이름과 선수 수로 묶는다
+         */
+        Map<Long, List<String>> memberPlayerNames = new TreeMap<>();
+        for (Long playerId : playerIdList) {
+            List<DividendEntitlement> entitlementList =
+                    entitlementRepository.findByFixtureIdAndPlayerId(fixtureId, playerId);
+            for (DividendEntitlement entitlement : entitlementList) {
+                memberPlayerNames.computeIfAbsent(entitlement.getMember().getId(), key -> new ArrayList<>())
+                        .add(entitlement.getPlayer().getName());
+            }
+        }
+
+        for (Map.Entry<Long, List<String>> entry : memberPlayerNames.entrySet()) {
+            List<String> playerNames = entry.getValue();
+            notificationService.createNotification(new NotificationCreateData(
+                    entry.getKey(), NotificationType.FIXTURE_FINISHED, Long.toString(fixtureId),
+                    playerNames.getFirst(), playerNames.size(), null, null));
+        }
+
         log.info("Fixture full-time processing completed. fixtureId={}, listedPlayerCount={}",
                 fixtureId, playerIdList.size());
     }

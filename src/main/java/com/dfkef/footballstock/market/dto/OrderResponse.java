@@ -17,6 +17,9 @@ import java.time.Instant;
  * @param filledQuantity 누적 체결 수량
  * @param remainingQuantity 미체결 잔량
  * @param createdAt 주문 접수 시각
+ * @param memberId 주문자 회원 ID
+ * @param nickname 주문자의 현재 닉네임
+ * @param feeRateSnapshotBp 주문 접수 당시 수수료율(bp)
  */
 public record OrderResponse(
         long orderId,
@@ -28,6 +31,9 @@ public record OrderResponse(
         String status,
         long filledQuantity,
         long remainingQuantity,
-        Instant createdAt
+        Instant createdAt,
+        long memberId,
+        String nickname,
+        int feeRateSnapshotBp
 ) {
 }
