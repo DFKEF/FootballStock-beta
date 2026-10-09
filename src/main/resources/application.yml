@@ -44,9 +44,9 @@ jwt:
 
 file:
   storage:
-    type: ${FILE_STORAGE_TYPE:LOCAL}
+    type: ${FILE_STORAGE_TYPE:GCS}
     local-directory: ${FILE_STORAGE_DIRECTORY:./uploads}
-    bucket: ${FILE_STORAGE_BUCKET:}
+    bucket: ${FILE_STORAGE_BUCKET:footballstock_bucket}
   profile-image:
     public-base-url: ${PROFILE_IMAGE_PUBLIC_BASE_URL:http://localhost:8080}
   config-file: /file/config
