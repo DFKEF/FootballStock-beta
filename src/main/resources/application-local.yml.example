@@ -1,0 +1,16 @@
+# 로컬 비밀값 템플릿.
+#   cp application-local.yml.example application-local.yml
+# 복사본(application-local.yml)은 .gitignore로 차단되어 커밋되지 않는다.
+#
+# spring.profiles.active=local 이 기본이라 별도 설정 없이 이 파일이 적용된다.
+
+api-football:
+  key: 여기에_실제_키_붙여넣기
+
+spring:
+  datasource:
+    password: 여기에_MySQL_비밀번호
+
+# JWT 서명 키 — 생성: openssl rand -base64 32
+jwt:
+  secret: 여기에_랜덤_시크릿

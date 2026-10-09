@@ -1,0 +1,12 @@
+{
+  "externalFixtureId": "1208037",
+  "competition": "Premier League",
+  "homeTeam": "Manchester City",
+  "awayTeam": "Ipswich Town",
+  "kickoffAt": "2024-08-24T14:00:00Z",
+  "odds": {
+    "homeWinOddsMilli": 1500,
+    "drawOddsMilli": 4500,
+    "awayWinOddsMilli": 7000
+  }
+}

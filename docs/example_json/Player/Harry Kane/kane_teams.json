@@ -1,0 +1,134 @@
+{
+    "get": "players/teams",
+    "parameters": {
+        "player": "184"
+    },
+    "errors": [],
+    "results": 10,
+    "paging": {
+        "current": 1,
+        "total": 1
+    },
+    "response": [
+        {
+            "team": {
+                "id": 10,
+                "name": "England",
+                "logo": "https://media.api-sports.io/football/teams/10.png"
+            },
+            "seasons": [
+                2026,
+                2025,
+                2024,
+                2023,
+                2022,
+                2021,
+                2020,
+                2018,
+                2017,
+                2016,
+                2015
+            ]
+        },
+        {
+            "team": {
+                "id": 157,
+                "name": "Bayern München",
+                "logo": "https://media.api-sports.io/football/teams/157.png"
+            },
+            "seasons": [
+                2025,
+                2024,
+                2023,
+                2022
+            ]
+        },
+        {
+            "team": {
+                "id": 47,
+                "name": "Tottenham",
+                "logo": "https://media.api-sports.io/football/teams/47.png"
+            },
+            "seasons": [
+                2021,
+                2020,
+                2019,
+                2018,
+                2017,
+                2016,
+                2015,
+                2014,
+                2013,
+                2012,
+                2011
+            ]
+        },
+        {
+            "team": {
+                "id": 8190,
+                "name": "England U21",
+                "logo": "https://media.api-sports.io/football/teams/8190.png"
+            },
+            "seasons": [
+                2017,
+                2015,
+                2013
+            ]
+        },
+        {
+            "team": {
+                "id": 10309,
+                "name": "England U20",
+                "logo": "https://media.api-sports.io/football/teams/10309.png"
+            },
+            "seasons": [
+                2013
+            ]
+        },
+        {
+            "team": {
+                "id": 46,
+                "name": "Leicester",
+                "logo": "https://media.api-sports.io/football/teams/46.png"
+            },
+            "seasons": []
+        },
+        {
+            "team": {
+                "id": 71,
+                "name": "Norwich",
+                "logo": "https://media.api-sports.io/football/teams/71.png"
+            },
+            "seasons": []
+        },
+        {
+            "team": {
+                "id": 10332,
+                "name": "England U19",
+                "logo": "https://media.api-sports.io/football/teams/10332.png"
+            },
+            "seasons": [
+                2012,
+                2011
+            ]
+        },
+        {
+            "team": {
+                "id": 58,
+                "name": "Millwall",
+                "logo": "https://media.api-sports.io/football/teams/58.png"
+            },
+            "seasons": []
+        },
+        {
+            "team": {
+                "id": 1373,
+                "name": "Leyton Orient",
+                "logo": "https://media.api-sports.io/football/teams/1373.png"
+            },
+            "seasons": [
+                2010
+            ]
+        }
+    ]
+}

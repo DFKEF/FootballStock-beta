@@ -1,0 +1,16 @@
+services:
+  mysql:                          # ← Pod 하나에 해당. 이름은 마음대로
+    image: mysql:8.4              # ← 어떤 이미지로 띄울지
+    command: --log-bin-trust-function-creators=1
+    ports:
+      - "3307:3306"               # ← "호스트포트:컨테이너포트"
+    environment:                  # ← Secret/ConfigMap 자리
+      MYSQL_DATABASE: footballstock
+      MYSQL_USER: footballstock
+      MYSQL_PASSWORD: test1234
+      MYSQL_ROOT_PASSWORD: test1234
+    volumes:
+      - mysql-data:/var/lib/mysql # ← 컨테이너 지워도 데이터 남김
+
+volumes:
+  mysql-data:                     # ← 이름 붙인 볼륨 선언
