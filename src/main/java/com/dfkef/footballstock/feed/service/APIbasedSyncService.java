@@ -125,7 +125,7 @@ public class APIbasedSyncService implements FixtureSyncService {
     }
 
     /** 서버 기동이 끝나면 자정 회차를 기다리지 않고 전체 일정 동기화를 한 번 실행한다. */
-    //@EventListener(ApplicationReadyEvent.class)
+    @EventListener(ApplicationReadyEvent.class)
     public void syncUpcomingOnApplicationReady() {
         syncUpcoming();
     }
