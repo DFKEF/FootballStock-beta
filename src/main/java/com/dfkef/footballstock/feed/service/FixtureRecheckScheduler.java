@@ -84,7 +84,7 @@ public class FixtureRecheckScheduler {
      * <p>킥오프 30분 전이 지났지만 아직 시작 전이면 즉시 실행한다.<br>
      * 킥오프가 지난 경기는 통합 폴링이 처리하므로 여기서 예약하지 않는다.</p>
      */
-    @EventListener(ApplicationReadyEvent.class)
+    //@EventListener(ApplicationReadyEvent.class)
     public void restoreScheduledTasks() {
         fixtureRepository.findByProviderAndStatusOrderByKickoffAtAscIdAsc(
                         PROVIDER, FixtureStatus.SCHEDULED)

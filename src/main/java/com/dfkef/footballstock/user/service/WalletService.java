@@ -115,26 +115,26 @@ public class WalletService {
     ) {
         // 스냅샷 날짜가 UTC 기준이므로 오늘도 UTC 날짜로 구한다.
         LocalDate today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
-        // 오늘 날짜 행은 다음 UTC 00:00 마감 때 생기므로 조회 끝은 어제다.
+        // 오늘의 평가 행은 자산 추이가 아니므로 어제까지 마감된 행만 읽는다.
         LocalDate lastSnapshotDate = today.minusDays(1);
 
         // WEEK_1·MONTH_1은 [시작일, 어제] 구간, ALL은 오늘 이전 전부.
         List<MemberDailyAssetSnapshot> snapshotList = switch (range) {
             case WEEK_1 ->
                     memberDailyAssetSnapshotRepository
-                            .findByMemberIdAndSnapshotDateBetweenOrderBySnapshotDateAsc(
+                            .findByMemberIdAndClosedAtIsNotNullAndSnapshotDateBetweenOrderBySnapshotDateAsc(
                                     memberId,
                                     today.minusWeeks(1),
                                     lastSnapshotDate);
             case MONTH_1 ->
                     memberDailyAssetSnapshotRepository
-                            .findByMemberIdAndSnapshotDateBetweenOrderBySnapshotDateAsc(
+                            .findByMemberIdAndClosedAtIsNotNullAndSnapshotDateBetweenOrderBySnapshotDateAsc(
                                     memberId,
                                     today.minusMonths(1),
                                     lastSnapshotDate);
             case ALL ->
                     memberDailyAssetSnapshotRepository
-                            .findByMemberIdAndSnapshotDateLessThanOrderBySnapshotDateAsc(
+                            .findByMemberIdAndClosedAtIsNotNullAndSnapshotDateLessThanOrderBySnapshotDateAsc(
                                     memberId,
                                     today);
         };

@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.dfkef.footballstock.market.dto.LeaderboardResponse;
 import com.dfkef.footballstock.market.service.LeaderboardService;
+import com.dfkef.footballstock.market.service.DailyAssetSnapshotService;
+import com.dfkef.footballstock.global.common.MarketConfigService;
 import com.dfkef.footballstock.market.service.PortfolioValuationService;
 import java.sql.Date;
 import java.sql.Timestamp;
@@ -13,7 +15,11 @@ import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -22,6 +28,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.transaction.TestTransaction;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
@@ -33,6 +40,8 @@ import org.testcontainers.utility.DockerImageName;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({
         LeaderboardService.class,
+        DailyAssetSnapshotService.class,
+        MarketConfigService.class,
         PortfolioValuationService.class,
         LeaderboardIntegrationTest.TestClockConfig.class
 })
@@ -53,7 +62,27 @@ class LeaderboardIntegrationTest {
     private LeaderboardService leaderboardService;
 
     @Autowired
+    private DailyAssetSnapshotService dailyAssetSnapshotService;
+
+    @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    /** 독립 평가 트랜잭션에서 준비 데이터를 읽을 수 있도록 테스트의 외부 트랜잭션을 끝낸다. */
+    @BeforeEach
+    void prepareCommittedFixtures() {
+        TestTransaction.end();
+    }
+
+    /** 기존 검증 데이터만 정리한다. 평가 트랜잭션이 커밋한 행도 함께 지운다. */
+    @AfterEach
+    void clearFixtures() {
+        jdbcTemplate.update("DELETE FROM account_transaction WHERE group_id = 'daily-bonus'");
+        jdbcTemplate.update("DELETE FROM bot_config WHERE bot_id IN (40, 50)");
+        jdbcTemplate.update("DELETE FROM member_daily_asset_snapshot WHERE member_id IN (10, 20, 30, 40, 50)");
+        jdbcTemplate.update("DELETE FROM wallet WHERE member_id IN (10, 20, 30, 40, 50)");
+        jdbcTemplate.update("DELETE FROM member WHERE id IN (10, 20, 30, 40, 50)");
+        jdbcTemplate.update("DELETE FROM player WHERE id = ?", PLAYER_ID);
+    }
 
     @Test
     @DisplayName("오늘 외부 지급액을 뺀 일일 수익률이 높은 회원부터 순위를 매긴다")
@@ -65,6 +94,8 @@ class LeaderboardIntegrationTest {
         insertSnapshot(10L, 1_000_000L);
         insertSnapshot(20L, 1_000_000L);
         insertDailyBonus(10L, 100_000L);
+
+        dailyAssetSnapshotService.refreshToday();
 
         List<LeaderboardResponse> leaderboard = leaderboardService.getLeaderboard();
 
@@ -89,6 +120,8 @@ class LeaderboardIntegrationTest {
         insertPlayer();
         insertBotConfig(40L, "MM");
         insertBotConfig(50L, "VALUE");
+
+        dailyAssetSnapshotService.refreshToday();
 
         List<LeaderboardResponse> leaderboard = leaderboardService.getLeaderboard();
 
@@ -127,12 +160,13 @@ class LeaderboardIntegrationTest {
         jdbcTemplate.update(
                 """
                 INSERT INTO member_daily_asset_snapshot
-                    (member_id, snapshot_date, total_asset)
-                VALUES (?, ?, ?)
+                    (member_id, member_role, snapshot_date, total_asset, closed_at)
+                SELECT id, role, ?, ?, ? FROM member WHERE id = ?
                 """,
-                memberId,
                 Date.valueOf(PREVIOUS_DATE),
-                totalAssetUnit
+                totalAssetUnit,
+                Timestamp.from(NOW.minusSeconds(12L * 3_600L)),
+                memberId
         );
     }
 
@@ -193,6 +227,17 @@ class LeaderboardIntegrationTest {
 
     @TestConfiguration(proxyBeanMethods = false)
     static class TestClockConfig {
+
+        /** 평가 시점을 테스트 본문에서만 제어한다. 기존 자산 추이 테스트와 같은 구성이다. */
+        @Bean
+        static BeanFactoryPostProcessor disableScheduledTicks() {
+            return beanFactory -> {
+                String name = org.springframework.scheduling.config.TaskManagementConfigUtils.SCHEDULED_ANNOTATION_PROCESSOR_BEAN_NAME;
+                if (beanFactory instanceof BeanDefinitionRegistry registry && registry.containsBeanDefinition(name)) {
+                    registry.removeBeanDefinition(name);
+                }
+            };
+        }
 
         @Bean
         Clock clock() {

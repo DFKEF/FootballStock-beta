@@ -19,7 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 예약 자산을 포함한 포트폴리오 평가를 담당한다.
  * <p>
- * <b>호출하는 곳</b> — {@code DailyAssetSnapshotService}(하루 마감 총자산), {@code LeaderboardService}(현재 총자산).
+ * <b>호출하는 곳</b> — {@code DailyAssetSnapshotService}(현재 평가·하루 마감), {@code AdminMemberService}, {@code WalletService}.
  */
 @Service
 @RequiredArgsConstructor
@@ -31,11 +31,11 @@ public class PortfolioValuationService {
     private final PlayerRepository playerRepository;
 
     /**
-     * 관리자 목록 한 페이지의 총자산을 회원 ID별로 계산한다.
-     * 지갑·보유를 일괄 조회하고 페이지 전체에서 시세 조회를 공유한다. 예약 현금과 예약 수량을
+     * 지정한 회원들의 총자산을 회원 ID별로 계산한다.
+     * 지갑·보유를 일괄 조회하고 목록 전체에서 시세 조회를 공유한다. 예약 현금과 예약 수량을
      * 포함하며, 지갑이 누락된 회원은 단건 평가와 동일하게 실패한다.
      *
-     * <p><b>호출하는 곳</b>: {@code AdminMemberService}(관리자 회원·봇 목록 한 페이지).
+     * <p><b>호출하는 곳</b>: {@code AdminMemberService}(한 페이지), {@code DailyAssetSnapshotService}(평가 대상 전체).
      *
      * @param memberIdList 평가할 회원 ID 목록
      * @return 회원별 총자산(unit), 입력이 비어 있으면 빈 맵
@@ -47,7 +47,7 @@ public class PortfolioValuationService {
         }
 
         /*
-            1단계: 페이지 전체의 지갑과 보유를 먼저 읽고, 평가에 필요한 가격을 한 번에 조회한다
+            1단계: 목록 전체의 지갑과 보유를 먼저 읽고, 평가에 필요한 가격을 한 번에 조회한다
          */
         Map<Long, Wallet> walletMap = walletRepository.findAllById(memberIdList).stream()
                 .collect(Collectors.toMap(Wallet::getMemberId, wallet -> wallet));
