@@ -34,7 +34,6 @@ import com.dfkef.footballstock.player.domain.MatchSide;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.domain.Sort;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -194,7 +193,7 @@ class AdminFixtureControllerTest {
     }
 
     @Test
-    void listsAdminFixturesWithRequestedFieldsInKickoffOrder() throws Exception {
+    void listsAdminFixturesWithRequestedFields() throws Exception {
         Fixture fixture = mock(Fixture.class);
         Instant kickoffAt = Instant.parse("2026-09-24T12:00:00Z");
         when(fixture.getId()).thenReturn(10L);
@@ -208,7 +207,7 @@ class AdminFixtureControllerTest {
         when(fixture.getHomeWinOddsMilli()).thenReturn(13_000L);
         when(fixture.getDrawOddsMilli()).thenReturn(7_000L);
         when(fixture.getAwayWinOddsMilli()).thenReturn(1_200L);
-        when(fixtureRepository.findAll(Sort.by("kickoffAt", "id"))).thenReturn(List.of(fixture));
+        when(fixtureRepository.findAllByStatusPriority()).thenReturn(List.of(fixture));
 
         mvc.perform(get("/api/admin/fixtures"))
                 .andExpect(status().isOk())
@@ -224,7 +223,7 @@ class AdminFixtureControllerTest {
                 .andExpect(jsonPath("$[0].homeWinOddsMilli").value(13_000))
                 .andExpect(jsonPath("$[0].drawOddsMilli").value(7_000))
                 .andExpect(jsonPath("$[0].awayWinOddsMilli").value(1_200));
-        verify(fixtureRepository).findAll(Sort.by("kickoffAt", "id"));
+        verify(fixtureRepository).findAllByStatusPriority();
     }
 
     @Test

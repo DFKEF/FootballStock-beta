@@ -43,7 +43,7 @@ public class HistoricalScoreNormalizer {
      *       ({@code competitionFactorMilli}는 쓰지 않는다)
      *   <li>국내 컵 3종 → 같은 팀·시즌의 국내 리그
      *       {@code leagueMultiplierMilli × competitionFactorMilli / 1000}
-     *   <li>UEFA 대회 3종, 비UEFA 대륙 대항전 5종, FIFA 클럽월드컵
+     *   <li>UEFA 대회 4종, 비UEFA 대륙 대항전 5종, FIFA 클럽월드컵
      *       → {@code competitionFactorMilli} 그대로
      *       (리그 강도를 쓰지 않는다 — 챔스는 어느 나라 팀이 나오든 챔스다)
      *   <li>{@code EXCLUDED_FROM_ES0} → 예외. 제외 대회는 여기 오기 전에 걸러져야 한다
@@ -64,7 +64,7 @@ public class HistoricalScoreNormalizer {
             case DOMESTIC_SUPER_CUP, DOMESTIC_CUP_PRIMARY, DOMESTIC_CUP_SECONDARY ->
                     Math.floorDiv(leagueMultiplierMilli * competitionFactorMilli, MILLI);
 
-            case UEFA_CHAMPIONS_LEAGUE, UEFA_EUROPA_LEAGUE, UEFA_CONFERENCE_LEAGUE,
+            case UEFA_CHAMPIONS_LEAGUE, UEFA_SUPER_CUP, UEFA_EUROPA_LEAGUE, UEFA_CONFERENCE_LEAGUE,
                     CONMEBOL_LIBERTADORES, AFC_CHAMPIONS_LEAGUE, CAF_CHAMPIONS_LEAGUE,
                     CONCACAF_CHAMPIONS_CUP, OFC_CHAMPIONS_LEAGUE, FIFA_CLUB_WORLD_CUP ->
                     competitionFactorMilli;

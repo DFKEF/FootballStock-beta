@@ -97,6 +97,21 @@ public interface FixtureRepository extends JpaRepository<Fixture, Long> {
             Instant kickoffTo
     );
 
+    /** 정산 보류·진행·종료 순으로, 같은 우선순위에서는 최근 경기부터 조회한다. */
+    @Query(value = """
+        SELECT fixture.*
+        FROM fixture
+        ORDER BY CASE status
+                     WHEN 'SETTLEMENT_HELD' THEN 1
+                     WHEN 'LIVE' THEN 2
+                     WHEN 'FINISHED' THEN 3
+                     ELSE 999
+                 END ASC,
+                 kickoff_at DESC,
+                 id ASC
+        """, nativeQuery = true)
+    List<Fixture> findAllByStatusPriority();
+
     /**
      * 정정 유예가 지난 정산 대상 경기를 조회한다.
      * <p>

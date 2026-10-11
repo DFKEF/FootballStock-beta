@@ -2,6 +2,7 @@ package com.dfkef.footballstock.feed.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -14,6 +15,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.bot.engine.BotInputLifecycle;
+import com.dfkef.footballstock.bot.engine.BotContextFactory;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingKey;
+import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingSnapshot;
+import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
 import com.dfkef.footballstock.economy.service.DividendService;
 import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
 import com.dfkef.footballstock.feed.domain.Fixture;
@@ -54,13 +59,17 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -81,7 +90,8 @@ import tools.jackson.databind.ObjectMapper;
 @org.springframework.context.annotation.Import({ApiFixtureLifecycleIntegrationTest.FinalCheckConfig.class,
         DividendService.class, com.dfkef.footballstock.economy.service.AccountTransactionService.class,
         com.dfkef.footballstock.player.service.StatScoreCalculator.class, FixtureSettlementService.class,
-        FixtureRosterService.class, StatIngestService.class, EventIngestService.class, ApiFootballEventProvider.class})
+        FixtureRosterService.class, StatIngestService.class, EventIngestService.class, ApiFootballEventProvider.class,
+        BotInputLifecycle.class, BotContextFactory.class, BotExpectationCalculator.class})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Testcontainers
 class ApiFixtureLifecycleIntegrationTest {
@@ -134,6 +144,15 @@ class ApiFixtureLifecycleIntegrationTest {
     private ApiFootballMatchStatProvider connectedStatProvider;
 
     @Autowired
+    private MutableClock connectedClock;
+
+    @Autowired
+    private BotInputLifecycle connectedBotInputLifecycle;
+
+    @Autowired
+    private BotContextFactory connectedBotContextFactory;
+
+    @Autowired
     private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     @org.springframework.test.context.bean.override.mockito.MockitoBean
@@ -157,6 +176,8 @@ class ApiFixtureLifecycleIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        connectedClock.moveTo(NOW);
+        org.mockito.Mockito.reset(connectedFixtureProvider);
         // 직접 폴링·정산하는 테스트에 백그라운드 @Scheduled 호출이 섞이지 않아야 한다.
         assertFalse(applicationContext.containsBean(SCHEDULED_PROCESSOR_BEAN_NAME));
         fixtureProvider = mock(ApiFootballFixtureProvider.class);
@@ -217,6 +238,11 @@ class ApiFixtureLifecycleIntegrationTest {
                 clock,
                 marketConfigService);
         pollingScheduler.initialize();
+    }
+
+    @AfterEach
+    void restoreClock() {
+        connectedClock.moveTo(NOW);
     }
 
     @Test
@@ -374,11 +400,9 @@ class ApiFixtureLifecycleIntegrationTest {
             // 장애 해제 후 최종 스탯으로 실제 배당·원장이 한 번만 커밋된다.
             var emptyEvents = objectMapper.readTree("[]");
             var response = new FixtureSnapshot("connected-final", 39L, "Premier League", 50L, "Home", 42L, "Away",
-                    fixture.getKickoffAt(), FixtureStatus.FINISHED, emptyEvents, emptyEvents);
+                    fixture.getKickoffAt(), FixtureStatus.FINISHED, emptyEvents, playerStatNode(776L, "6.6", false));
             org.mockito.Mockito.doReturn(Map.of("connected-final", response))
                     .when(connectedFixtureProvider).fetchByIds(List.of("connected-final"));
-            when(connectedStatProvider.normalize(any(Fixture.class), any(JsonNode.class))).thenReturn(List.of(
-                    new StatLine(776L, 50L, 90, 0, 0, 6_600, 0, MatchSide.HOME)));
             assertEquals(Set.of(fixtureId), connectedSettlementService.finalCheck(List.of(fixtureId)));
             connectedSettlementService.settleFixture(fixtureId);
             connectedSettlementService.settleFixture(fixtureId);
@@ -404,14 +428,191 @@ class ApiFixtureLifecycleIntegrationTest {
         }
     }
 
+    @ParameterizedTest(name = "zeroIdIncluded={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("원본 선수 통계로 LIVE·FT 재시도·하루 유예·실제 배당을 연결한다")
+    @org.springframework.transaction.annotation.Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void rawPlayerStatsReachFullTimeAndSingleDividend(boolean zeroIdIncluded) {
+        Player player = savePlayer(EXTERNAL_PLAYER_ID, 50L, "Lifecycle test player");
+        String externalFixtureId = "connected-zero-id";
+        Fixture fixture = Fixture.builder()
+                .provider("API_FOOTBALL").externalFixtureId(externalFixtureId)
+                .competition("Premier League").homeTeam("Home").awayTeam("Away")
+                .homeExternalTeamId(50L).awayExternalTeamId(42L)
+                .kickoffAt(NOW.minusSeconds(60)).status(FixtureStatus.SCHEDULED).build();
+        fixture.snapshotOdds(2_000L, 3_500L, 4_000L, 1_000L, 1_000L, "API_FOOTBALL", NOW.minusSeconds(60));
+        fixtureRepository.saveAndFlush(fixture);
+        long fixtureId = fixture.getId();
+        long memberId = 7_701L;
+        try {
+            // 외부 선수와 FT 보유량을 준비한다. 각 호출은 바깥 테스트 트랜잭션 없이 커밋된다.
+            listedPlayerRepository.saveAndFlush(FixtureListedPlayer.builder()
+                    .fixtureId(fixtureId).playerId(player.getId()).teamSide(MatchSide.HOME).externalTeamId(50L).build());
+            jdbcTemplate.update("""
+                    INSERT INTO member(id,email,password_hash,nickname,role,created_at)
+                    VALUES (?,'zero-id@test.local','hash','zero-id-check','USER',?)
+                    """, memberId, java.sql.Timestamp.from(NOW));
+            jdbcTemplate.update("INSERT INTO wallet(member_id,balance,locked_balance,version) VALUES (?,0,0,0)", memberId);
+            jdbcTemplate.update("""
+                    INSERT INTO holding(member_id,player_id,quantity,locked_quantity,total_cost,version)
+                    VALUES (?,?,7,3,0,0)
+                    """, memberId, player.getId());
+            JsonNode events = objectMapper.readTree("""
+                    [{"time":{"elapsed":12,"extra":null},"team":{"id":50},
+                      "player":{"id":276,"name":"Test player"},"assist":{"id":null,"name":null},
+                      "type":"Card","detail":"Yellow Card","comments":null}]
+                    """);
+            LiveEventPollingScheduler connectedPollingScheduler = new LiveEventPollingScheduler(
+                    fixtureRepository, connectedFixtureProvider, connectedStatProvider,
+                    applicationContext.getBean(ApiFootballEventProvider.class),
+                    applicationContext.getBean(EventIngestService.class),
+                    applicationContext.getBean(StatIngestService.class), connectedBotInputLifecycle,
+                    applicationContext.getBean(APIbasedSyncService.class),
+                    applicationContext.getBean(FeedAdminAlertService.class), eventPublisher,
+                    new TransactionTemplate(transactionManager), connectedClock,
+                    applicationContext.getBean(MarketConfigService.class));
+            connectedPollingScheduler.initialize();
+
+            // LIVE는 이벤트를 저장하고 정상 선수 평점을 실제 봇 입력에 공개한다.
+            FixtureSnapshot live = new FixtureSnapshot(externalFixtureId, 39L, "Premier League", 50L, "Home", 42L, "Away",
+                    fixture.getKickoffAt(), FixtureStatus.LIVE, events, playerStatNode(EXTERNAL_PLAYER_ID, "7.4", zeroIdIncluded));
+            when(connectedFixtureProvider.fetchByIds(List.of(externalFixtureId))).thenReturn(Map.of(externalFixtureId, live));
+            connectedPollingScheduler.pollLiveFixtures();
+            assertEquals(FixtureStatus.LIVE, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+            String liveSnapshotId = "API_FOOTBALL|" + externalFixtureId + "|" + NOW.toEpochMilli();
+            var ratings = connectedBotContextFactory.loadTickSnapshot(List.of(), NOW).ratingMap();
+            assertEquals(new RatingSnapshot(50L, 7_400, NOW),
+                    ratings.get(new RatingKey(fixtureId, EXTERNAL_PLAYER_ID, liveSnapshotId)));
+            if (zeroIdIncluded) {
+                assertEquals(new RatingSnapshot(42L, null, NOW),
+                        ratings.get(new RatingKey(fixtureId, 0L, liveSnapshotId)));
+            }
+            assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM player_match_event WHERE fixture_id=?", Long.class, fixtureId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM player_match_stat WHERE fixture_id=?", Long.class, fixtureId));
+
+            // 전체 통계가 없으면 FT를 확정하지 않고 같은 경기의 다음 응답을 재시도한다.
+            connectedClock.moveTo(NOW.plusSeconds(1));
+            FixtureSnapshot emptyFt = new FixtureSnapshot(externalFixtureId, 39L, "Premier League", 50L, "Home", 42L, "Away",
+                    fixture.getKickoffAt(), FixtureStatus.FINISHED, events, objectMapper.createArrayNode());
+            when(connectedFixtureProvider.fetchByIds(List.of(externalFixtureId))).thenReturn(Map.of(externalFixtureId, emptyFt));
+            connectedPollingScheduler.pollLiveFixtures();
+            Fixture afterFailure = fixtureRepository.findById(fixtureId).orElseThrow();
+            assertEquals(FixtureStatus.LIVE, afterFailure.getStatus());
+            assertNull(afterFailure.getFinishedAt());
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_entitlement WHERE fixture_id=?", Long.class, fixtureId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM account_transaction WHERE player_id=?", Long.class, player.getId()));
+            assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM player_match_event WHERE fixture_id=?", Long.class, fixtureId));
+
+            // FT 재수신은 정상 선수 통계만 저장하고 잠긴 주식을 포함한 10주를 확정한다.
+            Instant finishedAt = NOW.plusSeconds(2);
+            connectedClock.moveTo(finishedAt);
+            FixtureSnapshot ft = new FixtureSnapshot(externalFixtureId, 39L, "Premier League", 50L, "Home", 42L, "Away",
+                    fixture.getKickoffAt(), FixtureStatus.FINISHED, events, playerStatNode(EXTERNAL_PLAYER_ID, "6.5", zeroIdIncluded));
+            when(connectedFixtureProvider.fetchByIds(List.of(externalFixtureId))).thenReturn(Map.of(externalFixtureId, ft));
+            connectedPollingScheduler.pollLiveFixtures();
+            Fixture finished = fixtureRepository.findById(fixtureId).orElseThrow();
+            assertEquals(FixtureStatus.FINISHED, finished.getStatus());
+            assertEquals(finishedAt, finished.getFinishedAt());
+            PlayerMatchStat ftStat = matchStatRepository.findByFixtureIdAndPlayerId(fixtureId, player.getId()).orElseThrow();
+            assertEquals(90, ftStat.getMinutes());
+            assertEquals(0, ftStat.getGoals());
+            assertEquals(0, ftStat.getAssists());
+            assertEquals(0, ftStat.getRedCards());
+            assertEquals(6_500, ftStat.getRatingMilli());
+            assertEquals(MatchSide.HOME, ftStat.getTeamSide());
+            assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM player_match_stat WHERE fixture_id=?", Long.class, fixtureId));
+            assertEquals(10L, jdbcTemplate.queryForObject("SELECT quantity_at_ft FROM dividend_entitlement WHERE fixture_id=? AND member_id=?", Long.class, fixtureId, memberId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM account_transaction WHERE player_id=?", Long.class, player.getId()));
+            assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM player_match_event WHERE fixture_id=?", Long.class, fixtureId));
+            jdbcTemplate.update("UPDATE holding SET quantity=2,locked_quantity=0 WHERE member_id=? AND player_id=?", memberId, player.getId());
+            connectedPollingScheduler.pollLiveFixtures();
+            assertEquals(10L, jdbcTemplate.queryForObject("SELECT quantity_at_ft FROM dividend_entitlement WHERE fixture_id=? AND member_id=?", Long.class, fixtureId, memberId));
+
+            // 실제 due 조회와 스케줄러를 사용하여 하루 전 지급을 막는다.
+            var settlementScheduler = new com.dfkef.footballstock.feed.service.FixtureSettlementScheduler(connectedSettlementService, connectedClock);
+            connectedClock.moveTo(finishedAt.plusSeconds(86_399));
+            assertFalse(connectedSettlementService.findDueFixtureIds().contains(fixtureId));
+            settlementScheduler.tick();
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
+
+            // 최신 6.6 평점과 FT 10주로 4,800 × 10을 지급하고 원장 양쪽을 확인한다.
+            FixtureSnapshot finalStats = new FixtureSnapshot(externalFixtureId, 39L, "Premier League", 50L, "Home", 42L, "Away",
+                    fixture.getKickoffAt(), FixtureStatus.FINISHED, events, playerStatNode(EXTERNAL_PLAYER_ID, "6.6", zeroIdIncluded));
+            when(connectedFixtureProvider.fetchByIds(List.of(externalFixtureId))).thenReturn(Map.of(externalFixtureId, finalStats));
+            connectedClock.moveTo(finishedAt.plusSeconds(86_401));
+            assertTrue(connectedSettlementService.findDueFixtureIds().contains(fixtureId));
+            settlementScheduler.tick();
+            settlementScheduler.tick();
+            connectedSettlementService.settleFixture(fixtureId);
+            assertEquals(FixtureStatus.SETTLED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+            assertEquals(6_600, matchStatRepository.findByFixtureIdAndPlayerId(fixtureId, player.getId()).orElseThrow().getRatingMilli());
+            assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM player_match_stat WHERE fixture_id=?", Long.class, fixtureId));
+            assertEquals(10L, jdbcTemplate.queryForObject("SELECT quantity_at_ft FROM dividend_entitlement WHERE fixture_id=? AND member_id=?", Long.class, fixtureId, memberId));
+            assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
+            long payoutId = jdbcTemplate.queryForObject("SELECT id FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId);
+            assertEquals(4_800L, jdbcTemplate.queryForObject("SELECT per_share_amount FROM dividend_payout WHERE id=?", Long.class, payoutId));
+            assertEquals(48_000L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
+            assertEquals(48_000L, jdbcTemplate.queryForObject("SELECT cash_delta FROM account_transaction WHERE ref_id=? AND reason='DIVIDEND' AND account_type='USER' AND member_id=?", Long.class, payoutId, memberId));
+            assertEquals(-48_000L, jdbcTemplate.queryForObject("SELECT cash_delta FROM account_transaction WHERE ref_id=? AND reason='DIVIDEND' AND account_type='DIVIDEND_POOL'", Long.class, payoutId));
+            assertEquals(2L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM account_transaction WHERE ref_id=? AND reason='DIVIDEND'", Long.class, payoutId));
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT SUM(cash_delta) FROM account_transaction WHERE ref_id=? AND reason='DIVIDEND'", Long.class, payoutId));
+            assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(DISTINCT group_id) FROM account_transaction WHERE ref_id=? AND reason='DIVIDEND'", Long.class, payoutId));
+        } finally {
+            connectedBotInputLifecycle.clearFixture(fixtureId);
+            jdbcTemplate.execute("TRUNCATE TABLE account_transaction");
+            jdbcTemplate.update("DELETE FROM dividend_payout WHERE fixture_id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM dividend_entitlement WHERE fixture_id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM player_match_event WHERE fixture_id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM player_match_stat WHERE fixture_id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM fixture_listed_player WHERE fixture_id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM fixture WHERE id=?", fixtureId);
+            jdbcTemplate.update("DELETE FROM holding WHERE member_id=?", memberId);
+            jdbcTemplate.update("DELETE FROM wallet WHERE member_id=?", memberId);
+            jdbcTemplate.update("DELETE FROM member WHERE id=?", memberId);
+            jdbcTemplate.update("DELETE FROM player WHERE id=?", player.getId());
+        }
+    }
+
+    private JsonNode playerStatNode(long externalPlayerId, String rating, boolean zeroIdIncluded) {
+        // 정상 선수는 고정된 합성 입력이며, 0 ID 행은 실제 장애 응답의 형태를 재현한다.
+        String zeroPlayers = zeroIdIncluded ? """
+                [{"player":{"id":0,"name":"Joselillo Gaitán","photo":null},
+                  "statistics":[{"games":{"minutes":0,"rating":"0"},
+                    "goals":{"total":0,"assists":0},"cards":{"red":0}}]}]
+                """ : "[]";
+        return objectMapper.readTree("""
+                [{"team":{"id":50},"players":[{
+                  "player":{"id":%d,"name":"Test player"},
+                  "statistics":[{"games":{"minutes":90,"rating":"%s"},
+                    "goals":{"total":0,"assists":0},"cards":{"red":0}}]
+                }]},{"team":{"id":42},"players":%s}]
+                """.formatted(externalPlayerId, rating, zeroPlayers));
+    }
+
+    static final class MutableClock extends Clock {
+        private Instant instant = NOW;
+
+        void moveTo(Instant target) { instant = target; }
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return Clock.fixed(instant, zone); }
+        @Override public Instant instant() { return instant; }
+    }
+
     @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
     static class FinalCheckConfig {
         @org.springframework.context.annotation.Bean
-        Clock clock() { return Clock.fixed(NOW, ZoneOffset.UTC); }
+        MutableClock clock() { return new MutableClock(); }
         @org.springframework.context.annotation.Bean
         ApiFootballFixtureProvider fixtureProvider() { return mock(ApiFootballFixtureProvider.class); }
         @org.springframework.context.annotation.Bean
-        ApiFootballMatchStatProvider statProvider() { return mock(ApiFootballMatchStatProvider.class); }
+        ApiFootballMatchStatProvider statProvider() { return new ApiFootballMatchStatProvider(); }
+        @org.springframework.context.annotation.Bean
+        ObjectMapper objectMapper() { return new ObjectMapper(); }
         @org.springframework.context.annotation.Bean
         APIbasedSyncService syncService() { return mock(APIbasedSyncService.class); }
         @org.springframework.context.annotation.Bean
@@ -420,6 +621,7 @@ class ApiFixtureLifecycleIntegrationTest {
         MarketConfigService configService() {
             var config = mock(MarketConfigService.class);
             when(config.getLong("settlement_grace_minutes")).thenReturn(1_440L);
+            when(config.getLong("live_polling_interval_millis")).thenReturn(300_000L);
             return config;
         }
         @org.springframework.context.annotation.Bean

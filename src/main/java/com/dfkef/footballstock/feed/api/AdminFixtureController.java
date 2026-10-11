@@ -58,7 +58,7 @@ public class AdminFixtureController {
     @Operation(summary = "관리자 경기 목록 조회")
     public List<AdminFixtureResponse.FixtureRow> getFixtures() {
         // DB가 킥오프와 ID 순서를 정한 뒤, 조회한 경기의 표시 필드만 응답으로 옮긴다.
-        return fixtureRepository.findAll(Sort.by("kickoffAt", "id")).stream()
+        return fixtureRepository.findAllByStatusPriority().stream()
                 .map(fixture -> new AdminFixtureResponse.FixtureRow(
                         fixture.getId(),
                         fixture.getProvider(),
