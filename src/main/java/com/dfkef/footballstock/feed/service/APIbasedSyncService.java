@@ -682,6 +682,10 @@ public class APIbasedSyncService implements FixtureSyncService {
             - fetchCurrentClub 공통 판정으로 해당 선수의 소속팀을 확정한다.
             - 최종적으로 매핑해서 assignmentMap<PlayerID, {팀정보/APIPlayerID,...}>에 저장
             - 같은 팀의 현재 리그 조회 Map은 이번 회차 안에서만 재사용한다.
+            - 팀 명단(squadPlayerIdsByTeam)도 회차 안에서만 재사용해 같은 팀을 두 번 조회하지 않는다.
+            - 판정 시작 때 읽은 기존 소속을 observedTeamIds에 남긴다.
+                -> 자동 판정이 못 정하면 그 기존 소속이 검증된 후보일 때만 유지한다.
+                -> 3단계에서 저장 직전 다시 비교해, 그 사이 관리자가 바꾼 소속을 덮어쓰지 않는다.
         */
 
         // playerId로 팀 정보/APIplayerID 등 가져오는 map
@@ -707,6 +711,9 @@ public class APIbasedSyncService implements FixtureSyncService {
 
         /*
             3단계: 확정한 소속과 표시용 프로필을 선수 행에 반영한다.
+
+            - 선수 행을 잠근 뒤, 2단계에서 읽은 소속과 지금 소속이 같을 때만 바꾼다.
+            - 다르면 판정 도중 관리자가 현재 클럽을 바꾼 것이므로 실패로 남기고 다음 회차에 다시 확인한다.
         */
         for (PlayerAssignment assignment : List.copyOf(assignmentMap.values())) {
             try {
@@ -715,9 +722,19 @@ public class APIbasedSyncService implements FixtureSyncService {
                 transactionTemplate.executeWithoutResult(status -> {
                     Player player = playerRepository.findWithLockById(assignment.playerId())
                             .orElseThrow(() -> new IllegalStateException("Player disappeared during club confirmation"));
-                    if (!java.util.Objects.equals(observedTeamIds.get(assignment.playerId()), player.getExternalTeamId())) {
+
+                    // 판정 시작 때 읽은 소속과 지금 소속이 다르면 저장하지 않는다.
+                    if (!java.util.Objects.equals(
+                            observedTeamIds.get(assignment.playerId()),
+                            player.getExternalTeamId())) {
                         throw new IllegalStateException("Player club changed during confirmation. playerId=" + assignment.playerId());
                     }
+
+                    log.info("Player current club synchronized. playerId={}, previousTeamId={}, teamId={}, currentLeagueId={}",
+                            assignment.playerId(),
+                            player.getExternalTeamId(),
+                            assignment.team().externalTeamId(),
+                            currentLeagueId);
                     updateTeamCurrentLeague(assignment.team().externalTeamId(), currentLeagueId);
                     player.updateCurrentProfile(
                             assignment.team().externalTeamId(),

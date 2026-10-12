@@ -53,11 +53,11 @@ public class AdminFixtureController {
         return dividendService.getFixtureDividendPreview(fixtureId);
     }
 
-    /** 모든 경기를 킥오프 시각과 내부 ID 순으로 조회한다. */
+    /** 모든 경기를 정산 보류·진행·종료 순으로, 같은 상태 안에서는 최근 킥오프부터 조회한다. */
     @GetMapping
     @Operation(summary = "관리자 경기 목록 조회")
     public List<AdminFixtureResponse.FixtureRow> getFixtures() {
-        // DB가 킥오프와 ID 순서를 정한 뒤, 조회한 경기의 표시 필드만 응답으로 옮긴다.
+        // DB가 상태 우선순위·킥오프·ID 순서를 정한 뒤, 조회한 경기의 표시 필드만 응답으로 옮긴다.
         return fixtureRepository.findAllByStatusPriority().stream()
                 .map(fixture -> new AdminFixtureResponse.FixtureRow(
                         fixture.getId(),

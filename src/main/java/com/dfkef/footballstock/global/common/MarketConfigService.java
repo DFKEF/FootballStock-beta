@@ -28,6 +28,7 @@ public class MarketConfigService {
 
     private static final String FEE_RATE_BP = "fee_rate_bp";
     private static final String DAILY_BONUS_THRESHOLD_PT = "daily_bonus_threshold_pt";
+    // 서버 기동 때 한 번만 읽는 키. 바꿔도 재시작 전까지 반영되지 않는다.
     private static final Set<String> RESTART_REQUIRED_KEYS = Set.of("live_polling_interval_millis");
 
     private final MarketConfigRepository marketConfigRepository;

@@ -41,7 +41,7 @@ public class ManualListingService {
      *
      * @param request 선수 기본 정보와 상장 계산에 필요한 과거 데이터
      * @param teamSeasonFixturesCsv 팀·시즌별 경기 목록 CSV
-     * @return 생성된 선수 ID와 실제 계산에서 제외한 미분류 대회 경고
+     * @return 생성된 선수 ID, 미분류 대회 경고와 원본 통계의 검토·처리 결과
      */
     @Transactional
     public AdminPlayerResponse.ListingResult listPlayer(ManualListingRequest request, MultipartFile teamSeasonFixturesCsv) {

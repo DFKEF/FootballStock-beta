@@ -48,6 +48,7 @@ public interface ListingDataProvider {
 
     /**
      * 관리자 선택을 현재 후보와 다시 검증한다. 수동 공급자는 준비된 정보만 사용한다.
+     * <p>기본 구현은 준비된 팀과 고른 팀이 같은지만 본다. API 공급자는 후보를 다시 조회하도록 재정의한다.
      * @param externalPlayerId 외부 선수 ID
      * @param selectedTeamId 선택한 외부 팀 ID. null이면 자동 판정
      * @return 검증된 선수 표시 정보

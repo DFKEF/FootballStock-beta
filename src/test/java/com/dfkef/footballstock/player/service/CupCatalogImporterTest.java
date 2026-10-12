@@ -21,6 +21,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.mock.web.MockMultipartFile;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.io.TempDir;
@@ -31,13 +32,15 @@ class CupCatalogImporterTest {
     @TempDir
     Path tempDir;
 
-    @Test
+    @ParameterizedTest(name = "league={0}, type={1}")
+    @CsvSource({"73, DOMESTIC_CUP_PRIMARY, Brazil, Copa Do Brasil", "531, UEFA_SUPER_CUP, World, UEFA Super Cup"})
     @SuppressWarnings("unchecked")
-    void importsOnlyRequiredCupColumns() throws Exception {
+    void importsOnlyRequiredCupColumns(long leagueId, CompetitionType competitionType,
+            String country, String cupName) throws Exception {
         Path csv = writeCsv("""
                 api_football_league_id,competition_type,country_name,api_football_cup_name,players_statistics,fixtures_statistics,fixtures_players,coverage_last_update,source_url
-                73,DOMESTIC_CUP_PRIMARY,Brazil,Copa Do Brasil,TRUE,FALSE,true,2026-09-01,https://example.com
-                """);
+                %d,%s,%s,%s,TRUE,FALSE,true,2026-09-01,https://example.com
+                """.formatted(leagueId, competitionType, country, cupName));
         CompetitionCatalogSync catalogSync = mock(CompetitionCatalogSync.class);
         CatalogSyncResult expected = new CatalogSyncResult(1, 0, 0, List.of());
         when(catalogSync.sync(argThat(types -> !types.contains(DOMESTIC_LEAGUE)), anyList()))
@@ -52,11 +55,11 @@ class CupCatalogImporterTest {
         verify(catalogSync).sync(typeCaptor.capture(), entryCaptor.capture());
         assertEquals(false, typeCaptor.getValue().contains(DOMESTIC_LEAGUE));
         CatalogEntry entry = entryCaptor.getValue().getFirst();
-        assertEquals(73L, entry.leagueId());
-        assertEquals("Copa Do Brasil", entry.name());
+        assertEquals(leagueId, entry.leagueId());
+        assertEquals(cupName, entry.name());
         assertEquals(true, entry.listingSupported());
         assertEquals(true, entry.fixtureSupported());
-        assertEquals(DOMESTIC_CUP_PRIMARY, entry.competitionType());
+        assertEquals(competitionType, entry.competitionType());
     }
 
     @Test

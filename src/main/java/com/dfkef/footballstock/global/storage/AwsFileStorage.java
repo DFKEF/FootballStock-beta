@@ -8,7 +8,10 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
-/** AWS S3에 파일을 저장한다. 인증과 리전 선택은 Config에서 만든 클라이언트가 담당한다. */
+/**
+ * AWS S3에 파일을 저장한다. 인증과 리전 선택은 Config에서 만든 클라이언트가 담당한다.
+ * <p>{@code AutoCloseable}이라 Spring이 애플리케이션 종료 때 {@link #close}를 불러 SDK 연결을 정리한다.
+ */
 public class AwsFileStorage implements FileStorage, AutoCloseable {
 
     private final S3Client storage;
@@ -24,8 +27,14 @@ public class AwsFileStorage implements FileStorage, AutoCloseable {
     @Override
     public void save(String fileName, byte[] content, String contentType) {
         FileStorage.validatePath(fileName);
+
+        // ifNoneMatch("*"): 같은 이름의 객체가 이미 있으면 S3가 저장을 거절한다.
         PutObjectRequest request = PutObjectRequest.builder()
-                .bucket(bucket).key(fileName).contentType(contentType).ifNoneMatch("*").build();
+                .bucket(bucket)
+                .key(fileName)
+                .contentType(contentType)
+                .ifNoneMatch("*")
+                .build();
         storage.putObject(request, RequestBody.fromBytes(content));
     }
 
@@ -33,7 +42,10 @@ public class AwsFileStorage implements FileStorage, AutoCloseable {
     @Override
     public byte[] read(String fileName) throws FileNotFoundException {
         FileStorage.validatePath(fileName);
-        GetObjectRequest request = GetObjectRequest.builder().bucket(bucket).key(fileName).build();
+        GetObjectRequest request = GetObjectRequest.builder()
+                .bucket(bucket)
+                .key(fileName)
+                .build();
         try {
             return storage.getObjectAsBytes(request).asByteArray();
         } catch (S3Exception exception) {
@@ -48,7 +60,10 @@ public class AwsFileStorage implements FileStorage, AutoCloseable {
     @Override
     public void delete(String fileName) {
         FileStorage.validatePath(fileName);
-        DeleteObjectRequest request = DeleteObjectRequest.builder().bucket(bucket).key(fileName).build();
+        DeleteObjectRequest request = DeleteObjectRequest.builder()
+                .bucket(bucket)
+                .key(fileName)
+                .build();
         try {
             storage.deleteObject(request);
         } catch (S3Exception exception) {

@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.market.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.dfkef.footballstock.market.service.HoldingQueryService;
 import com.dfkef.footballstock.market.dto.HoldingQueryResponse;
@@ -26,6 +27,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
+import tools.jackson.databind.json.JsonMapper;
 
 /** 보유 합계·상세·오늘 경기 조회가 실제 MySQL 관계를 따라 동작하는지 검증한다. */
 @DataJpaTest
@@ -77,7 +79,23 @@ class HoldingQueryIntegrationTest {
     @Test
     @DisplayName("전체 합계는 예약 수량까지 포함한 종목별 평가금액과 평가손익의 합이다")
     void calculatesPortfolioTotalsFromOwnedHoldings() {
+        jdbcTemplate.update("""
+                INSERT INTO team (api_football_team_id, name, national, logo_img_url)
+                VALUES (50, 'Manchester City', FALSE, 'https://example.com/city.png')
+                """);
+        jdbcTemplate.update("UPDATE player SET external_team_id = 50 WHERE id = ?", HAALAND_ID);
         HoldingQueryResponse.Portfolio portfolio = holdingQueryService.getMyPortfolio(MEMBER_ID);
+
+        JsonMapper mapper = JsonMapper.builder().build();
+        for (HoldingQueryResponse.Holding holding : portfolio.holdings()) {
+            tools.jackson.databind.JsonNode json = mapper.readTree(mapper.writeValueAsString(holding));
+            assertTrue(json.has("teamLogoUrl"));
+            if (holding.playerId() == HAALAND_ID) {
+                assertEquals("https://example.com/city.png", json.path("teamLogoUrl").asString());
+            } else {
+                assertTrue(json.path("teamLogoUrl").isNull());
+            }
+        }
 
         assertEquals(2, portfolio.holdings().size());
         assertEquals(85_000_000L, portfolio.totalMarketValueUnit());

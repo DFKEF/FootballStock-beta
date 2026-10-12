@@ -1,6 +1,8 @@
 package com.dfkef.footballstock.player.dto;
 
 import com.dfkef.footballstock.player.domain.ListingCheckStatus;
+import com.dfkef.footballstock.player.domain.ListingStatReviewReason;
+import com.dfkef.footballstock.player.domain.ListingStatReviewResolution;
 import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
 import java.time.LocalDate;
 import java.util.List;
@@ -76,6 +78,7 @@ public final class AdminPlayerResponse {
      * @param strengthSource 리그 강도 소스
      * @param strengthSourceAsOfDate 이번 계산에 선택한 강도 묶음 기준일. 묶음이 없으면 {@code null}
      * @param warnings 선수 성적·팀 일정에서 제외한 미분류 대회. 시즌·대회 순서이며 없으면 빈 목록
+     * @param statReviews 원본 통계와 검토 결과. 없으면 빈 목록
      */
     public record ListingPreview(
             Long es0BaselineMilli,
@@ -88,8 +91,23 @@ public final class AdminPlayerResponse {
             String statsProvider,
             String strengthSource,
             LocalDate strengthSourceAsOfDate,
-            List<ListingWarning> warnings
+            List<ListingWarning> warnings,
+            List<StatReview> statReviews
     ) {
+        /** 검토 결과가 없으면 빈 목록으로 표현한다. */
+        public ListingPreview {
+            statReviews = statReviews == null ? List.of() : statReviews;
+        }
+
+        /** 기존 미리보기 생성 경로는 검토 결과를 빈 목록으로 둔다. */
+        public ListingPreview(Long es0BaselineMilli, Long dividendUnit, long listingPricePt,
+                              long totalShares, boolean valid, List<Check> checks,
+                              List<SeasonAdjustedScoreSummary> seasons, String statsProvider,
+                              String strengthSource, LocalDate strengthSourceAsOfDate,
+                              List<ListingWarning> warnings) {
+            this(es0BaselineMilli, dividendUnit, listingPricePt, totalShares, valid, checks,
+                    seasons, statsProvider, strengthSource, strengthSourceAsOfDate, warnings, List.of());
+        }
     }
 
     /** 상장 검사 한 항목. 실패한 선행 입력에 의존하면 SKIPPED다. */
@@ -100,8 +118,51 @@ public final class AdminPlayerResponse {
      * 일반·수동 상장이 계산과 저장을 마친 뒤 반환하는 결과.
      * @param playerId 생성된 선수의 내부 ID
      * @param warnings 실제 계산에서 제외한 미분류 대회. 없으면 빈 목록
+     * @param statReviews 원본 통계와 검토 결과. 없으면 빈 목록
      */
-    public record ListingResult(long playerId, List<ListingWarning> warnings) {
+    public record ListingResult(long playerId, List<ListingWarning> warnings, List<StatReview> statReviews) {
+        /** 검토 결과가 없으면 빈 목록으로 표현한다. */
+        public ListingResult {
+            statReviews = statReviews == null ? List.of() : statReviews;
+        }
+
+        /** 기존 일반·수동 상장 생성 경로는 검토 결과를 빈 목록으로 둔다. */
+        public ListingResult(long playerId, List<ListingWarning> warnings) {
+            this(playerId, warnings, List.of());
+        }
+    }
+
+    /**
+     * 상장 통계의 원본 값과 처리 결과를 표현하는 미리보기·상장 응답 항목.
+     * 관리자 응답은 원본 평점과 계산용 평점을 별도 필드로 전달한다.
+     *
+     * @param seasonYear 시즌 시작 연도
+     * @param teamId 외부 팀 ID
+     * @param leagueId 외부 대회 ID
+     * @param teamName 표시용 팀명
+     * @param leagueName 표시용 대회명
+     * @param appearances 원본 출전 경기 수
+     * @param lineups 원본 선발 경기 수
+     * @param minutes 원본 출전 시간 합(분). 결측이면 {@code null}, 명시적 0분이면 0
+     * @param avgRatingMilli 원본 평균 평점 × 1,000. 결측이면 {@code null}
+     * @param reason 시간 또는 평점 결측 사유
+     * @param resolution 자동 제외·검토 필요·관리자 선택의 처리 상태
+     * @param effectiveRatingMilli 계산용 평균 평점 × 1,000. 계산용 값이 없으면 {@code null}
+     */
+    public record StatReview(
+            int seasonYear,
+            long teamId,
+            long leagueId,
+            String teamName,
+            String leagueName,
+            int appearances,
+            int lineups,
+            Integer minutes,
+            Integer avgRatingMilli,
+            ListingStatReviewReason reason,
+            ListingStatReviewResolution resolution,
+            Integer effectiveRatingMilli
+    ) {
     }
 
     /**

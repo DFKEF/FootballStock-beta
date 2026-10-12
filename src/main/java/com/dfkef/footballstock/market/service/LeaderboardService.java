@@ -41,7 +41,7 @@ public class LeaderboardService {
     private final MemberRepository memberRepository;
     private final Clock clock;
 
-    /** 수익률 기준·방향성 봇 포함으로 상위 50명을 조회한다. */
+    /** 수익률 기준·방향성 봇 포함으로 상위 50명을 조회한다. 현재 운영 코드에서 부르는 곳은 없다(테스트만). */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<LeaderboardResponse> getLeaderboard() {
         return getLeaderboard(LeaderboardMetric.RETURN, true);
@@ -136,7 +136,7 @@ public class LeaderboardService {
         }
         return new LeaderboardResponse(rank, snapshot.getMemberId(), member.getNickname(),
                 snapshot.getMemberRole().name(), snapshot.getTotalAsset(),
-                snapshot.getDailyReturnBp(), snapshot.getDailyDividendUnit());
+                snapshot.getDailyReturnBp(), snapshot.getDailyDividendUnit(), snapshot.getEvaluatedAt());
     }
 
     /** 리더보드의 정렬 기준. */

@@ -20,6 +20,7 @@ import java.time.Instant;
  * @param goals 득점 수. 경기 스탯이 없으면 null
  * @param assists 도움 수. 경기 스탯이 없으면 null
  * @param redCards 퇴장 수. 경기 스탯이 없으면 null
+ * @param ratingMilli 경기 평점 × 1,000. 경기 스탯이 없으면 null, 실제 0점은 0
  */
 public record PlayerDividendResponse(
         long fixtureId,
@@ -33,6 +34,7 @@ public record PlayerDividendResponse(
         Integer minutes,
         Integer goals,
         Integer assists,
-        Integer redCards
+        Integer redCards,
+        Integer ratingMilli
 ) {
 }

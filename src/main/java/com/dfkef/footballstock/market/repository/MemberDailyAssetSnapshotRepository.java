@@ -54,25 +54,28 @@ public interface MemberDailyAssetSnapshotRepository
             LocalDate to
     );
 
-    /** 방향성 봇을 포함한 수익률 상위 50명. 동률은 회원 ID 오름차순이다. */
+    /** 방향성 봇을 포함한 수익률 상위 50명. 동률은 회원 ID 오름차순이다. 호출: {@code LeaderboardService.findTopSnapshots}. */
     List<MemberDailyAssetSnapshot>
     findTop50BySnapshotDateAndLeaderboardEligibleTrueOrderByDailyReturnBpDescMemberIdAsc(LocalDate snapshotDate);
 
-    /** 역할 필터를 먼저 적용한 수익률 상위 50명. 사람 전용 조회에는 Role.USER를 전달한다. */
+    /** 역할 필터를 먼저 적용한 수익률 상위 50명. 사람 전용 조회에는 Role.USER를 전달한다. 호출: {@code LeaderboardService.findTopSnapshots}. */
     List<MemberDailyAssetSnapshot>
     findTop50BySnapshotDateAndLeaderboardEligibleTrueAndMemberRoleOrderByDailyReturnBpDescMemberIdAsc(
             LocalDate snapshotDate, Role memberRole);
 
-    /** 방향성 봇을 포함한 배당 상위 50명. 동률은 회원 ID 오름차순이다. */
+    /** 방향성 봇을 포함한 배당 상위 50명. 동률은 회원 ID 오름차순이다. 호출: {@code LeaderboardService.findTopSnapshots}. */
     List<MemberDailyAssetSnapshot>
     findTop50BySnapshotDateAndLeaderboardEligibleTrueOrderByDailyDividendUnitDescMemberIdAsc(LocalDate snapshotDate);
 
-    /** 역할 필터를 먼저 적용한 배당 상위 50명. 사람 전용 조회에는 Role.USER를 전달한다. */
+    /** 역할 필터를 먼저 적용한 배당 상위 50명. 사람 전용 조회에는 Role.USER를 전달한다. 호출: {@code LeaderboardService.findTopSnapshots}. */
     List<MemberDailyAssetSnapshot>
     findTop50BySnapshotDateAndLeaderboardEligibleTrueAndMemberRoleOrderByDailyDividendUnitDescMemberIdAsc(
             LocalDate snapshotDate, Role memberRole);
 
-    /** 내 수익률보다 높거나 동률에서 회원 ID가 앞선 행의 수. member 조인은 하지 않는다. */
+    /**
+     * 내 수익률보다 높거나 동률에서 회원 ID가 앞선 행의 수. member 조인은 하지 않는다.
+     * 결과에 1을 더하면 내 순위다. 호출: {@code LeaderboardService.getMyRanking}.
+     */
     @Query("""
             SELECT COUNT(snapshot)
             FROM MemberDailyAssetSnapshot snapshot
@@ -85,7 +88,10 @@ public interface MemberDailyAssetSnapshotRepository
     long countAheadByDailyReturn(LocalDate snapshotDate, boolean includeBots, Role memberRole,
                                  long dailyReturnBp, long memberId);
 
-    /** 내 배당보다 높거나 동률에서 회원 ID가 앞선 행의 수. 상위 50명 밖의 순위도 계산한다. */
+    /**
+     * 내 배당보다 높거나 동률에서 회원 ID가 앞선 행의 수. 상위 50명 밖의 순위도 계산한다.
+     * 결과에 1을 더하면 내 순위다. 호출: {@code LeaderboardService.getMyRanking}.
+     */
     @Query("""
             SELECT COUNT(snapshot)
             FROM MemberDailyAssetSnapshot snapshot

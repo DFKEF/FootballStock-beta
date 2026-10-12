@@ -108,7 +108,7 @@ public class MemberDailyAssetSnapshot {
         this.evaluatedAt = Objects.requireNonNull(evaluatedAt, "evaluation time required");
     }
 
-    /** 최종 평가가 완료된 행만 마감한다. 재실행으로 기존 마감 시각을 바꾸지 않는다. */
+    /** 최종 평가가 완료된 행만 마감한다. 재실행으로 기존 마감 시각을 바꾸지 않는다. 호출: {@code DailyAssetSnapshotService.saveEvaluation}(자정 실행). */
     public void close(Instant closedAt) {
         if (this.closedAt != null) {
             return;

@@ -33,6 +33,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
+import tools.jackson.databind.json.JsonMapper;
 
 /** D18 일일 수익률 리더보드를 실제 MySQL 관계로 검증한다. */
 @DataJpaTest
@@ -76,7 +77,8 @@ class LeaderboardIntegrationTest {
     /** 기존 검증 데이터만 정리한다. 평가 트랜잭션이 커밋한 행도 함께 지운다. */
     @AfterEach
     void clearFixtures() {
-        jdbcTemplate.update("DELETE FROM account_transaction WHERE group_id = 'daily-bonus'");
+        // 이 클래스 전용 컨테이너의 원장은 append-only 트리거를 유지한 채 비운다.
+        jdbcTemplate.execute("TRUNCATE TABLE account_transaction");
         jdbcTemplate.update("DELETE FROM bot_config WHERE bot_id IN (40, 50)");
         jdbcTemplate.update("DELETE FROM member_daily_asset_snapshot WHERE member_id IN (10, 20, 30, 40, 50)");
         jdbcTemplate.update("DELETE FROM wallet WHERE member_id IN (10, 20, 30, 40, 50)");
@@ -97,12 +99,30 @@ class LeaderboardIntegrationTest {
 
         dailyAssetSnapshotService.refreshToday();
 
+        // 요청 시각이나 정각 추정값이 아니라 저장된 평가 시각을 반환해야 한다.
+        Instant evaluatedAt = NOW.minusSeconds(15);
+        jdbcTemplate.update("""
+                UPDATE member_daily_asset_snapshot
+                SET evaluated_at = DATE_SUB(evaluated_at, INTERVAL 15 SECOND)
+                WHERE snapshot_date = ?
+                """, Date.valueOf("2026-08-30"));
+
         List<LeaderboardResponse> leaderboard = leaderboardService.getLeaderboard();
+
+        JsonMapper mapper = JsonMapper.builder().build();
+        assertEquals(evaluatedAt.toString(), mapper.readTree(mapper.writeValueAsString(leaderboard.getFirst()))
+                .path("evaluatedAt").asString());
+        for (LeaderboardService.LeaderboardMetric metric : LeaderboardService.LeaderboardMetric.values()) {
+            assertEquals(evaluatedAt.toString(), mapper.readTree(mapper.writeValueAsString(
+                    leaderboardService.getMyRanking(10L, metric, false))).path("evaluatedAt").asString());
+            assertEquals(evaluatedAt.toString(), mapper.readTree(mapper.writeValueAsString(
+                    leaderboardService.getLeaderboard(metric, false).getFirst())).path("evaluatedAt").asString());
+        }
 
         assertEquals(List.of(
                 // 오늘 배당 기록이 없으므로 일일 배당액은 0
-                new LeaderboardResponse(1, 10L, "Alice", "USER", 1_300_000L, 2_000L, 0L),
-                new LeaderboardResponse(2, 20L, "Bob", "USER", 1_100_000L, 1_000L, 0L)
+                new LeaderboardResponse(1, 10L, "Alice", "USER", 1_300_000L, 2_000L, 0L, evaluatedAt),
+                new LeaderboardResponse(2, 20L, "Bob", "USER", 1_100_000L, 1_000L, 0L, evaluatedAt)
         ), leaderboard);
     }
 
@@ -126,7 +146,7 @@ class LeaderboardIntegrationTest {
         List<LeaderboardResponse> leaderboard = leaderboardService.getLeaderboard();
 
         assertEquals(List.of(
-                new LeaderboardResponse(1, 50L, "ValueBot", "BOT", 1_050_000L, 500L, 0L)
+                new LeaderboardResponse(1, 50L, "ValueBot", "BOT", 1_050_000L, 500L, 0L, NOW)
         ), leaderboard);
     }
 

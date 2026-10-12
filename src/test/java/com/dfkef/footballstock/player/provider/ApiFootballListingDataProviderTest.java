@@ -381,6 +381,111 @@ class ApiFootballListingDataProviderTest {
         ), result);
     }
 
+    @ParameterizedTest(name = "player={0}, partialFirst={4}")
+    @CsvSource({
+            "1622, 2025-09-01, 85, 50, true",
+            "1622, 2025-09-01, 85, 50, false",
+            "387521, 2025-06-01, 608, 47, true",
+            "387521, 2025-06-01, 608, 47, false",
+            "367636, 2025-02-04, 99, 94, true",
+            "367636, 2025-02-04, 99, 94, false"
+    })
+    @DisplayName("돈나룸마·부슈코비치·자케의 불완전 중복을 유일한 정상 이동으로 정리한다")
+    void resolvesObservedIncompleteDuplicateTransfers(long playerId, String date,
+            long outTeamId, long inTeamId, boolean partialFirst) {
+        // 날짜와 팀 번호는 관찰한 자료다. type은 정규화에 사용하지 않는 고정 표시값이다.
+        String complete = transferJson(date, Long.toString(outTeamId), Long.toString(inTeamId), "N/A");
+        String partial = transferJson(date, "null", Long.toString(inTeamId), "N/A");
+        String rows = partialFirst ? partial + "," + complete : complete + "," + partial;
+        expectJson("/transfers?player=" + playerId, transfersResponse(rows + "," + complete));
+
+        assertEquals(List.of(new TransferRecord(LocalDate.parse(date), outTeamId, inTeamId, "N/A")),
+                provider.fetchTransfers(playerId));
+    }
+
+    @Test
+    @DisplayName("도착 팀 ID가 빠진 중복도 알려진 출발 팀과 날짜로 유일하게 대응한다")
+    void resolvesIncompleteDestinationWithUniqueCompleteTransfer() {
+        expectJson("/transfers?player=1", transfersResponse(
+                transferJson("2025-01-01", "49", "null", "Loan") + ","
+                        + transferJson("2025-01-01", "49", "50", "Loan")));
+
+        assertEquals(List.of(new TransferRecord(LocalDate.of(2025, 1, 1), 49L, 50L, "Loan")),
+                provider.fetchTransfers(1L));
+    }
+
+    @Test
+    @DisplayName("같은 날짜의 완전 이동 중복만 합치고 다른 날짜의 이동은 보존한다")
+    void deduplicatesCompleteTransfersWithoutMergingDifferentDates() {
+        String first = transferJson("2025-08-30", "85", "50", "N/A");
+        String second = transferJson("2025-09-01", "85", "50", "N/A");
+        expectJson("/transfers?player=1622", transfersResponse(second + "," + first + "," + second));
+
+        assertEquals(List.of(
+                new TransferRecord(LocalDate.of(2025, 8, 30), 85L, 50L, "N/A"),
+                new TransferRecord(LocalDate.of(2025, 9, 1), 85L, 50L, "N/A")),
+                provider.fetchTransfers(1622L));
+    }
+
+    @Test
+    @DisplayName("불완전 중복을 정리해도 서로 다른 날짜의 임대와 복귀는 남긴다")
+    void preservesLoanAndReturnWhileResolvingIncompleteDuplicate() {
+        expectJson("/transfers?player=1", transfersResponse(
+                transferJson("2025-06-01", "50", "49", "N/A") + ","
+                        + transferJson("2024-08-01", "null", "50", "Loan") + ","
+                        + transferJson("2024-08-01", "49", "50", "Loan")));
+
+        assertEquals(List.of(
+                new TransferRecord(LocalDate.of(2024, 8, 1), 49L, 50L, "Loan"),
+                new TransferRecord(LocalDate.of(2025, 6, 1), 50L, 49L, "N/A")),
+                provider.fetchTransfers(1L));
+    }
+
+    @ParameterizedTest(name = "unresolved={0}")
+    @ValueSource(strings = {"conflictingPaths", "differentDate", "differentKnownTeam", "bothMissing"})
+    @DisplayName("확정할 수 없는 불완전 이동을 팀명 추측이나 다른 날짜의 이동으로 보충하지 않는다")
+    void rejectsUnresolvedIncompleteTransfers(String scenario) {
+        String complete = transferJson("2025-01-01", "49", "50", "Loan");
+        String partial = switch (scenario) {
+            case "differentDate" -> transferJson("2025-01-02", "null", "50", "Loan");
+            case "differentKnownTeam" -> transferJson("2025-01-01", "null", "51", "Loan");
+            case "bothMissing" -> transferJson("2025-01-01", "null", "null", "Loan");
+            default -> transferJson("2025-01-01", "null", "50", "Loan") + ","
+                    + transferJson("2025-01-01", "51", "50", "Loan");
+        };
+        expectJson("/transfers?player=1", transfersResponse(complete + "," + partial));
+
+        assertThrows(IllegalStateException.class, () -> provider.fetchTransfers(1L));
+    }
+
+    @Test
+    @DisplayName("현재 클럽 판정도 정규화한 이적을 사용해 돈나룸마의 도착 팀을 고른다")
+    void currentClubSelectionUsesNormalizedObservedTransfer() {
+        // 후보가 동시에 명단에 남은 상황은 합성 입력이며, 이적 행은 관찰한 날짜·팀 번호다.
+        expectJson("/players/squads?player=1622", """
+                {"errors": [], "response": [
+                  {"team": {"id": 85, "name": "PSG"},
+                   "players": [{"id": 1622, "position": "Goalkeeper"}]},
+                  {"team": {"id": 50, "name": "Manchester City"},
+                   "players": [{"id": 1622, "position": "Goalkeeper"}]}
+                ]}
+                """);
+        expectTeam(85L, "PSG", false);
+        expectTeam(50L, "Manchester City", false);
+        expectCurrentLeague(85L, 61L);
+        expectCurrentLeague(50L, 39L);
+        expectSquad(85L, "[{\"id\":1622}]");
+        expectSquad(50L, "[{\"id\":1622}]");
+        expectJson("/transfers?player=1622", transfersResponse(
+                transferJson("2025-09-01", "null", "50", "N/A") + ","
+                        + transferJson("2025-09-01", "85", "50", "N/A")));
+        CurrentClubSnapshot snapshot = new CurrentClubSnapshot(
+                LocalDate.of(2026, 7, 24), Map.of(39L, 3, 61L, 5));
+
+        assertEquals(50L, provider.fetchCurrentClub(1622L, snapshot,
+                new LinkedHashMap<>(), new LinkedHashMap<>(), null).externalTeamId());
+    }
+
     @Test
     @DisplayName("팀·시즌 경기의 ID·날짜·대회·종료 상태를 그대로 매핑한다")
     void mapsTeamSeasonFixtures() {
@@ -907,6 +1012,17 @@ class ApiFootballListingDataProviderTest {
         server.expect(once(), requestTo(uri))
                 .andExpect(method(GET))
                 .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+    }
+
+    private String transferJson(String date, String outTeamId, String inTeamId, String type) {
+        return """
+                {"date": "%s", "type": "%s",
+                 "teams": {"out": {"id": %s}, "in": {"id": %s}}}
+                """.formatted(date, type, outTeamId, inTeamId);
+    }
+
+    private String transfersResponse(String transfers) {
+        return "{\"errors\": [], \"response\": [{\"transfers\": [" + transfers + "]}]}";
     }
     @Nested
     class CurrentClubSelectionRules {

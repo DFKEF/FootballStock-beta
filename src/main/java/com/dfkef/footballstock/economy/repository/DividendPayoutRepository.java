@@ -76,7 +76,8 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
                    stat.minutes AS minutes,
                    stat.goals AS goals,
                    stat.assists AS assists,
-                   stat.red_cards AS redCards
+                   stat.red_cards AS redCards,
+                   stat.rating_milli AS ratingMilli
             FROM dividend_payout AS payout
             JOIN fixture ON fixture.id = payout.fixture_id
             LEFT JOIN player_match_stat AS stat
@@ -195,5 +196,8 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
 
         /** 퇴장 수. 스탯이 없는 경기에는 null을 반환한다. */
         Integer getRedCards();
+
+        /** 경기 평점 × 1,000. 스탯이 없는 경기에는 null을 반환하며 실제 0점은 유지한다. */
+        Integer getRatingMilli();
     }
 }

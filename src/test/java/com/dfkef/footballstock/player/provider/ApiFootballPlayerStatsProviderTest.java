@@ -20,6 +20,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
@@ -125,15 +126,89 @@ class ApiFootballPlayerStatsProviderTest {
     }
 
     @Test
-    @DisplayName("출전이 없고 평점도 없는 대회 조각은 건너뛴다")
-    void skipsUnratedCompetitionWithoutAppearances() {
-        expectSuccessfulResponse(276L, 2024, responseWithStatistics(
-                276L,
-                2024,
-                statisticsWithoutRating().replace("\"appearences\": 31", "\"appearences\": 0")
-        ));
+    @DisplayName("무출전 기록도 팀·대회 문맥과 원본 null 평점을 보존한다")
+    void preservesCompetitionContextWithoutAppearances() {
+        expectSuccessfulResponse(7094L, 2016, responseWithStatistics(7094L, 2016,
+                observedStatistics(159L, 3L, 0, 0, "0", "null")));
 
-        assertEquals(List.of(), provider.fetchSeasonStats(276L, 2024));
+        SeasonCompetitionStats result = provider.fetchSeasonStats(7094L, 2016).getFirst();
+
+        assertAll(
+                () -> assertEquals(159L, result.teamId()),
+                () -> assertEquals(3L, result.leagueId()),
+                () -> assertEquals(0, result.appearances()),
+                () -> assertEquals(0, result.lineups()),
+                () -> assertEquals(0, result.minutes()),
+                () -> assertNull(result.avgRatingMilli())
+        );
+    }
+
+    @ParameterizedTest(name = "minutes={0}")
+    @ValueSource(strings = {"missing", "null"})
+    @DisplayName("시간 누락과 null을 명시적인 0분으로 바꾸지 않는다")
+    void preservesMissingMinutes(String variant) {
+        String statistics = observedStatistics(47L, 531L, 1, 0, "null", "null");
+        if (variant.equals("missing")) {
+            statistics = statistics.replace("\"minutes\": null,", "");
+        }
+        expectSuccessfulResponse(265826L, 2025, responseWithStatistics(265826L, 2025, statistics));
+
+        SeasonCompetitionStats result = provider.fetchSeasonStats(265826L, 2025).getFirst();
+
+        assertAll(
+                () -> assertEquals(1, result.appearances()),
+                () -> assertNull(result.minutes()),
+                () -> assertNull(result.avgRatingMilli())
+        );
+    }
+
+    @ParameterizedTest(name = "player={0}, appearances={3}, minutes={5}")
+    @CsvSource({
+            "7094, 159, 78, 2, 0, 4, 2016",
+            "7094, 159, 81, 1, 0, 0, 2016",
+            "367636, 99, 66, 1, 1, 90, 2024"
+    })
+    @DisplayName("Kurt의 짧은 출전·0분 출전과 자케의 90분 평점 결측을 원본대로 전달한다")
+    void preservesObservedAppearancesWithoutRating(long playerId, long teamId, long leagueId,
+            int appearances, int lineups, int minutes, int season) {
+        // 관찰한 시즌 통계의 판단 필드만 고정한다. 대회·팀 표시명은 이 테스트에서 사용하지 않는다.
+        expectSuccessfulResponse(playerId, season, responseWithStatistics(playerId, season,
+                observedStatistics(teamId, leagueId, appearances, lineups,
+                        Integer.toString(minutes), "null")));
+
+        SeasonCompetitionStats result = provider.fetchSeasonStats(playerId, season).getFirst();
+
+        assertAll(
+                () -> assertEquals(teamId, result.teamId()),
+                () -> assertEquals(leagueId, result.leagueId()),
+                () -> assertEquals(appearances, result.appearances()),
+                () -> assertEquals(lineups, result.lineups()),
+                () -> assertEquals(minutes, result.minutes()),
+                () -> assertNull(result.avgRatingMilli())
+        );
+    }
+
+    @ParameterizedTest(name = "appearences={0}")
+    @ValueSource(strings = {"missing", "null"})
+    @DisplayName("출전 수가 없는 자료를 확인된 무출전이나 빈 통계로 바꾸지 않는다")
+    void rejectsUnknownAppearanceCount(String variant) {
+        String statistics = observedStatistics(50L, 39L, 0, 0, "0", "null");
+        statistics = variant.equals("missing")
+                ? statistics.replace("\"appearences\": 0,", "")
+                : statistics.replace("\"appearences\": 0", "\"appearences\": null");
+        expectSuccessfulResponse(276L, 2024, responseWithStatistics(276L, 2024, statistics));
+
+        assertThrows(IllegalStateException.class, () -> provider.fetchSeasonStats(276L, 2024));
+    }
+
+    @ParameterizedTest(name = "rating={0}")
+    @ValueSource(strings = {"0", "\"0\""})
+    @DisplayName("실제 0점은 평점 결측과 구분한다")
+    void preservesActualZeroRating(String rating) {
+        expectSuccessfulResponse(276L, 2024, responseWithStatistics(276L, 2024,
+                observedStatistics(50L, 39L, 1, 1, "90", rating)));
+
+        assertEquals(0, provider.fetchSeasonStats(276L, 2024).getFirst().avgRatingMilli());
     }
 
     @ParameterizedTest
@@ -282,5 +357,17 @@ class ApiFootballPlayerStatsProviderTest {
                   "cards": {"yellow": 1, "yellowred": 0, "red": 1}
                 }
                 """;
+    }
+
+    private String observedStatistics(long teamId, long leagueId, int appearances, int lineups,
+            String minutes, String rating) {
+        return """
+                {
+                  "team": {"id": %d}, "league": {"id": %d},
+                  "games": {"appearences": %d, "lineups": %d, "minutes": %s, "rating": %s},
+                  "goals": {"total": 0, "assists": null},
+                  "cards": {"red": 0, "yellowred": 0}
+                }
+                """.formatted(teamId, leagueId, appearances, lineups, minutes, rating);
     }
 }

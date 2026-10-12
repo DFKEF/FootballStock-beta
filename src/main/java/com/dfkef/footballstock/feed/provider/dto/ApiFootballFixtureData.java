@@ -25,7 +25,7 @@ public final class ApiFootballFixtureData {
      *
      * @param externalTeamId API-Football 팀 번호
      * @param teamName 팀 이름
-     * @param playerName 응답의 선수 이름
+     * @param playerName 응답의 선수 이름. 누락이면 null이며 소속 선택에는 사용하지 않는다
      * @param position 현재 후보 팀에서의 포지션
      * @param photoUrl 선수 사진 URL
      */

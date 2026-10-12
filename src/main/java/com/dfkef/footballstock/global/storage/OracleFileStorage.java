@@ -11,7 +11,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 
-/** OCI Object Storage에 파일을 저장한다. namespace·버킷·인증은 Config가 지정한다. */
+/**
+ * OCI Object Storage에 파일을 저장한다. namespace·버킷·인증은 Config가 지정한다.
+ * <p>{@code AutoCloseable}이라 Spring이 애플리케이션 종료 때 {@link #close}를 불러 SDK 연결을 정리한다.
+ */
 public class OracleFileStorage implements FileStorage, AutoCloseable {
 
     private final ObjectStorage storage;
@@ -29,10 +32,17 @@ public class OracleFileStorage implements FileStorage, AutoCloseable {
     @Override
     public void save(String fileName, byte[] content, String contentType) {
         FileStorage.validatePath(fileName);
+
+        // ifNoneMatch("*"): 같은 이름의 객체가 이미 있으면 OCI가 저장을 거절한다.
         PutObjectRequest request = PutObjectRequest.builder()
-                .namespaceName(namespace).bucketName(bucket).objectName(fileName)
-                .contentType(contentType).contentLength((long) content.length)
-                .ifNoneMatch("*").putObjectBody(new ByteArrayInputStream(content)).build();
+                .namespaceName(namespace)
+                .bucketName(bucket)
+                .objectName(fileName)
+                .contentType(contentType)
+                .contentLength((long) content.length)
+                .ifNoneMatch("*")
+                .putObjectBody(new ByteArrayInputStream(content))
+                .build();
         storage.putObject(request);
     }
 
@@ -41,7 +51,10 @@ public class OracleFileStorage implements FileStorage, AutoCloseable {
     public byte[] read(String fileName) throws FileNotFoundException {
         FileStorage.validatePath(fileName);
         GetObjectRequest request = GetObjectRequest.builder()
-                .namespaceName(namespace).bucketName(bucket).objectName(fileName).build();
+                .namespaceName(namespace)
+                .bucketName(bucket)
+                .objectName(fileName)
+                .build();
         try (InputStream content = storage.getObject(request).getInputStream()) {
             return content.readAllBytes();
         } catch (BmcException exception) {
@@ -59,7 +72,10 @@ public class OracleFileStorage implements FileStorage, AutoCloseable {
     public void delete(String fileName) {
         FileStorage.validatePath(fileName);
         DeleteObjectRequest request = DeleteObjectRequest.builder()
-                .namespaceName(namespace).bucketName(bucket).objectName(fileName).build();
+                .namespaceName(namespace)
+                .bucketName(bucket)
+                .objectName(fileName)
+                .build();
         try {
             storage.deleteObject(request);
         } catch (BmcException exception) {

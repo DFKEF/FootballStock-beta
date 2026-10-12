@@ -492,7 +492,8 @@ public class PlayerService {
                 history.getMinutes(),
                 history.getGoals(),
                 history.getAssists(),
-                history.getRedCards());
+                history.getRedCards(),
+                history.getRatingMilli());
     }
 
     /** 빈 문자열 필터는 {@code null}(조건 끔)로 바꾸고, 값이 있으면 앞뒤 공백을 뗀다. */

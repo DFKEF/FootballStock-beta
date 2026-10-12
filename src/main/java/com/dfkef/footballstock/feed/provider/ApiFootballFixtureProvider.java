@@ -82,6 +82,7 @@ public class ApiFootballFixtureProvider {
         }
 
         // 국가대표팀과 클럽팀이 함께 올 수 있으므로 여기서는 후보를 버리지 않는다.
+        // 후보 선수의 이름은 선택에 쓰지 않는다. 표시 이름은 선수 프로필에서 별도로 확인한다.
         Map<Long, TeamCandidate> candidateMap = new LinkedHashMap<>();
         squadListNode.valueStream().forEach(teamItem -> {
             JsonNode team = teamItem.path("team");
@@ -97,7 +98,7 @@ public class ApiFootballFixtureProvider {
             candidateMap.put(externalTeamId, new TeamCandidate(
                     externalTeamId,
                     requiredText(team, "name"),
-                    requiredText(player, "name"),
+                    nullableText(player, "name"),
                     nullableText(player, "position"),
                     nullableText(player, "photo")
             ));

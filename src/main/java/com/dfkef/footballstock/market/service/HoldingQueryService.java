@@ -10,7 +10,9 @@ import com.dfkef.footballstock.market.dto.HoldingQueryResponse;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.player.domain.Player;
+import com.dfkef.footballstock.player.domain.Team;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
+import com.dfkef.footballstock.player.repository.TeamRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -19,6 +21,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import lombok.RequiredArgsConstructor;
@@ -38,6 +41,7 @@ public class HoldingQueryService {
     private final HoldingRepository holdingRepository;
     private final TradeRepository tradeRepository;
     private final PlayerRepository playerRepository;
+    private final TeamRepository teamRepository;
     private final AccountTransactionRepository accountTransactionRepository;
     private final FixtureRepository fixtureRepository;
     private final Clock clock;
@@ -48,7 +52,7 @@ public class HoldingQueryService {
      * 구현 순서:
      * <ol>
      *   <li>{@link HoldingRepository}에서 회원의 보유 수량·예약 수량·누적 원가를 조회한다.</li>
-     *   <li>보유 목록의 선수 ID를 모아 선수 이름·상장가와 최근 체결가를 일괄 조회한다.</li>
+     *   <li>보유 목록의 선수 ID를 모아 선수 이름·상장가와 최근 체결가, 소속 팀 로고를 일괄 조회한다.</li>
      *   <li>최근 체결가가 있으면 시장가로 사용하고, 없으면 상장가를 사용한다.</li>
      *   <li>회원이 실제 지급받은 선수별 누적 배당을 일괄 조회한다.</li>
      *   <li>전체 보유 수량({@code quantity + lockedQuantity})을 기준으로 평단가·평가금액·
@@ -77,6 +81,17 @@ public class HoldingQueryService {
         Map<Long, Player> playerMap = playerRepository.findAllById(playerIdList).stream()
                 .collect(Collectors.toMap(Player::getId, player -> player));
 
+        // 실제 보유 선수의 소속 팀만 한 번에 읽는다. 팀·로고 결측은 null로 반환한다.
+        List<Long> teamIdList = playerMap.values().stream()
+                .map(Player::getExternalTeamId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        Map<Long, String> teamLogoUrlMap = (teamIdList.isEmpty()
+                ? List.<Team>of() : teamRepository.findAllById(teamIdList)).stream()
+                .filter(team -> team.getLogoImgUrl() != null)
+                .collect(Collectors.toMap(Team::getApiFootballTeamId, Team::getLogoImgUrl));
+
         Map<Long, Long> latestPricePtMap = new HashMap<>();
         tradeRepository.findLatestByPlayerIdIn(playerIdList)
                 .forEach(trade -> latestPricePtMap.put(trade.getPlayerId(), trade.getPrice()));
@@ -94,6 +109,7 @@ public class HoldingQueryService {
                 .map(holding -> toHoldingResponse(
                         holding,
                         playerMap,
+                        teamLogoUrlMap,
                         latestPricePtMap,
                         cumulativeDividendUnitMap))
                 .toList();
@@ -177,6 +193,7 @@ public class HoldingQueryService {
     private HoldingQueryResponse.Holding toHoldingResponse(
             Holding holding,
             Map<Long, Player> playerMap,
+            Map<Long, String> teamLogoUrlMap,
             Map<Long, Long> latestPricePtMap,
             Map<Long, Long> cumulativeDividendUnitMap
     ) {
@@ -211,7 +228,8 @@ public class HoldingQueryService {
                 marketValueUnit,
                 unrealizedPnlUnit,
                 cumulativeDividendUnit,
-                totalProfitUnit
+                totalProfitUnit,
+                teamLogoUrlMap.get(player.getExternalTeamId())
         );
     }
 

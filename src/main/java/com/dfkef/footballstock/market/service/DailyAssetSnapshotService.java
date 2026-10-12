@@ -63,6 +63,9 @@ public class DailyAssetSnapshotService {
      * 기동 시 한 번, 이후 UTC 01~23시 정각에 오늘 행의 총자산·수익률·배당을 함께 갱신한다.
      * 0시의 오늘 평가는 snapshotPreviousDay가 전날 마감을 커밋한 뒤 수행한다.
      * 외부 트랜잭션은 잠금 전에 분리하고 실제 평가 트랜잭션의 커밋까지 잠금을 유지한다.
+     *
+     * <p><b>왜 미리 평가하나</b>: 순위 요청마다 회원 전체 자산을 다시 계산하지 않도록,
+     * {@code LeaderboardService}는 여기서 저장한 오늘 행만 읽는다. 순위는 마지막 정각 평가 기준이다.
      */
     @Scheduled(cron = "0 0 1-23 * * *", zone = "UTC")
     @Scheduled(initialDelay = 0)
@@ -96,8 +99,12 @@ public class DailyAssetSnapshotService {
     /**
      * 같은 읽기 시점에서 한 날짜를 평가하고 커밋한다. 날짜가 바뀌면 전체 롤백 후 새 날짜로 다시 평가한다.
      * 호출: refreshToday, snapshotPreviousDay. 이 메서드가 반환할 때 커밋·롤백도 끝나 있다.
+     *
+     * <p><b>예시</b>: 23:59:59에 오늘 평가를 시작해 00:00:01에 끝나면, 이 묶음은 롤백하고
+     * 새 날짜 기준으로 한 번 더 평가한다. 어제 행에 오늘 시각의 자산이 섞이지 않게 하려는 것이다.
      */
     private void evaluateDate(boolean closePreviousDay) {
+        // 매번 새 트랜잭션에서, 평가 도중 다른 커밋이 끼어들어도 같은 시점의 값을 읽도록 한다.
         TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
         transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         transactionTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -113,6 +120,8 @@ public class DailyAssetSnapshotService {
 
                 // 자정을 넘긴 평가 묶음은 공개하지 않고 새 UTC 날짜에서 다시 준비한다.
                 if (!today.equals(LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC))) {
+                    log.warn("Daily asset evaluation crossed UTC midnight and will be retried. snapshotDate={}, closed={}",
+                            snapshotDate, closePreviousDay);
                     status.setRollbackOnly();
                     return false;
                 }
@@ -125,6 +134,9 @@ public class DailyAssetSnapshotService {
      * 회원·자산·오늘 지급액을 일괄 읽어 날짜별 평가 행에 반영한다.
      * ORM 조회와 관리 엔티티 변경은 같은 트랜잭션 스레드에서 순차 처리한다.
      * 호출: evaluateDate의 REPEATABLE_READ 트랜잭션.
+     *
+     * <p><b>예시</b>: 전날 마감 1,000,000, 오늘 총자산 1,060,000, 오늘 받은 보너스 10,000이면
+     * 수익률은 (1,060,000 − 10,000 − 1,000,000) × 10,000 ÷ 1,000,000 = 500bp(5%)다.
      */
     private void saveEvaluation(LocalDate snapshotDate, Instant now, boolean closePreviousDay) {
         /*
@@ -149,6 +161,8 @@ public class DailyAssetSnapshotService {
                 .map(Member::getId)
                 .toList();
         if (memberIdList.isEmpty()) {
+            log.debug("Daily asset evaluation skipped: no open snapshot. snapshotDate={}, closed={}",
+                    snapshotDate, closePreviousDay);
             return;
         }
 
@@ -161,6 +175,7 @@ public class DailyAssetSnapshotService {
                 .filter(botConfig -> botConfig.getStrategy() == BotStrategyType.MM)
                 .map(BotConfig::getBotId)
                 .collect(Collectors.toSet());
+        // 시드·보너스는 투자 성과가 아니라 수익률에서 뺀다. 배당은 따로 순위 값으로 쓴다.
         Map<Long, Long> externalPaymentUnitMap = cashDeltaMap(
                 memberIdList, EXTERNAL_PAYMENT_REASON_SET, fromInclusive, toExclusive);
         Map<Long, Long> dailyDividendUnitMap = cashDeltaMap(
@@ -172,6 +187,7 @@ public class DailyAssetSnapshotService {
          */
         List<MemberDailyAssetSnapshot> snapshotList = new ArrayList<>();
         for (Member member : memberList) {
+            // 이미 마감한 행은 건드리지 않고, 오늘 처음 평가하는 회원은 새 행을 만든다.
             MemberDailyAssetSnapshot snapshot = snapshotMap.get(member.getId());
             if (snapshot != null && snapshot.getClosedAt() != null) {
                 continue;
@@ -182,16 +198,26 @@ public class DailyAssetSnapshotService {
                         member.getId(), member.getRole(), snapshotDate, totalAssetUnit);
             }
 
+            // 전날 마감이 있는 일반 회원·방향성 봇만 수익률을 계산한다.
             MemberDailyAssetSnapshot previousSnapshot = previousSnapshotMap.get(member.getId());
             boolean leaderboardEligible = previousSnapshot != null
                     && (member.getRole() == Role.USER || member.getRole() == Role.BOT)
                     && !marketMakerIdSet.contains(member.getId());
             Long dailyReturnBp = leaderboardEligible
-                    ? calculateDailyReturnBp(member.getId(), totalAssetUnit,
-                            externalPaymentUnitMap.getOrDefault(member.getId(), 0L), previousSnapshot.getTotalAsset())
+                    ? calculateDailyReturnBp(
+                            member.getId(),
+                            totalAssetUnit,
+                            externalPaymentUnitMap.getOrDefault(member.getId(), 0L),
+                            previousSnapshot.getTotalAsset())
                     : null;
-            snapshot.updateEvaluation(totalAssetUnit, leaderboardEligible, dailyReturnBp,
-                    dailyDividendUnitMap.getOrDefault(member.getId(), 0L), now);
+
+            // 총자산·순위 지표를 같은 평가 시각으로 반영하고, 자정 실행이면 마감한다.
+            snapshot.updateEvaluation(
+                    totalAssetUnit,
+                    leaderboardEligible,
+                    dailyReturnBp,
+                    dailyDividendUnitMap.getOrDefault(member.getId(), 0L),
+                    now);
             if (closePreviousDay) {
                 snapshot.close(now);
             }

@@ -29,6 +29,9 @@ public enum ErrorCode {
 
     // 상장·봇 강도·거래 상태
     DUPLICATE_LISTING(HttpStatus.CONFLICT, "Player is already listed"),
+    LISTING_REVIEW_REQUIRED(HttpStatus.UNPROCESSABLE_ENTITY, "Listing statistics require administrator review"),
+    INVALID_LISTING_STAT_DECISION(HttpStatus.BAD_REQUEST, "Listing statistic decision is invalid"),
+    LISTING_DATA_INSUFFICIENT(HttpStatus.UNPROCESSABLE_ENTITY, "Listing data is insufficient"),
     INVALID_CURRENT_CLUB(HttpStatus.BAD_REQUEST, "Selected team is not a verified current club candidate"),
     INVALID_BOT_INTENSITY(HttpStatus.BAD_REQUEST, "Bot intensity must be exactly HIGH, LOW, or OFF"),
     INVALID_MARKET_CONFIG(HttpStatus.BAD_REQUEST, "Market configuration key or value is invalid"),

@@ -14,6 +14,7 @@ import com.dfkef.footballstock.market.repository.HoldingRepository;
 import com.dfkef.footballstock.market.repository.TradeRepository;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
+import com.dfkef.footballstock.player.repository.TeamRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -39,6 +40,7 @@ class HoldingQueryServiceTest {
             holdingRepository,
             tradeRepository,
             playerRepository,
+            mock(TeamRepository.class),
             accountTransactionRepository,
             fixtureRepository,
             clock);

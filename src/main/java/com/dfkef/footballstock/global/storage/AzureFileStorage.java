@@ -24,9 +24,21 @@ public class AzureFileStorage implements FileStorage {
     public void save(String fileName, byte[] content, String contentType) {
         BlobClient blob = blob(fileName);
         BlobHttpHeaders headers = new BlobHttpHeaders().setContentType(contentType);
+
+        // setIfNoneMatch("*"): 같은 이름의 파일이 이미 있으면 Azure가 저장을 거절한다.
         BlobRequestConditions conditions = new BlobRequestConditions().setIfNoneMatch("*");
-        blob.getBlockBlobClient().uploadWithResponse(new ByteArrayInputStream(content), content.length,
-                headers, null, null, null, conditions, null, Context.NONE);
+
+        // 쓰지 않는 인자(메타데이터·접근 등급·MD5·타임아웃)는 null이다.
+        blob.getBlockBlobClient().uploadWithResponse(
+                new ByteArrayInputStream(content),
+                content.length,
+                headers,
+                null,
+                null,
+                null,
+                conditions,
+                null,
+                Context.NONE);
     }
 
     /** 404만 파일 없음으로 변환하며 인증·통신 오류는 그대로 전달한다. */

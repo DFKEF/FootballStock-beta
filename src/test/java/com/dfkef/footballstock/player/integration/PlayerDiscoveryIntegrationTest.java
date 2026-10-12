@@ -3,6 +3,7 @@ package com.dfkef.footballstock.player.integration;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.springframework.data.domain.Sort.Direction.DESC;
 
 import com.dfkef.footballstock.global.common.MarketConfigService;
@@ -261,6 +262,12 @@ class PlayerDiscoveryIntegrationTest {
     @DisplayName("전체 배당은 모든 시즌의 경기별 배당을 최신순으로 제공한다")
     void providesAllDividendPayouts() {
         insertDividendHistory();
+        jdbcTemplate.update("""
+                INSERT INTO player_match_stat
+                    (fixture_id, player_id, minutes, goals, assists, rating_milli, red_cards, team_side)
+                VALUES (111, ?, 90, 1, 0, 7700, 0, 'HOME'),
+                       (110, ?, 12, 0, 0, 0, 0, 'HOME')
+                """, HAALAND_ID, HAALAND_ID);
 
         Page<?> result = getPlayerDividends(
                 HAALAND_ID,
@@ -275,7 +282,10 @@ class PlayerDiscoveryIntegrationTest {
                         fixtureIds(result.getContent())
                 ),
                 () -> assertEquals(40_011L,
-                        readLong(result.getContent().getFirst(), "perShareAmountUnit"))
+                        readLong(result.getContent().getFirst(), "perShareAmountUnit")),
+                () -> assertEquals(7_700L, readLong(result.getContent().getFirst(), "ratingMilli")),
+                () -> assertEquals(0L, readLong(result.getContent().get(1), "ratingMilli")),
+                () -> assertNull(readProperty(result.getContent().get(2), "ratingMilli"))
         );
     }
 

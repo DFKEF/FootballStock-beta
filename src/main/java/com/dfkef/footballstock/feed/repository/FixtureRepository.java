@@ -97,7 +97,11 @@ public interface FixtureRepository extends JpaRepository<Fixture, Long> {
             Instant kickoffTo
     );
 
-    /** 정산 보류·진행·종료 순으로, 같은 우선순위에서는 최근 경기부터 조회한다. */
+    /**
+     * 정산 보류·진행·종료 순으로, 같은 우선순위에서는 최근 경기부터 조회한다.
+     * 그 밖의 상태(예정·취소 등)는 맨 뒤에 같은 순서로 붙는다. 관리자가 손볼 경기를 위에 두려는 순서다.
+     * <p><b>호출하는 곳</b>: {@code AdminFixtureController.getFixtures}.
+     */
     @Query(value = """
         SELECT fixture.*
         FROM fixture

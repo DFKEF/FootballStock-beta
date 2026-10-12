@@ -36,6 +36,7 @@ public final class HoldingQueryResponse {
      * @param unrealizedPnlUnit 미실현 평가손익(unit)
      * @param cumulativeDividendUnit 지급받은 누적 배당(unit)
      * @param totalProfitUnit 평가손익과 누적 배당의 합(unit)
+     * @param teamLogoUrl 현재 소속팀 로고 URL. 소속 팀 ID·팀 카탈로그·로고가 없으면 null
      */
     public record Holding(
             long playerId,
@@ -51,7 +52,8 @@ public final class HoldingQueryResponse {
             long marketValueUnit,
             long unrealizedPnlUnit,
             long cumulativeDividendUnit,
-            long totalProfitUnit
+            long totalProfitUnit,
+            String teamLogoUrl
     ) {
     }
 

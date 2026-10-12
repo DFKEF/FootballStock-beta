@@ -89,16 +89,16 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
      * Provider는 다음 원시 정보만 보존한다.
      * <ol>
      *   <li>{@code team.id}와 {@code league.id}를 결과에 그대로 보존
-     *   <li>출전 수({@code games.appearences}, API 원문 철자)가 0이거나 팀 ID가 0으로 읽히는 조각은 뺀다
+     *   <li>출전 수({@code games.appearences}, API 원문 철자)가 0이어도 팀·대회 문맥은 남기고, 팀 ID가 0인 조각만 뺀다
      *   <li>{@code games.rating}(문자열 실수)을 × 1,000 정수로 환산 — 없으면 {@code null}을 그대로 담는다
      *   <li>퇴장 수 = {@code cards.red + cards.yellowred}, 선발 수 = {@code games.lineups}
      * </ol>
      * {@code league.id}의 유형 판정과 "출전했는데 평점이 없음" 실패 판정은 이 Provider가 아니라 상장 경로({@code ListingService})가 한다.
-     * 분류되지 않은 대회를 조용히 제외하거나 1.0으로 넘기지 않고 상장을 실패시키는 것도 상장 경로다.
+     * 시간 결측과 0분을 구분하며, 미분류 대회 제외와 결측 평점의 관리자 검토는 상장 경로가 처리한다.
      *
      * @param externalPlayerId API-Football {@code player.id}
      * @param season 시즌 시작 연도
-     * @return 출전이 있는 대회별 시즌 집계 목록
+     * @return 무출전 문맥을 포함한 대회별 시즌 집계 목록
      */
     @Override
     public List<SeasonCompetitionStats> fetchSeasonStats(long externalPlayerId, int season) {
@@ -130,20 +130,27 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
         log.debug("API-Football player stats received. externalPlayerId={}, season={}, statCount={}",
                 externalPlayerId, season, statistics.size());
         return statistics.valueStream()
-                .filter(jsonNode -> jsonNode.path("games").path("appearences").asInt() > 0)
                 // 팀 정보가 없는 조각은 제외해 상장 검사에서 /teams?id=0을 호출하지 않는다.
                 .filter(jsonNode -> jsonNode.path("team").path("id").asLong() != 0L)
                 .map(jsonNode -> {
                     // 한 시즌에 이적했다면 같은 대회라도 팀별로 조각이 따로 온다.
                     long teamId = jsonNode.path("team").path("id").asLong();
                     long leagueId = jsonNode.path("league").path("id").asLong();
-                    int appearances = jsonNode.path("games").path("appearences").asInt();
+
+                    // 출전 수는 0도 정상 값이다. 숫자가 아니거나 int 범위를 벗어나면 실패한다.
+                    JsonNode appearanceCount = jsonNode.path("games").path("appearences");
+                    if (!appearanceCount.isIntegralNumber()
+                            || appearanceCount.asLong() < 0
+                            || appearanceCount.asLong() > Integer.MAX_VALUE) {
+                        throw new IllegalStateException("API-Football appearance count is missing or invalid. leagueId=" + leagueId);
+                    }
+                    int appearances = appearanceCount.asInt();
                     int lineups = jsonNode.path("games").path("lineups").asInt();
                     long goals = jsonNode.path("goals").path("total").asLong();
                     long assists = jsonNode.path("goals").path("assists").asLong();
                     JsonNode rating = jsonNode.path("games").path("rating");
-                    Integer avgRatingMilli = null;
 
+                    Integer avgRatingMilli = null;
                     if (!rating.isMissingNode() && !rating.isNull() && !rating.asText().isBlank()) {
                         try {
                             avgRatingMilli = Math.toIntExact(
@@ -153,9 +160,15 @@ public class ApiFootballPlayerStatsProvider implements PlayerSeasonStatsProvider
                                     "API-Football rating is invalid. leagueId=" + leagueId, exception);
                         }
                     }
+
                     int redCards = jsonNode.path("cards").path("red").asInt() +
                             jsonNode.path("cards").path("yellowred").asInt();
-                    int minutes = jsonNode.path("games").path("minutes").asInt();
+
+                    // 출전 시간이 비어 있으면 0이 아니라 null로 남겨 명시적 0분과 구분한다.
+                    JsonNode playingMinutes = jsonNode.path("games").path("minutes");
+                    Integer minutes = playingMinutes.isMissingNode() || playingMinutes.isNull()
+                            ? null
+                            : playingMinutes.asInt();
 
                     return new SeasonCompetitionStats(
                             teamId, leagueId,

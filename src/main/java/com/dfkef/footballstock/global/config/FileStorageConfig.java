@@ -87,29 +87,44 @@ public class FileStorageConfig {
                 }
             }
             case AWS -> {
+                // 버킷과 리전이 모두 있어야 한다. 인증은 SDK 기본 인증 체인이 찾는다.
                 requireSetting(bucket, "file.storage.bucket");
                 requireSetting(awsRegion, "file.storage.aws.region");
-                S3Client client = S3Client.builder().region(Region.of(awsRegion)).build();
+                S3Client client = S3Client.builder()
+                        .region(Region.of(awsRegion))
+                        .build();
+                log.info("AWS file storage configured. bucket={}, region={}", bucket, awsRegion);
                 yield new AwsFileStorage(client, bucket);
             }
             case AZURE -> {
+                /*
+                    계정 주소와 컨테이너가 모두 있어야 한다.
+                    주소는 https 계정 주소만 받는다. SAS 토큰 같은 query·사용자 정보가 붙은 주소는 거절한다
+                 */
                 requireSetting(azureEndpoint, "file.storage.azure.endpoint");
                 requireSetting(azureContainer, "file.storage.azure.container");
                 URI endpoint = URI.create(azureEndpoint);
-                if (!"https".equalsIgnoreCase(endpoint.getScheme()) || endpoint.getHost() == null
-                        || endpoint.getUserInfo() != null || endpoint.getQuery() != null
+                if (!"https".equalsIgnoreCase(endpoint.getScheme())
+                        || endpoint.getHost() == null
+                        || endpoint.getUserInfo() != null
+                        || endpoint.getQuery() != null
                         || endpoint.getFragment() != null) {
                     throw new IllegalStateException("Azure storage endpoint must be an HTTPS account URL");
                 }
+
+                // 인증은 DefaultAzureCredential이 환경 변수·관리 ID·Azure CLI 로그인 등에서 찾는다.
+                log.info("Azure file storage configured. host={}, container={}", endpoint.getHost(), azureContainer);
                 yield new AzureFileStorage(new BlobServiceClientBuilder()
-                        .endpoint(azureEndpoint).credential(new DefaultAzureCredentialBuilder().build())
-                        .buildClient().getBlobContainerClient(azureContainer));
+                        .endpoint(azureEndpoint)
+                        .credential(new DefaultAzureCredentialBuilder().build())
+                        .buildClient()
+                        .getBlobContainerClient(azureContainer));
             }
             case ORACLE -> createOracleStorage(bucket);
         };
     }
 
-    /** OCI 인스턴스에서는 인스턴스 인증을, 외부 서버·개발 PC에서는 지정한 인증 파일을 쓴다. */
+    /** OCI 인스턴스에서는 인스턴스 인증을, 외부 서버·개발 PC에서는 지정한 인증 파일을 쓴다. 호출: {@link #fileStorage}({@code ORACLE}). */
     private FileStorage createOracleStorage(String bucket) {
         // 저장 위치를 먼저 검증해 설정 누락을 인증 오류와 구분한다.
         requireSetting(bucket, "file.storage.bucket");
@@ -127,13 +142,15 @@ public class FileStorageConfig {
             }
             ObjectStorageClient client = ObjectStorageClient.builder().build(credentials);
             client.setRegion(oracleRegion);
+            log.info("Oracle file storage configured. bucket={}, region={}, authentication={}",
+                    bucket, oracleRegion, oracleConfigFile.isBlank() ? "INSTANCE_PRINCIPAL" : "CONFIG_FILE");
             return new OracleFileStorage(client, oracleNamespace, bucket);
         } catch (IOException exception) {
             throw new IllegalStateException("Oracle file storage credentials could not be loaded", exception);
         }
     }
 
-    /** 필수 설정을 임의의 주소·리전으로 대체하지 않고 기동 시 알려 준다. */
+    /** 필수 설정을 임의의 주소·리전으로 대체하지 않고 기동 시 알려 준다. 호출: AWS·AZURE 분기, {@link #createOracleStorage}. */
     private void requireSetting(String value, String property) {
         if (value.isBlank()) {
             throw new IllegalStateException(property + " is required for the selected file storage");
