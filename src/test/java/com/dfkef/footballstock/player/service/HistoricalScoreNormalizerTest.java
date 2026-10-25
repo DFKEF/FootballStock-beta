@@ -10,6 +10,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** {@link HistoricalScoreNormalizer#adjustedTotalMilli}의 D41 불변식을 검증한다. */
 class HistoricalScoreNormalizerTest {
@@ -87,6 +88,7 @@ class HistoricalScoreNormalizerTest {
                     "UEFA_CHAMPIONS_LEAGUE",
                     "UEFA_EUROPA_LEAGUE",
                     "UEFA_CONFERENCE_LEAGUE",
+                    "UEFA_SUPER_CUP",
                     "CONMEBOL_LIBERTADORES",
                     "AFC_CHAMPIONS_LEAGUE",
                     "CAF_CHAMPIONS_LEAGUE",
@@ -98,6 +100,20 @@ class HistoricalScoreNormalizerTest {
     void continentalCompetitionUsesOnlyCompetitionFactor(CompetitionType competitionType) {
         assertEquals(1_100L, normalizer.coefficientFor(
                 competitionType, 500L, 1_100L));
+    }
+
+    @ParameterizedTest(name = "domesticLeagueStrength={0}")
+    @ValueSource(longs = {200L, 1_000L})
+    @DisplayName("UEFA 슈퍼컵 factor 1.0은 국내 리그 강도와 무관하게 성과 11점을 유지한다")
+    void uefaSuperCupKeepsItsOwnFactor(long domesticLeagueStrength) {
+        StatScore raw = new StatScoreCalculator().seasonAggregateMilli(
+                new SeasonCompetitionStats(47L, 531L, 1, 1, 1, 0, 7_500, 0, 90));
+
+        long coefficient = normalizer.coefficientFor(
+                CompetitionType.UEFA_SUPER_CUP, domesticLeagueStrength, 1_000L);
+
+        assertEquals(1_000L, coefficient);
+        assertEquals(11_000L, normalizer.adjustedTotalMilli(raw, coefficient));
     }
 
     @Test

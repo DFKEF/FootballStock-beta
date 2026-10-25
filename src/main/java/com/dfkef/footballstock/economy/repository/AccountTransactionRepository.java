@@ -116,7 +116,7 @@ public interface AccountTransactionRepository extends JpaRepository<AccountTrans
     /**
      * 지정 기간에 회원별로 받은 외부 지급액(시드·보너스 등)을 합산한다.
      * <p>
-     * <b>호출하는 곳</b> — {@code LeaderboardService}. {@code SEED}·{@code DAILY_BONUS}를 넘기면 "오늘 수익률" 분자에서 빼야 할 금액이 된다.
+     * <b>호출하는 곳</b> — {@code DailyAssetSnapshotService}. {@code SEED}·{@code DAILY_BONUS}를 넘기면 "오늘 수익률" 분자에서 빼야 할 금액이 된다.
      * 회원 ID로 거르므로 시스템 계좌 행(회원 없음)은 자연히 빠진다.
      *
      * @param memberIdList 집계할 회원 ID

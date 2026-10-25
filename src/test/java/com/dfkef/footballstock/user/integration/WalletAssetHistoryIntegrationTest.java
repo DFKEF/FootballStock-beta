@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -34,6 +35,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.transaction.TestTransaction;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
@@ -76,12 +78,24 @@ class WalletAssetHistoryIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        // 평가 서비스의 독립 트랜잭션이 기존 준비 데이터를 읽도록 외부 테스트 트랜잭션을 끝낸다.
+        TestTransaction.end();
         insertMember(MEMBER_ID, "gunho@example.com", "Gunho", "USER");
         insertMember(BOT_ID, "bot@example.com", "Bot", "BOT");
         insertWallet(MEMBER_ID, 1_000_000L, 500_000L);
         insertWallet(BOT_ID, 2_000_000L, 0L);
         insertPlayer();
         insertHolding(MEMBER_ID, 2L, 1L, 2_500_000L);
+    }
+
+    /** 독립 평가 트랜잭션에서 커밋된 기존 검증 데이터도 다음 실행에 남기지 않는다. */
+    @AfterEach
+    void clearFixtures() {
+        jdbcTemplate.update("DELETE FROM member_daily_asset_snapshot WHERE member_id IN (?, ?)", MEMBER_ID, BOT_ID);
+        jdbcTemplate.update("DELETE FROM holding WHERE member_id IN (?, ?)", MEMBER_ID, BOT_ID);
+        jdbcTemplate.update("DELETE FROM wallet WHERE member_id IN (?, ?)", MEMBER_ID, BOT_ID);
+        jdbcTemplate.update("DELETE FROM member WHERE id IN (?, ?)", MEMBER_ID, BOT_ID);
+        jdbcTemplate.update("DELETE FROM player WHERE id = ?", PLAYER_ID);
     }
 
     @Test
@@ -240,12 +254,13 @@ class WalletAssetHistoryIntegrationTest {
         jdbcTemplate.update(
                 """
                 INSERT INTO member_daily_asset_snapshot
-                    (member_id, snapshot_date, total_asset)
-                VALUES (?, ?, ?)
+                    (member_id, member_role, snapshot_date, total_asset, closed_at)
+                SELECT id, role, ?, ?, ? FROM member WHERE id = ?
                 """,
-                memberId,
                 Date.valueOf(snapshotDate),
-                totalAssetUnit
+                totalAssetUnit,
+                Timestamp.from(LocalDate.parse(snapshotDate).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant()),
+                memberId
         );
     }
 

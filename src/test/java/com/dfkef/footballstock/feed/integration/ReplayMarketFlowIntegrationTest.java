@@ -5,6 +5,9 @@ import com.dfkef.footballstock.bot.domain.BotStrategyType;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -44,6 +47,9 @@ import com.dfkef.footballstock.feed.provider.ApiFootballMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.ReplayFixtureOddsProvider;
 import com.dfkef.footballstock.feed.provider.ReplayMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.ReplayProvider;
+import com.dfkef.footballstock.feed.provider.ManualMatchStatProvider;
+import com.dfkef.footballstock.feed.provider.dto.ManualStatSnapshot;
+import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.feed.provider.dto.OddsQuote;
 import com.dfkef.footballstock.feed.repository.FixtureListedPlayerRepository;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
@@ -108,6 +114,8 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
@@ -197,6 +205,7 @@ import tools.jackson.databind.ObjectMapper;
         ReplayFixtureFileService.class,
         ReplayBasedSyncService.class,
         ReplayProvider.class,
+        ManualMatchStatProvider.class,
         FixtureSettlementService.class,
         FixtureSettlementScheduler.class
 })
@@ -214,6 +223,8 @@ class ReplayMarketFlowIntegrationTest {
     private static final String GOAL_EVENT_ID = "1208039|1|GOAL";
     private static final String VAR_CANCEL_EVENT_ID = "1208039|55|VAR_CANCEL";
     private static final Instant BASE_TIME = Instant.parse("2026-08-21T12:00:00Z");
+    private static final long DIVIDEND_PLAYER_ID = 8_101L;
+    private static final long DIVIDEND_MEMBER_ID = 8_201L;
     private static final LocalDate STRENGTH_DATE = LocalDate.parse("2026-07-31");
 
     /** 재생 배속 — 경기 1분이 실제 10초다. 반응 대기가 다음 이벤트를 넘어서지 않을 만큼 느리다. */
@@ -285,7 +296,7 @@ class ReplayMarketFlowIntegrationTest {
     @Autowired
     private BotConfigRepository botConfigRepository;
 
-    @Autowired
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
     private FixtureRepository fixtureRepository;
 
     @Autowired
@@ -333,11 +344,20 @@ class ReplayMarketFlowIntegrationTest {
     @Autowired
     private EventIngestService eventIngestService;
 
+    @Autowired
+    private ManualMatchStatProvider manualMatchStatProvider;
+
+    @Autowired
+    private FixtureSaveService fixtureSaveService;
+
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     private com.dfkef.footballstock.user.service.NotificationService notificationService;
 
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
     private AccountTransactionService accountTransactionService;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private StatScoreCalculator statScoreCalculator;
 
     @BeforeEach
     void setUp() {
@@ -480,12 +500,17 @@ class ReplayMarketFlowIntegrationTest {
             8단계: 남은 이벤트까지 재생해 경기를 끝낸다.
                   두 큐가 모두 비면 최종 스탯 저장과 FT 처리가 같은 틱에서 이어진다
          */
+        Map<Long, Long> cashBeforeFt = walletRepository.findAll().stream().collect(Collectors.toMap(
+                Wallet::getMemberId, wallet -> wallet.getBalance() + wallet.getLockedBalance()));
+        long transactionRowsBeforeFt = accountTransactionRepository.count();
         replayToMatchMinute(replayStartedAt, 90L);
         Fixture finishedFixture = fixtureRepository.findById(fixtureId).orElseThrow();
         PlayerMatchStat finalStat = playerMatchStatRepository
                 .findByFixtureIdAndPlayerId(fixtureId, playerId).orElseThrow();
         List<DividendEntitlement> entitlementList =
                 entitlementRepository.findByFixtureIdAndPlayerId(fixtureId, playerId);
+        DividendPayout ftPayout = requirePayout(fixtureId, playerId);
+        List<Map<String, Object>> ftPayoutSnapshot = payoutSnapshot(fixtureId);
         long heldSharesAtFullTime = holdingRepository.findHoldersForDividendSnapshot(playerId).stream()
                 .mapToLong(holding -> holding.getQuantity() + holding.getLockedQuantity())
                 .sum();
@@ -499,6 +524,12 @@ class ReplayMarketFlowIntegrationTest {
                 () -> assertEquals(7_800, finalStat.getRatingMilli()),
                 () -> assertEquals(0, finalStat.getRedCards()),
                 () -> assertEquals(MatchSide.HOME, finalStat.getTeamSide()),
+                () -> assertEquals(8_600L, ftPayout.getStatScoreMilli()),
+                () -> assertEquals(4_360L, ftPayout.getPerShareAmount()),
+                () -> assertNull(ftPayout.getSettledAt()),
+                () -> assertEquals(transactionRowsBeforeFt, accountTransactionRepository.count()),
+                () -> assertEquals(cashBeforeFt, walletRepository.findAll().stream().collect(Collectors.toMap(
+                        Wallet::getMemberId, wallet -> wallet.getBalance() + wallet.getLockedBalance()))),
                 () -> assertFalse(entitlementList.isEmpty()),
                 () -> assertEquals(heldSharesAtFullTime, entitlementList.stream()
                         .mapToLong(DividendEntitlement::getQuantityAtFt)
@@ -526,6 +557,7 @@ class ReplayMarketFlowIntegrationTest {
         assertEquals(finishedFixture.getFinishedAt(), fixtureRepository.findById(fixtureId).orElseThrow().getFinishedAt());
         assertEquals(ftQuantityByMember, entitlementRepository.findByFixtureIdAndPlayerId(fixtureId, playerId).stream()
                 .collect(Collectors.toMap(entitlement -> entitlement.getMember().getId(), DividendEntitlement::getQuantityAtFt)));
+        assertEquals(ftPayoutSnapshot, payoutSnapshot(fixtureId));
 
         /*
             9단계: 정정 유예가 지난 뒤 정산 스케줄러를 돌린다.
@@ -535,7 +567,12 @@ class ReplayMarketFlowIntegrationTest {
         clock.moveTo(finishedFixture.getFinishedAt().plus(Duration.ofMinutes(1_440)).minusSeconds(1));
         fixtureSettlementScheduler.tick();
         assertEquals(FixtureStatus.FINISHED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
-        assertEquals(0L, payoutRepository.count());
+        assertEquals(ftPayoutSnapshot, payoutSnapshot(fixtureId));
+        assertEquals(cashBeforeSettlementMap, walletCashMap(entitlementList));
+
+        clock.moveTo(finishedFixture.getFinishedAt().plus(Duration.ofMinutes(1_440)));
+        fixtureSettlementScheduler.tick();
+        assertEquals(ftPayoutSnapshot, payoutSnapshot(fixtureId));
         assertEquals(cashBeforeSettlementMap, walletCashMap(entitlementList));
 
         clock.moveTo(finishedFixture.getFinishedAt().plus(GRACE_WINDOW));
@@ -552,7 +589,7 @@ class ReplayMarketFlowIntegrationTest {
         }).when(accountTransactionService).record(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyList());
         fixtureSettlementScheduler.tick();
         assertEquals(FixtureStatus.FINISHED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
-        assertEquals(0L, payoutRepository.count());
+        assertEquals(ftPayoutSnapshot, payoutSnapshot(fixtureId));
         assertEquals(ledgerRowsBefore, accountTransactionRepository.count());
         assertEquals(cashBeforeSettlementMap, walletCashMap(entitlementList));
         clock.moveTo(clock.instant().plus(Duration.ofMinutes(5)));
@@ -575,6 +612,7 @@ class ReplayMarketFlowIntegrationTest {
 
         assertAll("배당",
                 () -> assertEquals(FixtureStatus.SETTLED, settledFixture.getStatus()),
+                () -> assertEquals(ftPayout.getId(), payout.getId()),
                 () -> assertEquals(expectedStatScoreMilli, payout.getStatScoreMilli()),
                 () -> assertEquals(expectedPerShareAmount, payout.getPerShareAmount()),
                 () -> assertEquals(clock.instant(), payout.getSettledAt()),
@@ -653,6 +691,19 @@ class ReplayMarketFlowIntegrationTest {
                 PlayerMatchStat.builder().fixtureId(fixtureId).playerId(secondPlayerId)
                         .minutes(90).goals(1).assists(0).ratingMilli(6_500).redCards(0).teamSide(MatchSide.AWAY).build()));
         eventIngestService.onFullTime(fixtureId);
+        long firstPayoutId = requirePayout(fixtureId, firstPlayerId).getId();
+        assertNull(requirePayout(fixtureId, secondPlayerId).getSettledAt());
+        // FT와 다른 가계산을 별도 커밋해, 롤백이 최신 정정값을 보존하는지 확인한다.
+        manualMatchStatProvider.submitStats(fixtureId, new ManualStatSnapshot("two-player-correction", List.of(
+                new StatLine(firstPlayerId, 50L, 90, 0, 0, 6_800, 0, MatchSide.HOME),
+                new StatLine(secondPlayerId, 42L, 90, 1, 0, 6_500, 0, MatchSide.AWAY))));
+        DividendPayout corrected = requirePayout(fixtureId, firstPlayerId);
+        assertEquals(firstPayoutId, corrected.getId());
+        assertEquals(1_600L, corrected.getStatScoreMilli());
+        assertEquals(3_200L, corrected.getPerShareAmount());
+        assertNull(corrected.getSettledAt());
+        List<Map<String, Object>> payoutsBefore = payoutSnapshot(fixtureId);
+        assertEquals(2, payoutsBefore.size());
         List<Map<String, Object>> entitlementsBefore = jdbcTemplate.queryForList("""
                 SELECT fixture_id,player_id,member_id,quantity_at_ft FROM dividend_entitlement
                 WHERE fixture_id=? ORDER BY player_id,member_id
@@ -670,11 +721,14 @@ class ReplayMarketFlowIntegrationTest {
             if (lines.stream().anyMatch(line -> line.reason() == TransactionReason.DIVIDEND)) {
                 int writeNumber = dividendWrites.incrementAndGet();
                 if (writeNumber == 2 && failOnce.getAndSet(false)) {
-                    // 오류 전에 두 실제 지급과 원장 INSERT가 같은 트랜잭션 안에 존재했음을 확인한다.
-                    assertEquals(Map.of(firstMemberId, 8_200L, secondMemberId, 137_000L),
+                    // 오류 전에 두 실제 지급과 거래 기록 INSERT가 같은 트랜잭션 안에 존재했음을 확인한다.
+                    assertEquals(Map.of(firstMemberId, 10_600L, secondMemberId, 137_000L),
                             walletCashMap(entitlementRepository.findAll()));
                     assertEquals(ledgerRowsBefore + 4L, accountTransactionRepository.count());
                     assertEquals(2L, payoutRepository.count());
+                    assertEquals(2L, jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=? AND settled_at IS NOT NULL",
+                            Long.class, fixtureId));
                     throw new IllegalStateException("second player ledger failed after both payouts were written");
                 }
             }
@@ -687,7 +741,7 @@ class ReplayMarketFlowIntegrationTest {
         assertEquals(FixtureStatus.FINISHED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
         assertEquals(cashBefore, walletCashMap(entitlementRepository.findAll()));
         assertEquals(ledgerRowsBefore, accountTransactionRepository.count());
-        assertEquals(0L, payoutRepository.count());
+        assertEquals(payoutsBefore, payoutSnapshot(fixtureId));
         assertEquals(entitlementsBefore, jdbcTemplate.queryForList("""
                 SELECT fixture_id,player_id,member_id,quantity_at_ft FROM dividend_entitlement
                 WHERE fixture_id=? ORDER BY player_id,member_id
@@ -699,13 +753,15 @@ class ReplayMarketFlowIntegrationTest {
         assertEquals(cashBefore, walletCashMap(entitlementRepository.findAll()));
         clock.advance(Duration.ofSeconds(1));
         fixtureSettlementScheduler.tick();
-        // 첫 선수 S=1,200milli, D=2,000 → 2,400unit × FT3. 둘째 S=9,000, D=3,000 → 27,000unit × FT5.
-        Map<Long, Long> cashAfter = Map.of(firstMemberId, 8_200L, secondMemberId, 137_000L);
+        // 정정한 첫 선수 S=1,600milli, D=2,000 → 3,200unit × FT3. 둘째 S=9,000 → 27,000unit × FT5.
+        Map<Long, Long> cashAfter = Map.of(firstMemberId, 10_600L, secondMemberId, 137_000L);
         assertEquals(cashAfter, walletCashMap(entitlementRepository.findAll()));
         assertEquals(FixtureStatus.SETTLED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
         assertEquals(4, dividendWrites.get());
         assertEquals(2L, payoutRepository.count());
-        assertEquals(Map.of(firstPlayerId, 2_400L, secondPlayerId, 27_000L), payoutRepository.findAll().stream()
+        assertEquals(payoutsBefore.stream().map(row -> row.get("id")).toList(),
+                payoutSnapshot(fixtureId).stream().map(row -> row.get("id")).toList());
+        assertEquals(Map.of(firstPlayerId, 3_200L, secondPlayerId, 27_000L), payoutRepository.findAll().stream()
                 .collect(Collectors.toMap(DividendPayout::getPlayerId, DividendPayout::getPerShareAmount)));
         assertEquals(ledgerRowsBefore + 4L, accountTransactionRepository.count());
         assertEquals(0L, jdbcTemplate.queryForObject("SELECT SUM(cash_delta) FROM account_transaction", Long.class));
@@ -726,6 +782,371 @@ class ReplayMarketFlowIntegrationTest {
                 """, fixtureId));
     }
 
+    @Test
+    @DisplayName("수기 FT 가계산은 지급하지 않고 정정 후에도 같은 ID와 FT 10주로 정산한다")
+    void manualCorrectionRefreshesProvisionalAmountAndPreservesFullTimeQuantity() {
+        long fixtureId = prepareDividendFixture(true, true, true);
+        eventIngestService.onFullTime(fixtureId);
+        DividendPayout initial = requirePayout(fixtureId, DIVIDEND_PLAYER_ID);
+        assertEquals(1_000L, initial.getStatScoreMilli());
+        assertEquals(100L, initial.getPerShareAmount());
+        assertNull(initial.getSettledAt());
+        assertEquals(1_000L, dividendWalletBalance());
+        assertEquals(0L, accountTransactionRepository.count());
+        assertEquals(10L, entitlementRepository.findByFixtureIdAndPlayerId(
+                fixtureId, DIVIDEND_PLAYER_ID).getFirst().getQuantityAtFt());
+        assertStoredPreview(fixtureId, 1_000L, 100L, FixtureStatus.FINISHED, null);
+
+        // FT 이후 수량은 줄여도 정정은 금액만 바꾸어야 한다.
+        jdbcTemplate.update("UPDATE holding SET quantity=2,locked_quantity=0 WHERE member_id=? AND player_id=?",
+                DIVIDEND_MEMBER_ID, DIVIDEND_PLAYER_ID);
+        submitManualStats(fixtureId, 90, 6_600);
+        DividendPayout corrected = requirePayout(fixtureId, DIVIDEND_PLAYER_ID);
+        assertEquals(initial.getId(), corrected.getId());
+        assertEquals(1_200L, corrected.getStatScoreMilli());
+        assertEquals(120L, corrected.getPerShareAmount());
+        assertNull(corrected.getSettledAt());
+        assertEquals(1_000L, dividendWalletBalance());
+        assertEquals(0L, accountTransactionRepository.count());
+
+        clock.advance(GRACE_WINDOW);
+        fixtureSettlementScheduler.tick();
+        DividendPayout completed = requirePayout(fixtureId, DIVIDEND_PLAYER_ID);
+        assertEquals(initial.getId(), completed.getId());
+        assertEquals(clock.instant(), completed.getSettledAt());
+        assertEquals(2_200L, dividendWalletBalance());
+        assertEquals(2L, accountTransactionRepository.count());
+        assertEquals(0L, jdbcTemplate.queryForObject(
+                "SELECT SUM(cash_delta) FROM account_transaction WHERE ref_id=?", Long.class, completed.getId()));
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT COUNT(DISTINCT group_id) FROM account_transaction WHERE ref_id=?", Long.class, completed.getId()));
+        assertStoredPreview(fixtureId, 1_200L, 120L, FixtureStatus.SETTLED, clock.instant());
+
+        // 지급 이후 수기 입력은 완료된 배당을 다시 미지급으로 만들지 않는다.
+        List<Map<String, Object>> completedSnapshot = payoutSnapshot(fixtureId);
+        submitManualStats(fixtureId, 90, 7_500);
+        fixtureSettlementService.settleFixture(fixtureId);
+        assertEquals(completedSnapshot, payoutSnapshot(fixtureId));
+        assertEquals(2_200L, dividendWalletBalance());
+        assertEquals(2L, accountTransactionRepository.count());
+    }
+
+    @ParameterizedTest(name = "missingStats={0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("FT 자료 결측은 가짜 0원으로 저장하지 않고 스탯·odds 보완 시 같은 수량으로 가계산한다")
+    void missingInputsCreateProvisionalOnlyAfterStatsOrOddsAreFilled(boolean missingStats) {
+        long fixtureId = prepareDividendFixture(!missingStats, missingStats, true);
+        eventIngestService.onFullTime(fixtureId);
+        assertTrue(payoutRepository.findByFixtureIdAndPlayerId(fixtureId, DIVIDEND_PLAYER_ID).isEmpty());
+        assertEquals(10L, entitlementRepository.findByFixtureIdAndPlayerId(
+                fixtureId, DIVIDEND_PLAYER_ID).getFirst().getQuantityAtFt());
+        assertEquals(1_000L, dividendWalletBalance());
+        assertEquals(0L, accountTransactionRepository.count());
+
+        fixtureSettlementService.holdSettlement(fixtureId);
+        assertStoredPreview(fixtureId, null, null, FixtureStatus.SETTLEMENT_HELD, null);
+        jdbcTemplate.update("UPDATE holding SET quantity=1,locked_quantity=0 WHERE member_id=? AND player_id=?",
+                DIVIDEND_MEMBER_ID, DIVIDEND_PLAYER_ID);
+        if (missingStats) {
+            submitManualStats(fixtureId, 90, 6_500);
+        } else {
+            // 세 odds가 모두 3.0이면 r=4/9, w=1.000이다.
+            fixtureSaveService.snapshotOddsAndRestoreVoid(
+                    fixtureId, new OddsQuote(3_000L, 3_000L, 3_000L), "MANUAL");
+        }
+        DividendPayout filled = requirePayout(fixtureId, DIVIDEND_PLAYER_ID);
+        assertEquals(1_000L, filled.getStatScoreMilli());
+        assertEquals(100L, filled.getPerShareAmount());
+        assertNull(filled.getSettledAt());
+        assertEquals(FixtureStatus.SETTLEMENT_HELD,
+                fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+        assertEquals(10L, entitlementRepository.findByFixtureIdAndPlayerId(
+                fixtureId, DIVIDEND_PLAYER_ID).getFirst().getQuantityAtFt());
+        assertEquals(1_000L, dividendWalletBalance());
+        assertEquals(0L, accountTransactionRepository.count());
+        assertStoredPreview(fixtureId, 1_000L, 100L, FixtureStatus.SETTLEMENT_HELD, null);
+    }
+
+    @ParameterizedTest(name = "oddsAvailableAtFt={0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("FT 보유자 0명은 기존 명단 보완과 늦은 odds 이후에도 후발 매수자를 지급 대상으로 넣지 않는다")
+    void existingRosterWithNoFullTimeHoldersNeverCapturesLaterBuyers(boolean oddsAvailableAtFt) {
+        long fixtureId = prepareDividendFixture(true, oddsAvailableAtFt, false);
+        eventIngestService.onFullTime(fixtureId);
+        assertTrue(entitlementRepository.findByFixtureIdAndPlayerId(
+                fixtureId, DIVIDEND_PLAYER_ID).isEmpty());
+        jdbcTemplate.update("""
+                INSERT INTO holding(member_id,player_id,quantity,locked_quantity,total_cost,version)
+                VALUES (?,?,2,0,0,0)
+                """, DIVIDEND_MEMBER_ID, DIVIDEND_PLAYER_ID);
+        eventIngestService.onFullTime(fixtureId);
+        fixtureSettlementService.supplementPlayer(fixtureId, DIVIDEND_PLAYER_ID, MatchSide.HOME);
+        assertTrue(entitlementRepository.findByFixtureIdAndPlayerId(
+                fixtureId, DIVIDEND_PLAYER_ID).isEmpty(), "빈 FT 수량은 미처리 수량이 아닙니다");
+        if (!oddsAvailableAtFt) {
+            fixtureSaveService.snapshotOddsAndRestoreVoid(
+                    fixtureId, new OddsQuote(3_000L, 3_000L, 3_000L), "MANUAL");
+        }
+        DividendPayout pending = requirePayout(fixtureId, DIVIDEND_PLAYER_ID);
+        assertNull(pending.getSettledAt());
+        clock.advance(GRACE_WINDOW);
+        fixtureSettlementScheduler.tick();
+        assertEquals(pending.getId(), requirePayout(fixtureId, DIVIDEND_PLAYER_ID).getId());
+        assertNotNull(requirePayout(fixtureId, DIVIDEND_PLAYER_ID).getSettledAt());
+        assertEquals(1_000L, dividendWalletBalance());
+        assertEquals(0L, accountTransactionRepository.count());
+    }
+
+    @Test
+    @DisplayName("실제 결장 0원 가계산은 같은 행을 완료하며 입금·0원 거래 기록을 생성하지 않는다")
+    void zeroProvisionalDividendCompletesWithoutMoneyMovement() {
+        long fixtureId = prepareDividendFixture(true, true, true);
+        submitManualStats(fixtureId, 0, 6_500);
+        eventIngestService.onFullTime(fixtureId);
+        DividendPayout pending = requirePayout(fixtureId, DIVIDEND_PLAYER_ID);
+        assertEquals(0L, pending.getStatScoreMilli());
+        assertEquals(0L, pending.getPerShareAmount());
+        assertNull(pending.getSettledAt());
+        clock.advance(GRACE_WINDOW);
+        fixtureSettlementScheduler.tick();
+        DividendPayout completed = requirePayout(fixtureId, DIVIDEND_PLAYER_ID);
+        assertEquals(pending.getId(), completed.getId());
+        assertEquals(0L, completed.getPerShareAmount());
+        assertEquals(clock.instant(), completed.getSettledAt());
+        assertEquals(FixtureStatus.SETTLED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+        assertEquals(1_000L, dividendWalletBalance());
+        assertEquals(0L, accountTransactionRepository.count());
+        fixtureSettlementService.settleFixture(fixtureId);
+        assertEquals(0L, accountTransactionRepository.count());
+    }
+
+    @ParameterizedTest(name = "canceled={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("정산 대상 조회 뒤 보류·취소가 커밋되면 기존 대상 목록으로도 지급할 수 없다")
+    void staleSettlementCandidateCannotPayHeldOrCanceledFixture(boolean canceled) {
+        long fixtureId = prepareDividendFixture(true, true, true);
+        eventIngestService.onFullTime(fixtureId);
+        requirePayout(fixtureId, DIVIDEND_PLAYER_ID);
+        clock.advance(GRACE_WINDOW);
+        List<Long> candidates = fixtureSettlementService.findDueFixtureIds();
+        assertTrue(candidates.contains(fixtureId));
+        List<Map<String, Object>> before = payoutSnapshot(fixtureId);
+        fixtureSettlementService.holdSettlement(fixtureId);
+        if (canceled) {
+            fixtureSettlementService.cancelSettlement(fixtureId);
+            assertThrows(com.dfkef.footballstock.global.error.BusinessException.class,
+                    () -> fixtureSettlementService.releaseSettlementHold(fixtureId));
+            assertThrows(com.dfkef.footballstock.global.error.BusinessException.class,
+                    () -> fixtureSettlementService.supplementPlayer(fixtureId, DIVIDEND_PLAYER_ID, MatchSide.HOME));
+        }
+        candidates.forEach(fixtureSettlementService::settleFixture);
+        submitManualStats(fixtureId, 90, 6_600);
+        if (canceled) {
+            assertEquals(before, payoutSnapshot(fixtureId));
+            assertEquals(FixtureStatus.SETTLEMENT_CANCELED,
+                    fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+            assertStoredPreview(fixtureId, 1_000L, 100L, FixtureStatus.SETTLEMENT_CANCELED, null);
+        } else {
+            assertEquals(120L, requirePayout(fixtureId, DIVIDEND_PLAYER_ID).getPerShareAmount());
+            assertEquals(FixtureStatus.SETTLEMENT_HELD,
+                    fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+            fixtureSettlementService.releaseSettlementHold(fixtureId);
+            fixtureSettlementScheduler.tick();
+            assertEquals(2_200L, dividendWalletBalance());
+            assertNotNull(requirePayout(fixtureId, DIVIDEND_PLAYER_ID).getSettledAt());
+            assertThrows(com.dfkef.footballstock.global.error.BusinessException.class,
+                    () -> fixtureSettlementService.cancelSettlement(fixtureId));
+            return;
+        }
+        assertEquals(10L, entitlementRepository.findByFixtureIdAndPlayerId(
+                fixtureId, DIVIDEND_PLAYER_ID).getFirst().getQuantityAtFt());
+        assertEquals(1_000L, dividendWalletBalance());
+        assertEquals(0L, accountTransactionRepository.count());
+    }
+
+    @Test
+    @DisplayName("FT의 실제 수량·가계산 저장 뒤 실패하면 상태와 두 스냅샷을 함께 롤백하고 재시도한다")
+    void fullTimeFailureRollsBackProvisionalEntitlementsAndFixtureState() {
+        long fixtureId = prepareDividendFixture(true, true, true);
+        var snapshotsWritten = new java.util.concurrent.atomic.AtomicBoolean();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            // count 쿼리는 실제 JPA 쓰기를 flush하여 실패 직전 저장 여부를 확인한다.
+            long entitlementRows = entitlementRepository.count();
+            long payoutRows = payoutRepository.count();
+            snapshotsWritten.set(entitlementRows == 1L && payoutRows == 1L);
+            throw new IllegalStateException("FT failed after snapshot writes");
+        }).when(notificationService).createNotification(org.mockito.ArgumentMatchers.any());
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> eventIngestService.onFullTime(fixtureId));
+        assertEquals("FT failed after snapshot writes", failure.getMessage());
+        assertEquals(FixtureStatus.LIVE, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+        assertNull(fixtureRepository.findById(fixtureId).orElseThrow().getFinishedAt());
+        assertEquals(0L, entitlementRepository.count());
+        assertEquals(0L, payoutRepository.count());
+        assertEquals(1_000L, dividendWalletBalance());
+        assertEquals(0L, accountTransactionRepository.count());
+        assertTrue(snapshotsWritten.get(), "오류 주입 전에 실제 수량과 가계산이 모두 저장되어야 합니다");
+
+        org.mockito.Mockito.doNothing().when(notificationService).createNotification(org.mockito.ArgumentMatchers.any());
+        eventIngestService.onFullTime(fixtureId);
+        assertNull(requirePayout(fixtureId, DIVIDEND_PLAYER_ID).getSettledAt());
+        assertEquals(1L, entitlementRepository.count());
+        org.mockito.Mockito.verify(notificationService, org.mockito.Mockito.never())
+                .createNotification(org.mockito.ArgumentMatchers.argThat(
+                        data -> data.type() == com.dfkef.footballstock.user.domain.NotificationType.DIVIDEND_PAID));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"MANUAL_FIRST", "SETTLEMENT_FIRST", "SETTLEMENT_TWICE"})
+    @DisplayName("수기 정정·정산과 중복 정산은 경기 잠금으로 직렬화되어 완료 시각을 되돌리지 않고 한 번 지급한다")
+    void manualCorrectionAndSettlementAreSerializedWithoutReopeningPayout(String order) throws Exception {
+        long fixtureId = prepareDividendFixture(true, true, true);
+        eventIngestService.onFullTime(fixtureId);
+        long provisionalId = requirePayout(fixtureId, DIVIDEND_PLAYER_ID).getId();
+        clock.advance(GRACE_WINDOW);
+        var firstOwnsFixture = new java.util.concurrent.CountDownLatch(1);
+        var secondAttemptsFixture = new java.util.concurrent.CountDownLatch(1);
+        var secondLockReturned = new java.util.concurrent.CountDownLatch(1);
+        var releaseFirst = new java.util.concurrent.CountDownLatch(1);
+        // Spring Data 인터페이스 spy는 추상 메서드 callRealMethod 대신 기존 실제 저장소 위임을 사용한다.
+        org.mockito.stubbing.Answer<?> repositoryDelegate = org.mockito.Mockito.mockingDetails(fixtureRepository)
+                .getMockCreationSettings().getDefaultAnswer();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            String actor = Thread.currentThread().getName();
+            if ("dividend-first".equals(actor)) {
+                Object lockedFixture = repositoryDelegate.answer(invocation);
+                firstOwnsFixture.countDown();
+                assertTrue(releaseFirst.await(10, java.util.concurrent.TimeUnit.SECONDS), "첫 경기 잠금 해제 신호");
+                return lockedFixture;
+            }
+            if ("dividend-second".equals(actor)) {
+                secondAttemptsFixture.countDown();
+                Object lockedFixture = repositoryDelegate.answer(invocation);
+                secondLockReturned.countDown();
+                return lockedFixture;
+            }
+            return repositoryDelegate.answer(invocation);
+        }).when(fixtureRepository).findWithLockById(fixtureId);
+        Runnable settle = () -> fixtureSettlementService.settleFixture(fixtureId);
+        Runnable correct = () -> submitManualStats(fixtureId, 90, 6_600);
+        Runnable firstAction = "MANUAL_FIRST".equals(order) ? correct : settle;
+        Runnable secondAction = "MANUAL_FIRST".equals(order) || "SETTLEMENT_TWICE".equals(order) ? settle : correct;
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> {
+                Thread.currentThread().setName("dividend-first");
+                firstAction.run();
+            });
+            boolean firstLockedFixture = firstOwnsFixture.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            if (!firstLockedFixture && first.isDone()) {
+                // 잠금 신호 전 작업이 실패했으면 Future의 실제 원인을 숨기지 않는다.
+                first.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            assertTrue(firstLockedFixture,
+                    "첫 작업은 스탯·배당을 읽기 전에 경기 잠금을 확보해야 합니다");
+            var second = executor.submit(() -> {
+                Thread.currentThread().setName("dividend-second");
+                secondAction.run();
+            });
+            assertTrue(secondAttemptsFixture.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                    "두 번째 작업도 공통 경기 잠금을 거쳐야 합니다");
+            assertFalse(secondLockReturned.await(1, java.util.concurrent.TimeUnit.SECONDS),
+                    "첫 트랜잭션이 열린 동안 두 번째 실제 잠금 조회는 반환될 수 없습니다");
+            releaseFirst.countDown();
+            first.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            second.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            releaseFirst.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        DividendPayout completed = requirePayout(fixtureId, DIVIDEND_PLAYER_ID);
+        long expectedAmount = "MANUAL_FIRST".equals(order) ? 120L : 100L;
+        assertEquals(provisionalId, completed.getId());
+        assertEquals(expectedAmount * 10L, completed.getStatScoreMilli());
+        assertEquals(expectedAmount, completed.getPerShareAmount());
+        assertEquals(0L, secondLockReturned.getCount());
+        assertEquals(clock.instant(), completed.getSettledAt());
+        assertEquals(FixtureStatus.SETTLED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
+        assertEquals(1_000L + expectedAmount * 10L, dividendWalletBalance());
+        assertEquals(2L, accountTransactionRepository.count());
+        assertEquals(0L, jdbcTemplate.queryForObject("SELECT SUM(cash_delta) FROM account_transaction", Long.class));
+        if (!"SETTLEMENT_TWICE".equals(order)) {
+            assertEquals(6_600, playerMatchStatRepository.findByFixtureIdAndPlayerId(
+                    fixtureId, DIVIDEND_PLAYER_ID).orElseThrow().getRatingMilli());
+        }
+        List<Map<String, Object>> completedSnapshot = payoutSnapshot(fixtureId);
+        fixtureSettlementService.settleFixture(fixtureId);
+        assertEquals(completedSnapshot, payoutSnapshot(fixtureId));
+        assertEquals(1_000L + expectedAmount * 10L, dividendWalletBalance());
+        assertEquals(2L, accountTransactionRepository.count());
+    }
+
+    private void assertStoredPreview(long fixtureId, Long score, Long amount,
+                                     FixtureStatus status, Instant settledAt) {
+        org.mockito.Mockito.clearInvocations(statScoreCalculator);
+        List<Map<String, Object>> before = payoutSnapshot(fixtureId);
+        long cashBefore = dividendWalletBalance();
+        long recordsBefore = accountTransactionRepository.count();
+        for (int read = 0; read < 2; read++) {
+            var preview = dividendService.getFixtureDividends(fixtureId).getFirst();
+            assertEquals(DIVIDEND_PLAYER_ID, preview.playerId());
+            assertEquals(score, preview.statScoreMilli());
+            assertEquals(amount, preview.perShareAmountUnit());
+            assertEquals(status, preview.fixtureStatus());
+            assertEquals(settledAt, preview.settledAt());
+        }
+        org.mockito.Mockito.verify(statScoreCalculator, org.mockito.Mockito.never())
+                .calculateMilli(org.mockito.ArgumentMatchers.any());
+        assertEquals(before, payoutSnapshot(fixtureId));
+        assertEquals(cashBefore, dividendWalletBalance());
+        assertEquals(recordsBefore, accountTransactionRepository.count());
+    }
+
+    private long prepareDividendFixture(boolean statsAvailable, boolean oddsAvailable, boolean holderAtFt) {
+        insertDividendPlayer(DIVIDEND_PLAYER_ID, 50L, 100L);
+        jdbcTemplate.update("""
+                INSERT INTO member(id,email,password_hash,nickname,role,created_at)
+                VALUES (?,'dividend-qa@test.local','hash','dividend-qa','USER',?)
+                """, DIVIDEND_MEMBER_ID, Timestamp.from(BASE_TIME));
+        jdbcTemplate.update("INSERT INTO wallet(member_id,balance,locked_balance,version) VALUES (?,1000,0,0)",
+                DIVIDEND_MEMBER_ID);
+        if (holderAtFt) {
+            jdbcTemplate.update("""
+                    INSERT INTO holding(member_id,player_id,quantity,locked_quantity,total_cost,version)
+                    VALUES (?,?,7,3,0,0)
+                    """, DIVIDEND_MEMBER_ID, DIVIDEND_PLAYER_ID);
+        }
+        Fixture fixture = Fixture.builder().provider("MANUAL").externalFixtureId("dividend-qa")
+                .competition("Premier League").homeTeam("Home").awayTeam("Away")
+                .homeExternalTeamId(50L).awayExternalTeamId(42L)
+                .kickoffAt(BASE_TIME.minusSeconds(5_400)).status(FixtureStatus.LIVE).build();
+        if (oddsAvailable) {
+            fixture.snapshotOdds(3_000L, 3_000L, 3_000L, 1_000L, 1_000L,
+                    "MANUAL", BASE_TIME.minusSeconds(5_401));
+        }
+        fixtureRepository.saveAndFlush(fixture);
+        long fixtureId = fixture.getId();
+        fixtureRosterService.register(fixtureId,
+                List.of(new RosterEntry(DIVIDEND_PLAYER_ID, 50L, MatchSide.HOME)));
+        if (statsAvailable) {
+            submitManualStats(fixtureId, 90, 6_500);
+        }
+        return fixtureId;
+    }
+
+    private void submitManualStats(long fixtureId, int minutes, int ratingMilli) {
+        manualMatchStatProvider.submitStats(fixtureId, new ManualStatSnapshot(
+                "qa|" + fixtureId + "|" + minutes + "|" + ratingMilli,
+                List.of(new StatLine(DIVIDEND_PLAYER_ID, 50L,
+                        minutes, 0, 0, ratingMilli, 0, MatchSide.HOME))));
+    }
+
+    private long dividendWalletBalance() {
+        return jdbcTemplate.queryForObject("SELECT balance+locked_balance FROM wallet WHERE member_id=?",
+                Long.class, DIVIDEND_MEMBER_ID);
+    }
+
     private void insertDividendPlayer(long playerId, long externalTeamId, long dividendUnit) {
         jdbcTemplate.update("""
                 INSERT INTO player(id,external_player_id,external_team_id,name,team,position,market_value_eur_k,
@@ -733,6 +1154,19 @@ class ReplayMarketFlowIntegrationTest {
                 VALUES (?,?,?,?,'team','FW',100000,6000,100,10000,?,'OFF','LISTED',?)
                 """, playerId, playerId, externalTeamId, "dividend-player-" + playerId, dividendUnit,
                 Timestamp.from(BASE_TIME.minusSeconds(86_400)));
+    }
+
+    private DividendPayout requirePayout(long fixtureId, long playerId) {
+        return payoutRepository.findByFixtureIdAndPlayerId(fixtureId, playerId)
+                .orElseThrow(() -> new AssertionError("FT 가계산 행이 없습니다: fixtureId="
+                        + fixtureId + ", playerId=" + playerId));
+    }
+
+    private List<Map<String, Object>> payoutSnapshot(long fixtureId) {
+        return jdbcTemplate.queryForList("""
+                SELECT id, player_id, stat_score_milli, per_share_amount, settled_at
+                FROM dividend_payout WHERE fixture_id=? ORDER BY player_id
+                """, fixtureId);
     }
 
     /** 재생을 목표 경기 분까지 진행시켜 그 시점까지의 평점·이벤트 큐를 비운다. */
@@ -881,7 +1315,22 @@ class ReplayMarketFlowIntegrationTest {
                 "member",
                 "market_config",
                 "replay_fixture_file"
-        ).forEach(table -> jdbcTemplate.execute("DELETE FROM " + table));
+        ).forEach(table -> {
+            if ("player_match_event".equals(table)) {
+                // 정정 이벤트의 자기참조 FK를 지켜, 후속 이벤트부터 원본 방향으로 지운다.
+                int removed;
+                do {
+                    removed = jdbcTemplate.update("""
+                            DELETE current_event FROM player_match_event AS current_event
+                            LEFT JOIN player_match_event AS successor
+                                ON successor.supersedes_event_id=current_event.id
+                            WHERE successor.id IS NULL
+                            """);
+                } while (removed > 0);
+            } else {
+                jdbcTemplate.execute("DELETE FROM " + table);
+            }
+        });
     }
 
     /** 테스트가 직접 미는 시계 — 재생 경과 시간과 정정 유예를 초 단위로 재현한다 (D31). */

@@ -40,7 +40,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * 종료 처리와 실제 지급 사이의 정정 유예를 관리하고 배당을 확정한다 (D23).
  * <p>
- * {@link EventIngestService#onFullTime(long)}은 FT 수신 시점의 보유량만 확정한다.
+ * {@link EventIngestService#onFullTime(long)}은 FT 보유량과 계산 가능한 가계산을 함께 저장한다.
  * 이 서비스는 {@code settlement_grace_minutes}가 지난 {@code FINISHED} 경기를 찾아,
  * 정산 직전 마지막 확인({@link #finalCheck})으로 덮은 선수 스탯으로 지급한 뒤 {@code SETTLED}로 닫는다.
  * 마지막 확인은 API-Football 경기만 하며, 수기·리플레이 경기는 DB에 있는 스탯 그대로 지급한다.
@@ -243,8 +243,8 @@ public class FixtureSettlementService {
     /**
      * 종료 경기에서 빠진 선수 한 명만 명단과 배당 처리에 보완한다.
      * <p>
-     * 이미 지급 기록이 있으면 아무것도 바꾸지 않는다. 지급 전이라면 누락된 명단을
-     * 추가하고 기존 저장 스탯을 확인한 뒤, 기존 배당 대상 수량이 없을 때만 준비한다.
+     * 완료 시각이 있는 지급 결과는 유지한다. 저장 스탯을 확인한 뒤 새 명단 선수만 수량을 준비한다.
+     * 기존 명단의 빈 수량도 FT 보유자 0명으로 보존하고 가계산만 갱신한다.
      * {@code FINISHED}와 {@code SETTLEMENT_HELD}는 이후 기존 경기 정산을 기다리고,
      * {@code SETTLED}는 이 선수만 즉시 지급한다.
      * <p>
@@ -273,6 +273,8 @@ public class FixtureSettlementService {
             2단계: 이미 지급된 선수는 명단·스탯·지급 결과를 그대로 둔다
          */
         if (dividendService.isPlayerSettled(fixtureId, playerId)) {
+            log.info("Fixture player supplement skipped: already settled. fixtureId={}, playerId={}",
+                    fixtureId, playerId);
             return;
         }
         if (teamSide == null) {
@@ -286,7 +288,8 @@ public class FixtureSettlementService {
             3단계: 명단에 없을 때만 관리자가 지정한 홈·원정으로 선수 한 명을 추가한다
          */
         FixtureListedPlayerId listedPlayerId = new FixtureListedPlayerId(fixtureId, playerId);
-        if (!fixtureListedPlayerRepository.existsById(listedPlayerId)) {
+        boolean addedToRoster = !fixtureListedPlayerRepository.existsById(listedPlayerId);
+        if (addedToRoster) {
             long externalTeamId = resolveExternalTeamId(fixture, teamSide);
 
             fixtureListedPlayerRepository.save(FixtureListedPlayer.builder()
@@ -306,15 +309,23 @@ public class FixtureSettlementService {
         }
 
         /*
-            5단계: 기존 지급 대상 수량을 보존하면서 누락된 경우에만 준비한다
+            5단계: 새 명단 선수만 수량을 준비한다. 기존 명단의 빈 수량도 FT 보유자 0명으로 보존한다
          */
-        dividendService.onFullTime(fixtureId, playerId);
+        log.info("Fixture player supplement prepared. fixtureId={}, playerId={}, teamSide={}, addedToRoster={}, status={}",
+                fixtureId, playerId, teamSide, addedToRoster, fixture.getStatus());
+        if (addedToRoster) {
+            dividendService.onFullTime(fixtureId, playerId);
+        } else {
+            dividendService.refreshProvisionalDividend(fixtureId, playerId);
+        }
 
         /*
             6단계: 이미 경기 정산이 끝났다면 보완한 선수 한 명만 지급한다
          */
         if (fixture.getStatus() == FixtureStatus.SETTLED) {
             Map<Long, Long> paidAmounts = dividendService.settle(fixtureId, playerId);
+            log.info("Fixture player supplement paid. fixtureId={}, playerId={}, recipientCount={}",
+                    fixtureId, playerId, paidAmounts.size());
             // 정산 완료 뒤 추가 지급은 남아 있는 경기 배당 알림에만 합산한다.
             for (Map.Entry<Long, Long> entry : paidAmounts.entrySet()) {
                 notificationService.supplementDividend(entry.getKey(), fixtureId, entry.getValue());
@@ -326,9 +337,8 @@ public class FixtureSettlementService {
      * 경기 하나의 배당을 확정하고 {@code SETTLED}로 닫는다.
      * <p>
      * 경기 단위 한 트랜잭션이다 — 선수 한 명이라도 실패하면 그 경기 전체가 롤백되고
-     * 상태가 {@code FINISHED}로 남아 다음 틱에 다시 시도된다. 이미 지급된 선수는
-     * {@code dividend_payout}의 {@code UNIQUE(fixture_id, player_id)}가 막으므로
-     * 재시도해도 이중 지급이 되지 않는다.
+     * 상태가 {@code FINISHED}로 남아 다음 틱에 다시 시도된다.
+     * UNIQUE는 결과 행 중복을 막고, 지급 중복은 경기 잠금 안의 완료 재확인과 지급 트랜잭션으로 막는다.
      * <p>
      * <b>호출하는 곳</b> — {@code FixtureSettlementScheduler.tick}({@code finalCheck}를 통과한 경기만).
      *

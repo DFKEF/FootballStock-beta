@@ -37,8 +37,14 @@ public record StatLine(
         int redCards,
         MatchSide teamSide
 ) {
-    /** 봇 평점 판단에서는 미출전 0점만 제외한다. 스탯 원본과 경기·팀 정보는 그대로 유지한다. */
+    /**
+     * 봇 평점 판단에서는 미출전 0점만 제외한다. 스탯 원본과 경기·팀 정보는 그대로 유지한다.
+     * <p>예: 0분·평점 0이면 null, 0분·평점 null이면 null, 30분·평점 6.8이면 6800.
+     * <p><b>호출하는 곳</b>: {@code LiveEventPollingScheduler}(라이브 수집), {@code ManualMatchStatProvider}, {@code ReplayProvider}.
+     */
     public Integer ratingMilliForBot() {
-        return minutes == 0 && Integer.valueOf(0).equals(ratingMilli) ? null : ratingMilli;
+        return minutes == 0 && Integer.valueOf(0).equals(ratingMilli)
+                ? null
+                : ratingMilli;
     }
 }

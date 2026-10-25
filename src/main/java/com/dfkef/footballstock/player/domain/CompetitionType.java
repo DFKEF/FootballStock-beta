@@ -10,7 +10,7 @@ package com.dfkef.footballstock.player.domain;
  * <ul>
  *   <li>{@link #DOMESTIC_LEAGUE} — 해당 API-Football {@code league.id}의 multiplier 사용
  *   <li>국내 컵 3종 — 같은 팀·시즌의 국내 리그 multiplier <b>×</b> 대회 factor
- *   <li>UEFA 대회 3종, 비UEFA 대륙 대항전 5종, FIFA 클럽월드컵 — 리그 강도를 무시하고
+ *   <li>UEFA 대회 4종, 비UEFA 대륙 대항전 5종, FIFA 클럽월드컵 — 리그 강도를 무시하고
  *       대회 factor <b>만</b> 사용 (챔스는 어느 나라 팀이 나오든 챔스라는 판단, D41)
  * </ul>
  * 잉글랜드 매핑: {@code DOMESTIC_SUPER_CUP} = Community Shield,
@@ -35,6 +35,9 @@ public enum CompetitionType {
 
     /** UEFA 챔피언스리그 (MVP 초기 factor 1.10). */
     UEFA_CHAMPIONS_LEAGUE,
+
+    /** UEFA 슈퍼컵 (MVP 초기 factor 1.00). 국내 리그 강도를 곱하지 않는다. */
+    UEFA_SUPER_CUP,
 
     /** UEFA 유로파리그 (MVP 초기 factor 0.95). */
     UEFA_EUROPA_LEAGUE,

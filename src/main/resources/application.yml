@@ -47,6 +47,16 @@ file:
     type: ${FILE_STORAGE_TYPE:GCS}
     local-directory: ${FILE_STORAGE_DIRECTORY:./uploads}
     bucket: ${FILE_STORAGE_BUCKET:footballstock_bucket}
+    aws:
+      region: ${FILE_STORAGE_AWS_REGION:}
+    azure:
+      endpoint: ${FILE_STORAGE_AZURE_ENDPOINT:}
+      container: ${FILE_STORAGE_AZURE_CONTAINER:}
+    oracle:
+      namespace: ${FILE_STORAGE_ORACLE_NAMESPACE:}
+      region: ${FILE_STORAGE_ORACLE_REGION:}
+      config-file: ${FILE_STORAGE_ORACLE_CONFIG_FILE:}
+      profile: ${FILE_STORAGE_ORACLE_PROFILE:DEFAULT}
   profile-image:
     public-base-url: ${PROFILE_IMAGE_PUBLIC_BASE_URL:http://localhost:8080}
   config-file: /file/config

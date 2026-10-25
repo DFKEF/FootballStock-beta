@@ -150,9 +150,14 @@ public class AdminPlayerController {
         listingService.changeCurrentClub(id, externalTeamId, apiFootballListingDataProvider);
     }
 
-    /** 저장 없이 상장 계산과 항목별 검사를 미리 확인한다. */
+    /**
+     * 저장 없이 상장 계산과 항목별 검사를 확인한다.
+     * {@code statReviews}의 원본과 처리 상태를 표시하고, 선택한 항목의 {@code statDecisions}로 다시 요청한다.
+     */
     @PostMapping("/list-player/preview")
-    @Operation(summary = "선수 상장 미리보기", description = "E[S]₀·D와 시즌별 검사 결과를 저장 없이 반환합니다.")
+    @Operation(summary = "선수 상장 미리보기", description = "E[S]₀·D와 시즌별 검사·statReviews를 저장 없이 반환합니다. "
+            + "미결정 평점은 valid=false, 최종 계산값 null입니다. statDecisions의 "
+            + "USE_NEUTRAL_RATING(6500 적용) 또는 EXCLUDE 선택을 같은 요청에 담아 재검사합니다.")
     public AdminPlayerResponse.ListingPreview previewListing(@Valid @RequestBody ListingRequest request) {
         return listingService.previewListing(
                 request, apiFootballPlayerStatsProvider, apiFootballListingDataProvider);
@@ -162,10 +167,12 @@ public class AdminPlayerController {
      * 선수를 신규 상장한다.
      *
      * @param request API-Football 선수 ID·표시 정보·몸값
-     * @return 생성된 선수 ID와 실제 계산에서 제외한 미분류 대회 경고
+     * @return 생성된 선수 ID, 미분류 대회 경고와 원본 통계의 검토·처리 결과
      */
     @PostMapping("/list-player")
-    @Operation(summary = "선수 상장", description = "관리자가 확인한 선수 정보로 신규 종목을 상장합니다.")
+    @Operation(summary = "선수 상장", description = "현재 자료로 statDecisions를 재검증해 상장합니다. "
+            + "평점 선택이 필요하면 LISTING_REVIEW_REQUIRED(422), 잘못된 선택은 "
+            + "INVALID_LISTING_STAT_DECISION(400), 계산 자료 부족은 LISTING_DATA_INSUFFICIENT(422)를 반환합니다.")
     @ResponseStatus(HttpStatus.CREATED)
     public AdminPlayerResponse.ListingResult listPlayer(@Valid @RequestBody ListingRequest request) {
         return listingService.listPlayer(
@@ -178,12 +185,13 @@ public class AdminPlayerController {
      *
      * @param request 선수 기본 정보와 상장 계산에 필요한 과거 데이터
      * @param teamSeasonFixturesCsv 팀·시즌별 경기 목록 CSV
-     * @return 생성된 선수 ID와 실제 계산에서 제외한 미분류 대회 경고
+     * @return 생성된 선수 ID, 미분류 대회 경고와 원본 통계의 검토·처리 결과
      */
     @PostMapping(value = "/list-player/manual", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(
             summary = "수동 선수 상장",
-            description = "선수·시즌·팀 데이터 JSON과 팀·시즌 경기 CSV로 외부 API 없이 종목을 상장합니다.")
+            description = "선수·시즌·팀 데이터 JSON과 팀·시즌 경기 CSV로 외부 API 없이 상장합니다. "
+                    + "request.listingRequest.statDecisions에 평점 선택을 전달하며 일반 상장과 같은 검토 정책을 적용합니다.")
     @ResponseStatus(HttpStatus.CREATED)
     public AdminPlayerResponse.ListingResult listPlayerByManual(
             @Valid @RequestPart("request") ManualListingRequest request,

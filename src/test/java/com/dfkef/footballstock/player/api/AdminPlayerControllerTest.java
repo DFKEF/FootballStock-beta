@@ -1,6 +1,7 @@
 package com.dfkef.footballstock.player.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -15,7 +16,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.dfkef.footballstock.economy.service.AccountTransactionService;
+import com.dfkef.footballstock.global.auth.JwtAuthFilter;
+import com.dfkef.footballstock.global.auth.JwtTokenProvider;
+import com.dfkef.footballstock.global.config.SecurityConfig;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
+import com.dfkef.footballstock.global.error.GlobalExceptionHandler;
 import com.dfkef.footballstock.market.service.MarketQueryService;
+import com.dfkef.footballstock.player.domain.ListingStatAction;
+import com.dfkef.footballstock.player.domain.ListingStatReviewReason;
+import com.dfkef.footballstock.player.domain.ListingStatReviewResolution;
 import com.dfkef.footballstock.player.dto.AdminPlayerResponse;
 import com.dfkef.footballstock.player.dto.ListingRequest;
 import com.dfkef.footballstock.player.dto.ManualListingRequest;
@@ -30,21 +40,252 @@ import com.dfkef.footballstock.player.service.LeagueCatalogImporter.LeagueImport
 import com.dfkef.footballstock.player.service.ListingService;
 import com.dfkef.footballstock.player.service.ManualListingService;
 import com.dfkef.footballstock.player.service.PlayerService;
+import com.dfkef.footballstock.user.domain.Member;
+import com.dfkef.footballstock.user.domain.Role;
+import com.dfkef.footballstock.user.repository.MemberRepository;
+import jakarta.servlet.Filter;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.web.multipart.MultipartFile;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.mock.web.MockServletContext;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import org.springframework.http.MediaType;
 
-/** {@link AdminPlayerController}의 운영 임포트 진입점 위임을 검증한다. */
+/** {@link AdminPlayerController}의 요청 바인딩·응답·오류·보안 계약과 운영 임포트 위임을 검증한다. */
 class AdminPlayerControllerTest {
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"statDecisions\":null", ",\"statDecisions\":[]"})
+    void allListingEndpointsAcceptLegacyJsonWithoutDecisions(String decisionsJson) throws Exception {
+        // 기존 JSON 요청이 세 진입점에서 같은 빈 선택 목록으로 바인딩되는지 확인한다.
+        stubListingResponses(listingService, manualListingService, List.of());
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        String request = listingJson(decisionsJson);
+        for (String endpoint : List.of("", "/preview", "/manual")) {
+            mvc.perform(listingHttpRequest(endpoint, request))
+                    .andExpect(status().is(endpoint.equals("/preview") ? 200 : 201))
+                    .andExpect(jsonPath("$.statReviews").isArray())
+                    .andExpect(jsonPath("$.statReviews").isEmpty());
+        }
+
+        ArgumentCaptor<ListingRequest> boundRequest = ArgumentCaptor.forClass(ListingRequest.class);
+        verify(listingService).listPlayer(boundRequest.capture(), eq(playerStatsProvider), eq(listingDataProvider));
+        assertEquals(List.of(), boundRequest.getValue().statDecisions());
+        verify(listingService).previewListing(boundRequest.capture(), eq(playerStatsProvider), eq(listingDataProvider));
+        assertEquals(List.of(), boundRequest.getValue().statDecisions());
+        ArgumentCaptor<ManualListingRequest> manualRequest = ArgumentCaptor.forClass(ManualListingRequest.class);
+        verify(manualListingService).listPlayer(manualRequest.capture(), any(MultipartFile.class));
+        assertEquals(List.of(), manualRequest.getValue().listingRequest().statDecisions());
+    }
+
+    @ParameterizedTest
+    @EnumSource(ListingStatAction.class)
+    void allListingEndpointsBindDecisionsAndPreserveRawRatingInReviews(ListingStatAction action) throws Exception {
+        // 요청의 선택과 응답의 원본·계산용 평점을 각각 확인한다.
+        boolean neutral = action == ListingStatAction.USE_NEUTRAL_RATING;
+        var resolution = neutral ? ListingStatReviewResolution.ADMIN_NEUTRAL
+                : ListingStatReviewResolution.ADMIN_EXCLUDED;
+        var review = new AdminPlayerResponse.StatReview(2024, 50L, 39L, "Team", "League",
+                1, 0, 0, null, ListingStatReviewReason.MISSING_RATING, resolution, neutral ? 6500 : null);
+        stubListingResponses(listingService, manualListingService, List.of(review));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        String request = listingJson("""
+                ,"statDecisions":[{"seasonYear":2024,"teamId":50,"leagueId":39,"action":"%s"}]
+                """.formatted(action));
+        for (String endpoint : List.of("", "/preview", "/manual")) {
+            mvc.perform(listingHttpRequest(endpoint, request))
+                    .andExpect(status().is(endpoint.equals("/preview") ? 200 : 201))
+                    .andExpect(jsonPath("$.statReviews[0].seasonYear").value(2024))
+                    .andExpect(jsonPath("$.statReviews[0].teamId").value(50))
+                    .andExpect(jsonPath("$.statReviews[0].leagueId").value(39))
+                    .andExpect(jsonPath("$.statReviews[0].minutes").value(0))
+                    .andExpect(jsonPath("$.statReviews[0].avgRatingMilli").hasJsonPath())
+                    .andExpect(jsonPath("$.statReviews[0].avgRatingMilli").value(nullValue()))
+                    .andExpect(jsonPath("$.statReviews[0].reason").value("MISSING_RATING"))
+                    .andExpect(jsonPath("$.statReviews[0].resolution").value(resolution.name()))
+                    .andExpect(jsonPath("$.statReviews[0].effectiveRatingMilli").hasJsonPath())
+                    .andExpect(jsonPath("$.statReviews[0].effectiveRatingMilli")
+                            .value(neutral ? org.hamcrest.Matchers.is(6500) : nullValue()));
+        }
+
+        List<ListingRequest.StatDecision> expected = List.of(new ListingRequest.StatDecision(2024, 50L, 39L, action));
+        ArgumentCaptor<ListingRequest> boundRequest = ArgumentCaptor.forClass(ListingRequest.class);
+        verify(listingService).listPlayer(boundRequest.capture(), eq(playerStatsProvider), eq(listingDataProvider));
+        assertEquals(expected, boundRequest.getValue().statDecisions());
+        verify(listingService).previewListing(boundRequest.capture(), eq(playerStatsProvider), eq(listingDataProvider));
+        assertEquals(expected, boundRequest.getValue().statDecisions());
+        ArgumentCaptor<ManualListingRequest> manualRequest = ArgumentCaptor.forClass(ManualListingRequest.class);
+        verify(manualListingService).listPlayer(manualRequest.capture(), any(MultipartFile.class));
+        assertEquals(expected, manualRequest.getValue().listingRequest().statDecisions());
+    }
+
+    @Test
+    void allListingEndpointsRejectUnknownStatDecisionAction() throws Exception {
+        // 허용되지 않은 enum 문자열이 서비스 실행 전에 JSON 바인딩에서 거절되는지 확인한다.
+        String request = listingJson("""
+                ,"statDecisions":[{"seasonYear":2024,"teamId":50,"leagueId":39,"action":"UNKNOWN"}]
+                """);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        for (String endpoint : List.of("", "/preview", "/manual")) {
+            mvc.perform(listingHttpRequest(endpoint, request)).andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(listingService, manualListingService);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ErrorCode.class, names = {"LISTING_REVIEW_REQUIRED", "INVALID_LISTING_STAT_DECISION",
+            "LISTING_DATA_INSUFFICIENT"})
+    void listingErrorsExposeStableProblemDetailStatusAndCode(ErrorCode code) throws Exception {
+        // 전역 예외 처리기를 포함해 HTTP 상태와 기계 판독용 code를 확인한다.
+        when(listingService.listPlayer(any(ListingRequest.class), eq(playerStatsProvider), eq(listingDataProvider)))
+                .thenThrow(new BusinessException(code));
+        when(listingService.previewListing(any(ListingRequest.class), eq(playerStatsProvider), eq(listingDataProvider)))
+                .thenThrow(new BusinessException(code));
+        when(manualListingService.listPlayer(any(ManualListingRequest.class), any(MultipartFile.class)))
+                .thenThrow(new BusinessException(code));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        int expectedStatus = code == ErrorCode.INVALID_LISTING_STAT_DECISION ? 400 : 422;
+        for (String endpoint : List.of("", "/preview", "/manual")) {
+            mvc.perform(listingHttpRequest(endpoint, listingJson("")))
+                    .andExpect(status().is(expectedStatus))
+                    .andExpect(jsonPath("$.status").value(expectedStatus))
+                    .andExpect(jsonPath("$.code").value(code.name()))
+                    .andExpect(jsonPath("$.detail").value(code.getMessage()));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "USER", "ADMIN"})
+    void actualSecurityChainProtectsAllListingEndpoints(String role) throws Exception {
+        // 기존 SecurityConfig와 JwtAuthFilter를 통해 인증·역할 검사를 실제 수행한다.
+        try (AnnotationConfigWebApplicationContext context = new AnnotationConfigWebApplicationContext()) {
+            context.setServletContext(new MockServletContext());
+            context.register(ListingSecurityTestConfig.class);
+            context.refresh();
+            ListingService securedListingService = context.getBean(ListingService.class);
+            ManualListingService securedManualService = context.getBean(ManualListingService.class);
+            if (!role.isEmpty()) {
+                JwtTokenProvider tokens = context.getBean(JwtTokenProvider.class);
+                when(tokens.validateAccessToken("test-token")).thenReturn(true);
+                when(tokens.getMemberId("test-token")).thenReturn(1L);
+                when(tokens.getRole("test-token")).thenReturn(role);
+                when(context.getBean(MemberRepository.class).findById(1L)).thenReturn(Optional.of(
+                        new Member("test@example.com", "hash", "Tester", Role.valueOf(role), Instant.EPOCH)));
+            }
+            if (role.equals("ADMIN")) {
+                stubListingResponses(securedListingService, securedManualService, List.of());
+            }
+            MockMvc mvc = MockMvcBuilders.webAppContextSetup(context)
+                    .addFilters(context.getBean("springSecurityFilterChain", Filter.class)).build();
+            for (String endpoint : List.of("", "/preview", "/manual")) {
+                AbstractMockHttpServletRequestBuilder<?> request = listingHttpRequest(endpoint, listingJson(""));
+                if (!role.isEmpty()) {
+                    request.header("Authorization", "Bearer test-token");
+                }
+                int expectedStatus = role.isEmpty() ? 401 : role.equals("USER") ? 403
+                        : endpoint.equals("/preview") ? 200 : 201;
+                var response = mvc.perform(request).andExpect(status().is(expectedStatus));
+                if (role.equals("ADMIN")) {
+                    response.andExpect(jsonPath("$.statReviews").isEmpty());
+                }
+            }
+            if (!role.equals("ADMIN")) {
+                verifyNoInteractions(securedListingService, securedManualService);
+            }
+        }
+    }
+
+    private static String listingJson(String decisionsJson) {
+        return """
+                {"externalPlayerId":276,"name":"Player","photoUrl":"photo",
+                 "team":"Team","position":"FW","marketValueEurK":505%s}
+                """.formatted(decisionsJson);
+    }
+
+    private static AbstractMockHttpServletRequestBuilder<?> listingHttpRequest(String endpoint, String listingRequest) {
+        if (!endpoint.equals("/manual")) {
+            return post("/api/admin/players/list-player" + endpoint)
+                    .contentType(MediaType.APPLICATION_JSON).content(listingRequest);
+        }
+        String manualRequest = """
+                {"listingRequest":%s,"seasonStats":[{"seasonYear":2024,"stats":[
+                 {"teamId":50,"leagueId":39,"appearances":1,"lineups":0,"goals":0,"assists":0,
+                  "avgRatingMilli":null,"redCards":0,"minutes":0}]}],
+                 "teams":[{"apiFootballTeamId":50,"name":"Team","national":false}],"transfers":[],
+                 "seasonCalendars":[{"seasonYear":2024,"competitions":[
+                  {"leagueId":39,"startDate":"2024-08-01","endDate":"2025-05-31"}]}]}
+                """.formatted(listingRequest);
+        return multipart("/api/admin/players/list-player/manual")
+                .file(new MockMultipartFile("request", "", "application/json", manualRequest.getBytes(StandardCharsets.UTF_8)))
+                .file(new MockMultipartFile("teamSeasonFixturesCsv", "fixtures.csv", "text/csv", "fixture".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static void stubListingResponses(ListingService listingService, ManualListingService manualListingService,
+                                             List<AdminPlayerResponse.StatReview> reviews) {
+        when(listingService.listPlayer(any(ListingRequest.class), any(), any()))
+                .thenReturn(new AdminPlayerResponse.ListingResult(42L, List.of(), reviews));
+        when(manualListingService.listPlayer(any(ManualListingRequest.class), any(MultipartFile.class)))
+                .thenReturn(new AdminPlayerResponse.ListingResult(42L, List.of(), reviews));
+        when(listingService.previewListing(any(ListingRequest.class), any(), any()))
+                .thenReturn(new AdminPlayerResponse.ListingPreview(10_000L, 4_000L, 20_000L, 10_000L,
+                        true, List.of(), List.of(), "API_FOOTBALL", "OPTA", LocalDate.of(2026, 9, 1), List.of(), reviews));
+    }
+
+    @Configuration
+    @EnableWebMvc
+    @Import({SecurityConfig.class, GlobalExceptionHandler.class})
+    static class ListingSecurityTestConfig {
+        @Bean
+        ListingService listingService() {
+            return mock(ListingService.class);
+        }
+
+        @Bean
+        ManualListingService manualListingService() {
+            return mock(ManualListingService.class);
+        }
+
+        @Bean
+        JwtTokenProvider jwtTokenProvider() {
+            return mock(JwtTokenProvider.class);
+        }
+
+        @Bean
+        MemberRepository memberRepository() {
+            return mock(MemberRepository.class);
+        }
+
+        @Bean
+        JwtAuthFilter jwtAuthFilter(JwtTokenProvider tokens, MemberRepository members) {
+            return new JwtAuthFilter(tokens, members);
+        }
+
+        @Bean
+        AdminPlayerController adminPlayerController(ListingService listingService, ManualListingService manualListingService) {
+            return new AdminPlayerController(listingService, manualListingService,
+                    mock(ApiFootballPlayerStatsProvider.class), mock(ApiFootballListingDataProvider.class),
+                    mock(CompetitionRepository.class), mock(LeagueCatalogImporter.class), mock(CupCatalogImporter.class),
+                    mock(PlayerService.class), mock(MarketQueryService.class), mock(AccountTransactionService.class));
+        }
+    }
 
     @Test
     void exposesCurrentClubCandidates() throws Exception {

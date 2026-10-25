@@ -1,5 +1,6 @@
 package com.dfkef.footballstock.feed.api;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -16,6 +17,8 @@ import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.dto.ApiFootballFixtureRegisterRequest;
 import com.dfkef.footballstock.feed.dto.ApiFootballFixtureRegisterRequest.PlayerSelection;
+import com.dfkef.footballstock.feed.dto.FixtureResponse.DividendPlayer;
+import com.dfkef.footballstock.economy.service.DividendService;
 import com.dfkef.footballstock.feed.provider.ManualFixtureOddsProvider;
 import com.dfkef.footballstock.feed.provider.ManualMatchStatProvider;
 import com.dfkef.footballstock.feed.provider.dto.ManualStatSnapshot;
@@ -34,7 +37,8 @@ import com.dfkef.footballstock.player.domain.MatchSide;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.domain.Sort;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -54,13 +58,13 @@ class AdminFixtureControllerTest {
     private final APIbasedSyncService apiBasedSyncService = mock(APIbasedSyncService.class);
     private final FixtureSettlementService fixtureSettlementService = mock(FixtureSettlementService.class);
     private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+    private final DividendService dividendService = mock(DividendService.class);
     private final AdminFixtureController controller = new AdminFixtureController(
             manualSyncService,
             apiBasedSyncService,
             fixtureSettlementService,
             fixtureRosterService,
-            fixtureRepository,
-            mock(com.dfkef.footballstock.economy.service.DividendService.class)
+            fixtureRepository
     );
     private final AdminManualFeedController manualFeedController = new AdminManualFeedController(
             manualProvider,
@@ -70,7 +74,8 @@ class AdminFixtureControllerTest {
             fixtureRosterService,
             eventIngestService
     );
-    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(controller, manualFeedController).build();
+    private final FixtureController fixtureController = new FixtureController(dividendService);
+    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(controller, manualFeedController, fixtureController).build();
 
     @Test
     void acceptsManualEventJsonAtFixturePath() throws Exception {
@@ -193,8 +198,73 @@ class AdminFixtureControllerTest {
         verify(fixtureRosterService).findRosterDetails(FIXTURE_ID);
     }
 
+    @ParameterizedTest
+    @EnumSource(value = FixtureStatus.class,
+            names = {"FINISHED", "SETTLEMENT_HELD", "SETTLEMENT_CANCELED", "SETTLED"})
+    void returnsDividendPreviewStateSettlementTimeAndNullableEstimateAsJson(
+            FixtureStatus fixtureStatus
+    ) throws Exception {
+        // 서비스가 만든 응답의 HTTP 직렬화를 검증하며 배당 계산·DB 조회는 포함하지 않는다.
+        Instant settledAt = fixtureStatus == FixtureStatus.SETTLED
+                ? Instant.parse("2026-10-11T14:15:16.123Z") : null;
+        DividendPlayer zeroRating = new DividendPlayer(
+                7L, "Player", MatchSide.HOME, 90, 0, 0, 0, 0,
+                0L, 2_000L, 1_000L, 0L, fixtureStatus, settledAt);
+        DividendPlayer missingStats = new DividendPlayer(
+                8L, "Missing", MatchSide.AWAY, null, null, null, null, null,
+                null, 2_000L, null, null, fixtureStatus, settledAt);
+        when(dividendService.getFixtureDividends(FIXTURE_ID))
+                .thenReturn(List.of(zeroRating, missingStats));
+
+        mvc.perform(get("/api/fixtures/10/dividend"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].playerId").value(7))
+                .andExpect(jsonPath("$[0].playerName").value("Player"))
+                .andExpect(jsonPath("$[0].teamSide").value("HOME"))
+                .andExpect(jsonPath("$[0].minutes").value(90))
+                .andExpect(jsonPath("$[0].goals").value(0))
+                .andExpect(jsonPath("$[0].assists").value(0))
+                .andExpect(jsonPath("$[0].ratingMilli").value(0))
+                .andExpect(jsonPath("$[0].redCards").value(0))
+                .andExpect(jsonPath("$[0].statScoreMilli").value(0))
+                .andExpect(jsonPath("$[0].dividendUnit").value(2_000))
+                .andExpect(jsonPath("$[0].difficultyWeightMilli").value(1_000))
+                .andExpect(jsonPath("$[0].perShareAmountUnit").value(0))
+                .andExpect(jsonPath("$[0].fixtureStatus").value(fixtureStatus.name()))
+                .andExpect(jsonPath("$[0].settledAt").hasJsonPath())
+                .andExpect(jsonPath("$[0].settledAt").value(
+                        settledAt == null ? nullValue() : org.hamcrest.Matchers.is(settledAt.toString())))
+                .andExpect(jsonPath("$[1].playerId").value(8))
+                .andExpect(jsonPath("$[1].playerName").value("Missing"))
+                .andExpect(jsonPath("$[1].teamSide").value("AWAY"))
+                .andExpect(jsonPath("$[1].dividendUnit").value(2_000))
+                .andExpect(jsonPath("$[1].fixtureStatus").value(fixtureStatus.name()))
+                .andExpect(jsonPath("$[1].minutes").hasJsonPath())
+                .andExpect(jsonPath("$[1].minutes").value(nullValue()))
+                .andExpect(jsonPath("$[1].goals").hasJsonPath())
+                .andExpect(jsonPath("$[1].goals").value(nullValue()))
+                .andExpect(jsonPath("$[1].assists").hasJsonPath())
+                .andExpect(jsonPath("$[1].assists").value(nullValue()))
+                .andExpect(jsonPath("$[1].ratingMilli").hasJsonPath())
+                .andExpect(jsonPath("$[1].ratingMilli").value(nullValue()))
+                .andExpect(jsonPath("$[1].redCards").hasJsonPath())
+                .andExpect(jsonPath("$[1].redCards").value(nullValue()))
+                .andExpect(jsonPath("$[1].statScoreMilli").hasJsonPath())
+                .andExpect(jsonPath("$[1].statScoreMilli").value(nullValue()))
+                .andExpect(jsonPath("$[1].difficultyWeightMilli").hasJsonPath())
+                .andExpect(jsonPath("$[1].difficultyWeightMilli").value(nullValue()))
+                .andExpect(jsonPath("$[1].perShareAmountUnit").hasJsonPath())
+                .andExpect(jsonPath("$[1].perShareAmountUnit").value(nullValue()))
+                .andExpect(jsonPath("$[1].settledAt").hasJsonPath())
+                .andExpect(jsonPath("$[1].settledAt").value(
+                        settledAt == null ? nullValue() : org.hamcrest.Matchers.is(settledAt.toString())));
+        verify(dividendService).getFixtureDividends(FIXTURE_ID);
+    }
+
     @Test
-    void listsAdminFixturesWithRequestedFieldsInKickoffOrder() throws Exception {
+    void listsAdminFixturesWithRequestedFields() throws Exception {
         Fixture fixture = mock(Fixture.class);
         Instant kickoffAt = Instant.parse("2026-09-24T12:00:00Z");
         when(fixture.getId()).thenReturn(10L);
@@ -208,7 +278,7 @@ class AdminFixtureControllerTest {
         when(fixture.getHomeWinOddsMilli()).thenReturn(13_000L);
         when(fixture.getDrawOddsMilli()).thenReturn(7_000L);
         when(fixture.getAwayWinOddsMilli()).thenReturn(1_200L);
-        when(fixtureRepository.findAll(Sort.by("kickoffAt", "id"))).thenReturn(List.of(fixture));
+        when(fixtureRepository.findAllByStatusPriority()).thenReturn(List.of(fixture));
 
         mvc.perform(get("/api/admin/fixtures"))
                 .andExpect(status().isOk())
@@ -224,7 +294,7 @@ class AdminFixtureControllerTest {
                 .andExpect(jsonPath("$[0].homeWinOddsMilli").value(13_000))
                 .andExpect(jsonPath("$[0].drawOddsMilli").value(7_000))
                 .andExpect(jsonPath("$[0].awayWinOddsMilli").value(1_200));
-        verify(fixtureRepository).findAll(Sort.by("kickoffAt", "id"));
+        verify(fixtureRepository).findAllByStatusPriority();
     }
 
     @Test

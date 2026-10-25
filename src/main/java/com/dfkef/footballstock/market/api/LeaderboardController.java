@@ -33,19 +33,19 @@ public class LeaderboardController {
 
     /**
      * 전날 UTC 마감 총자산을 기준으로 계산한 오늘 수익률 순위를 조회한다.
-     * @return 시장조성 봇을 제외한 일일 수익률 순위
+     * @return 시장조성 봇을 제외한 일일 수익률 상위 50명
      */
     @GetMapping("/returns")
-    @Operation(summary = "수익률 전체 순위 조회", description = "전날 UTC 마감 총자산 기준 일일 수익률 순위입니다. 시장조성 봇은 항상 제외합니다.")
+    @Operation(summary = "수익률 상위 50명 조회", description = "마지막 평가 시점의 일일 수익률 상위 50명입니다. 봇 제외는 50명 선정 전에 적용하며 시장조성 봇은 항상 제외합니다.")
     public List<LeaderboardResponse> getReturnLeaderboard(
             @RequestParam(defaultValue = "false") boolean includeBots
     ) {
         return leaderboardService.getLeaderboard(LeaderboardMetric.RETURN, includeBots);
     }
 
-    /** 오늘 UTC 배당 합계가 큰 순서로 전체 순위를 조회한다. */
+    /** 마지막 평가 시점의 오늘 UTC 배당 합계가 큰 순서로 상위 50명을 조회한다. */
     @GetMapping("/dividends")
-    @Operation(summary = "배당 전체 순위 조회", description = "오늘 UTC 0시부터 지급된 배당 합계 순위입니다. 시장조성 봇은 항상 제외합니다.")
+    @Operation(summary = "배당 상위 50명 조회", description = "마지막 평가 시점의 오늘 배당 상위 50명입니다. 봇 제외는 50명 선정 전에 적용하며 시장조성 봇은 항상 제외합니다.")
     public List<LeaderboardResponse> getDividendLeaderboard(
             @RequestParam(defaultValue = "false") boolean includeBots
     ) {

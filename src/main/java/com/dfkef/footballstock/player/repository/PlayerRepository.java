@@ -72,6 +72,7 @@ public interface PlayerRepository extends JpaRepository<Player, Long> {
                     JOIN fixture ON fixture.id = payout.fixture_id
                     WHERE payout.player_id = player.id
                       AND fixture.competition = :competition
+                      AND payout.settled_at IS NOT NULL
               ))
             ORDER BY player.id
             """, nativeQuery = true)

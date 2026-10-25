@@ -4,7 +4,7 @@ import java.io.FileNotFoundException;
 
 /**
  * Config가 선택한 파일 저장소. 파일 종류의 검증과 저장 경로 결정은 호출하는 서비스가 담당한다.
- * <p><b>왜 인터페이스인가</b>: 개발 PC는 로컬 폴더({@link LocalFileStorage}), 배포 서버는 GCS 버킷({@link GcsFileStorage})에 저장한다.
+ * <p><b>왜 인터페이스인가</b>: 로컬 폴더와 GCS·AWS·Azure·Oracle 저장소를 Config로 선택한다.
  * 쓰는 쪽은 어느 저장소인지 모르고 같은 상대 경로로만 다룬다.
  * <p><b>만드는 곳</b>: {@code FileStorageConfig}. <b>쓰는 곳</b>: {@code ProfileImageService}.
  */
@@ -20,7 +20,7 @@ public interface FileStorage {
     void delete(String fileName);
 
     /**
-     * 두 저장 구현에서 같은 상대 경로만 허용한다. 폴더 이탈·절대 경로·빈 경로는 받지 않는다.
+     * 모든 저장 구현에서 같은 상대 경로만 허용한다. 폴더 이탈·절대 경로·빈 경로는 받지 않는다.
      * <p>역슬래시·콜론(Windows 경로)을 막고, {@code /}로 나눈 조각마다 빈 조각·{@code .}·{@code ..}을 막는다.
      */
     static void validatePath(String fileName) {

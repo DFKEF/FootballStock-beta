@@ -116,7 +116,7 @@ public interface PlayerMatchEventRepository extends JpaRepository<PlayerMatchEve
         SELECT e.id AS eventId,
                e.player_id AS playerId,
                e.event_type AS eventType,
-               e.received_at AS receivedAt
+               DATE_FORMAT(e.received_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS receivedAt
         FROM player_match_event AS e
         WHERE e.player_id IN (:playerIdList)
           AND e.fixture_id IS NULL

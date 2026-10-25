@@ -5,5 +5,11 @@ public enum FileStorageType {
     /** 서버 로컬 디렉터리. 기본값. */
     LOCAL,
     /** Google Cloud Storage 버킷. */
-    GCS
+    GCS,
+    /** Amazon S3 버킷. */
+    AWS,
+    /** Azure Blob Storage 컨테이너. */
+    AZURE,
+    /** Oracle Cloud Infrastructure Object Storage 버킷. */
+    ORACLE
 }

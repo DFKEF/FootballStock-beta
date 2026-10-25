@@ -64,6 +64,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/api/auth/profile-image/*").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/api/auth/profile-image/*").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/fixtures/*/dividend").permitAll()
                         .requestMatchers(
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**",

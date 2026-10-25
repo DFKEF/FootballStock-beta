@@ -75,7 +75,8 @@ class ReplayBasedSyncServiceTest {
             new ReplayFixtureFileReader(objectMapper, replayFixtureFileRepository);
     private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
     private final ReplayBasedSyncService service = new ReplayBasedSyncService(
-            new FixtureSaveService(fixtureRepository, fixtureWeightCalculator, clock),
+            new FixtureSaveService(fixtureRepository, fixtureWeightCalculator, clock,
+                    mock(com.dfkef.footballstock.economy.service.DividendService.class)),
             new ReplayFixtureOddsProvider(fixtureFileReader),
             replayMatchStatProvider,
             fixtureRosterService,

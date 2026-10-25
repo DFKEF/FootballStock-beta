@@ -41,7 +41,7 @@ public class ManualListingService {
      *
      * @param request 선수 기본 정보와 상장 계산에 필요한 과거 데이터
      * @param teamSeasonFixturesCsv 팀·시즌별 경기 목록 CSV
-     * @return 생성된 선수 ID와 실제 계산에서 제외한 미분류 대회 경고
+     * @return 생성된 선수 ID, 미분류 대회 경고와 원본 통계의 검토·처리 결과
      */
     @Transactional
     public AdminPlayerResponse.ListingResult listPlayer(ManualListingRequest request, MultipartFile teamSeasonFixturesCsv) {
@@ -97,6 +97,10 @@ public class ManualListingService {
         // 계산·저장·주식 발행·봇 생성은 일반 상장과 같은 흐름을 사용한다.
         return listingService.listPlayer(listingRequest, manualProvider, manualProvider);
     }
+
+    /*
+        PRIVATE
+     */
 
     /** 업로드한 경기 CSV를 임시 파일로 읽고 성공·실패와 관계없이 지운다. */
     private Map<Long, Map<Integer, List<TeamSeasonFixture>>> readTeamSeasonFixtures(
