@@ -9,6 +9,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.dfkef.footballstock.global.auth.JwtAuthFilter;
 import com.dfkef.footballstock.global.auth.JwtTokenProvider;
+import com.dfkef.footballstock.economy.service.DividendService;
+import com.dfkef.footballstock.feed.api.FixtureController;
+import java.util.List;
 import com.dfkef.footballstock.user.api.AuthController;
 import com.dfkef.footballstock.user.service.AuthService;
 import com.dfkef.footballstock.user.repository.MemberRepository;
@@ -24,7 +27,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
-/** 실제 Security 필터 체인으로 사진 조회만 공개되는지 확인한다. DB나 서버 프로세스는 쓰지 않는다. */
+/** 실제 Security 필터로 사진·경기 배당의 허용된 조회만 공개되는지 확인한다. DB나 서버 프로세스는 쓰지 않는다. */
 class ProfileImageSecurityTest {
 
     @Test
@@ -45,9 +48,26 @@ class ProfileImageSecurityTest {
         }
     }
 
+    @Test
+    void fixtureDividendGetIsPublicButChangesRemainProtected() throws Exception {
+        try (AnnotationConfigWebApplicationContext context = new AnnotationConfigWebApplicationContext()) {
+            context.setServletContext(new MockServletContext());
+            context.register(TestConfig.class);
+            context.refresh();
+            when(context.getBean(DividendService.class).getFixtureDividends(10L)).thenReturn(List.of());
+            MockMvc mvc = MockMvcBuilders.webAppContextSetup(context)
+                    .addFilters(context.getBean("springSecurityFilterChain", Filter.class)).build();
+            mvc.perform(get("/api/fixtures/10/dividend")).andExpect(status().isOk());
+            mvc.perform(post("/api/fixtures/10/dividend")).andExpect(status().isUnauthorized());
+            mvc.perform(head("/api/fixtures/10/dividend")).andExpect(status().isUnauthorized());
+            mvc.perform(get("/api/admin/fixtures/10/dividend-preview")).andExpect(status().isUnauthorized());
+            mvc.perform(post("/api/admin/fixtures/10/settlement-hold")).andExpect(status().isUnauthorized());
+        }
+    }
+
     @Configuration
     @EnableWebMvc
-    @Import({SecurityConfig.class, AuthController.class})
+    @Import({SecurityConfig.class, AuthController.class, FixtureController.class})
     static class TestConfig {
         @Bean
         AuthService authService() {
@@ -57,6 +77,11 @@ class ProfileImageSecurityTest {
         @Bean
         ProfileImageService profileImageService() {
             return mock(ProfileImageService.class);
+        }
+
+        @Bean
+        DividendService dividendService() {
+            return mock(DividendService.class);
         }
 
         @Bean

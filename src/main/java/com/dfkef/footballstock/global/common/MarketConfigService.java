@@ -28,19 +28,21 @@ public class MarketConfigService {
 
     private static final String FEE_RATE_BP = "fee_rate_bp";
     private static final String DAILY_BONUS_THRESHOLD_PT = "daily_bonus_threshold_pt";
+    // 서버 기동 때 한 번만 읽는 키. 바꿔도 재시작 전까지 반영되지 않는다.
+    private static final Set<String> RESTART_REQUIRED_KEYS = Set.of("live_polling_interval_millis");
 
     private final MarketConfigRepository marketConfigRepository;
 
     /**
      * 저장된 설정과 서버 재시작이 필요한 키를 조회한다.
-     * <p>{@code live_polling_interval_millis}는 스케줄러가 기동할 때 한 번 읽으므로, 바꿔도 재시작해야 적용된다.
+     * <p>라이브 수집 주기는 스케줄러가 기동할 때 한 번 읽으므로 재시작해야 적용된다.
      * <p><b>호출하는 곳</b>: {@code AdminMarketConfigController.getSettings}({@code GET /api/admin/market-config}).
      */
     @Transactional(readOnly = true)
     public MarketConfigResponse getSettings() {
         Map<String, String> values = marketConfigRepository.findAll().stream()
                 .collect(Collectors.toMap(MarketConfig::getKey, MarketConfig::getValue));
-        return new MarketConfigResponse(values, Set.of("live_polling_interval_millis"));
+        return new MarketConfigResponse(values, RESTART_REQUIRED_KEYS);
     }
 
     /**
@@ -95,7 +97,7 @@ public class MarketConfigService {
         config.updateValue(value);
         Map<String, String> updatedValues = configs.stream()
                 .collect(Collectors.toMap(MarketConfig::getKey, MarketConfig::getValue));
-        return new MarketConfigResponse(updatedValues, Set.of("live_polling_interval_millis"));
+        return new MarketConfigResponse(updatedValues, RESTART_REQUIRED_KEYS);
     }
 
     /**

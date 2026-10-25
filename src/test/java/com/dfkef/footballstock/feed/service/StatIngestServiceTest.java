@@ -9,6 +9,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.economy.service.DividendService;
 import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.player.domain.Player;
@@ -16,6 +19,8 @@ import com.dfkef.footballstock.player.domain.PlayerMatchStat;
 import com.dfkef.footballstock.player.repository.PlayerMatchStatRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -45,8 +50,15 @@ class StatIngestServiceTest {
             mock(PlayerMatchStatRepository.class);
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
     private final FixtureRosterService fixtureRosterService = mock(FixtureRosterService.class);
+    private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+    private final DividendService dividendService = mock(DividendService.class);
     private final StatIngestService service = new StatIngestService(
-            playerMatchStatRepository, playerRepository, fixtureRosterService);
+            playerMatchStatRepository, playerRepository, fixtureRosterService, fixtureRepository, dividendService);
+
+    @BeforeEach
+    void prepareFixtureLock() {
+        when(fixtureRepository.findWithLockById(FIXTURE_ID)).thenReturn(Optional.of(mock(Fixture.class)));
+    }
 
     private final List<Player> playedPlayerList =
             playerList(PLAYED_PLAYER_ID, PLAYED_EXTERNAL_PLAYER_ID);
@@ -105,7 +117,7 @@ class StatIngestServiceTest {
     }
 
     @Test
-    @DisplayName("명단 전원의 스탯이 들어오면 결장 행은 만들지 않는다")
+    @DisplayName("0 ID와 미상장 선수가 섞여도 명단 선수만 저장하고 불필요한 결장 행은 만들지 않는다")
     void createsNoAbsentRowWhenRosterFullyCovered() {
         // given
         when(playerRepository.findByExternalPlayerIdIn(anyList()))
@@ -114,10 +126,24 @@ class StatIngestServiceTest {
                 .thenReturn(List.of(listed(PLAYED_PLAYER_ID, MatchSide.HOME)));
 
         // when
-        service.ingest(FIXTURE_ID, List.of(statLine(90, 0, 0, 7_000)));
+        service.ingest(FIXTURE_ID, List.of(
+                statLine(90, 2, 1, 7_000),
+                new StatLine(0L, HOME_TEAM_ID, 0, 0, 0, 0, 0, MatchSide.HOME),
+                new StatLine(999L, HOME_TEAM_ID, 12, 1, 0, 8_000, 1, MatchSide.HOME)));
 
         // then
-        assertTrue(capturedSaveAll().get(1).isEmpty());
+        List<List<PlayerMatchStat>> savedLists = capturedSaveAll();
+        assertEquals(1, savedLists.getFirst().size());
+        PlayerMatchStat saved = savedLists.getFirst().getFirst();
+        assertEquals(FIXTURE_ID, saved.getFixtureId());
+        assertEquals(PLAYED_PLAYER_ID, saved.getPlayerId());
+        assertEquals(90, saved.getMinutes());
+        assertEquals(2, saved.getGoals());
+        assertEquals(1, saved.getAssists());
+        assertEquals(7_000, saved.getRatingMilli());
+        assertEquals(0, saved.getRedCards());
+        assertEquals(MatchSide.HOME, saved.getTeamSide());
+        assertTrue(savedLists.get(1).isEmpty());
     }
 
     @Test

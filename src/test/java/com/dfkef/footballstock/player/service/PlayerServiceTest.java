@@ -6,6 +6,10 @@ import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository.PlayerDividendHistory;
 import com.dfkef.footballstock.player.dto.PlayerDividendResponse;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.web.PageableHandlerMethodArgumentResolver;
+import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -152,6 +156,7 @@ class PlayerServiceTest {
         PlayerDividendHistory missing = mock(PlayerDividendHistory.class);
         when(playerRepository.existsById(1L)).thenReturn(true);
         when(played.getFixtureId()).thenReturn(2L);
+        when(played.getFixtureStatus()).thenReturn(FixtureStatus.SETTLED.name());
         when(played.getStatScoreMilli()).thenReturn(8_000L);
         when(played.getPerShareAmountUnit()).thenReturn(20_000L);
         when(played.getMinutes()).thenReturn(90);
@@ -159,6 +164,7 @@ class PlayerServiceTest {
         when(played.getAssists()).thenReturn(1);
         when(played.getRedCards()).thenReturn(0);
         when(missing.getFixtureId()).thenReturn(3L);
+        when(missing.getFixtureStatus()).thenReturn(FixtureStatus.SETTLED.name());
         when(missing.getStatScoreMilli()).thenReturn(0L);
         when(missing.getPerShareAmountUnit()).thenReturn(0L);
         when(missing.getMinutes()).thenReturn(null);
@@ -179,6 +185,124 @@ class PlayerServiceTest {
         assertEquals(0, results.getFirst().redCards());
         org.junit.jupiter.api.Assertions.assertNull(results.getLast().minutes());
         org.junit.jupiter.api.Assertions.assertNull(results.getLast().goals());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "FINISHED,false", "SETTLEMENT_HELD,true",
+            "SETTLEMENT_CANCELED,true", "SETTLED,false"
+    })
+    void mapsDividendHistoryStateAndSettlementTimeWithoutReplacingMissingOrZeroStats(
+            FixtureStatus fixtureStatus, boolean missingStats
+    ) {
+        // 저장소가 반환한 상태와 지급 시각을 서로 독립된 자료로 준비한다.
+        Instant kickoffAt = Instant.parse("2026-10-10T12:00:00Z");
+        Instant settledAt = fixtureStatus == FixtureStatus.SETTLED
+                ? Instant.parse("2026-10-11T14:15:16.123Z") : null;
+        PlayerDividendHistory history = mock(PlayerDividendHistory.class);
+        when(history.getFixtureId()).thenReturn(10L);
+        when(history.getCompetition()).thenReturn("Premier League");
+        when(history.getHomeTeam()).thenReturn("City");
+        when(history.getAwayTeam()).thenReturn("Arsenal");
+        when(history.getKickoffAt()).thenReturn(kickoffAt);
+        when(history.getFixtureStatus()).thenReturn(fixtureStatus.name());
+        when(history.getSettledAt()).thenReturn(settledAt);
+        when(history.getStatScoreMilli()).thenReturn(missingStats ? 0L : 1_000L);
+        when(history.getPerShareAmountUnit()).thenReturn(missingStats ? 0L : 2_000L);
+        when(history.getMinutes()).thenReturn(missingStats ? null : 90);
+        when(history.getGoals()).thenReturn(missingStats ? null : 0);
+        when(history.getAssists()).thenReturn(missingStats ? null : 0);
+        when(history.getRedCards()).thenReturn(missingStats ? null : 0);
+        when(history.getRatingMilli()).thenReturn(missingStats ? null : 0);
+        DividendPayoutRepository payoutRepository = mock(DividendPayoutRepository.class);
+        when(playerRepository.existsById(1L)).thenReturn(true);
+        when(payoutRepository.findPlayerDividendHistory(1L)).thenReturn(List.of(history));
+        PlayerService dividendService = new PlayerService(playerRepository, tradeRepository,
+                null, payoutRepository, null, null, null, null, Clock.systemUTC());
+
+        PlayerDividendResponse response = dividendService.getPlayerDividends(
+                1L, PlayerService.DividendRange.ALL, Pageable.unpaged()).getContent().getFirst();
+
+        // 실제 서비스 변환이 기존 값과 새 상태를 함께 보존하는지 확인한다.
+        assertAll(
+                () -> assertEquals(10L, response.fixtureId()),
+                () -> assertEquals("Premier League", response.competition()),
+                () -> assertEquals("City", response.homeTeam()),
+                () -> assertEquals("Arsenal", response.awayTeam()),
+                () -> assertEquals(kickoffAt, response.kickoffAt()),
+                () -> assertEquals(missingStats ? 0L : 1_000L, response.statScoreMilli()),
+                () -> assertEquals(missingStats ? 0L : 2_000L, response.perShareAmountUnit()),
+                () -> assertEquals(fixtureStatus, response.fixtureStatus()),
+                () -> assertEquals(settledAt, response.settledAt()),
+                () -> assertEquals(missingStats ? null : 90, response.minutes()),
+                () -> assertEquals(missingStats ? null : 0, response.goals()),
+                () -> assertEquals(missingStats ? null : 0, response.assists()),
+                () -> assertEquals(missingStats ? null : 0, response.redCards()),
+                () -> assertEquals(missingStats ? null : 0, response.ratingMilli())
+        );
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = FixtureStatus.class,
+            names = {"FINISHED", "SETTLEMENT_HELD", "SETTLEMENT_CANCELED", "SETTLED"})
+    void returnsDividendStateAndSettlementTimeThroughPlayerHttp(FixtureStatus fixtureStatus)
+            throws Exception {
+        // HTTP 직렬화만 검증한다. 상태 판정과 DB 조회는 위 서비스·별도 통합 테스트가 맡는다.
+        PlayerService playerService = mock(PlayerService.class);
+        Instant kickoffAt = Instant.parse("2026-10-10T12:00:00Z");
+        Instant settledAt = fixtureStatus == FixtureStatus.SETTLED
+                ? Instant.parse("2026-10-11T14:15:16.123Z") : null;
+        PlayerDividendResponse zeroRating = new PlayerDividendResponse(
+                10L, "Premier League", "City", "Arsenal", kickoffAt,
+                1_000L, 2_000L, settledAt, 90, 0, 0, 0, 0, fixtureStatus);
+        PlayerDividendResponse missingStats = new PlayerDividendResponse(
+                9L, "Premier League", "City", "Chelsea", kickoffAt.minusSeconds(86_400),
+                0L, 0L, settledAt, null, null, null, null, null, fixtureStatus);
+        PageRequest pageable = PageRequest.of(0, 10);
+        when(playerService.getPlayerDividends(1L, PlayerService.DividendRange.ALL, pageable))
+                .thenReturn(new PageImpl<>(List.of(zeroRating, missingStats), pageable, 2));
+
+        MockMvcBuilders.standaloneSetup(new PlayerController(playerService))
+                .setCustomArgumentResolvers(new PageableHandlerMethodArgumentResolver()).build()
+                .perform(get("/api/players/1/dividend").param("range", "ALL")
+                        .param("page", "0").param("size", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content[0].fixtureId").value(10))
+                .andExpect(jsonPath("$.content[0].competition").value("Premier League"))
+                .andExpect(jsonPath("$.content[0].homeTeam").value("City"))
+                .andExpect(jsonPath("$.content[0].awayTeam").value("Arsenal"))
+                .andExpect(jsonPath("$.content[0].kickoffAt").value(kickoffAt.toString()))
+                .andExpect(jsonPath("$.content[0].statScoreMilli").value(1_000))
+                .andExpect(jsonPath("$.content[0].perShareAmountUnit").value(2_000))
+                .andExpect(jsonPath("$.content[0].minutes").value(90))
+                .andExpect(jsonPath("$.content[0].goals").value(0))
+                .andExpect(jsonPath("$.content[0].assists").value(0))
+                .andExpect(jsonPath("$.content[0].redCards").value(0))
+                .andExpect(jsonPath("$.content[0].ratingMilli").value(0))
+                .andExpect(jsonPath("$.content[0].fixtureStatus").value(fixtureStatus.name()))
+                .andExpect(jsonPath("$.content[0].settledAt").hasJsonPath())
+                .andExpect(jsonPath("$.content[0].settledAt").value(
+                        settledAt == null ? nullValue() : org.hamcrest.Matchers.is(settledAt.toString())))
+                .andExpect(jsonPath("$.content[1].fixtureId").value(9))
+                .andExpect(jsonPath("$.content[1].statScoreMilli").value(0))
+                .andExpect(jsonPath("$.content[1].perShareAmountUnit").value(0))
+                .andExpect(jsonPath("$.content[1].fixtureStatus").value(fixtureStatus.name()))
+                .andExpect(jsonPath("$.content[1].settledAt").hasJsonPath())
+                .andExpect(jsonPath("$.content[1].settledAt").value(
+                        settledAt == null ? nullValue() : org.hamcrest.Matchers.is(settledAt.toString())))
+                .andExpect(jsonPath("$.content[1].minutes").hasJsonPath())
+                .andExpect(jsonPath("$.content[1].minutes").value(nullValue()))
+                .andExpect(jsonPath("$.content[1].goals").hasJsonPath())
+                .andExpect(jsonPath("$.content[1].goals").value(nullValue()))
+                .andExpect(jsonPath("$.content[1].assists").hasJsonPath())
+                .andExpect(jsonPath("$.content[1].assists").value(nullValue()))
+                .andExpect(jsonPath("$.content[1].redCards").hasJsonPath())
+                .andExpect(jsonPath("$.content[1].redCards").value(nullValue()))
+                .andExpect(jsonPath("$.content[1].ratingMilli").hasJsonPath())
+                .andExpect(jsonPath("$.content[1].ratingMilli").value(nullValue()));
+        org.mockito.Mockito.verify(playerService).getPlayerDividends(
+                1L, PlayerService.DividendRange.ALL, pageable);
     }
 
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);

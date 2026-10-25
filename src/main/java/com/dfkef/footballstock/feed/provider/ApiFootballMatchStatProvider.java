@@ -44,6 +44,10 @@ public class ApiFootballMatchStatProvider implements MatchStatProvider {
         return statLineList;
     }
 
+    /*
+        PRIVATE
+     */
+
     /**
      * 홈 또는 원정 팀 블록 하나를 선수별 표준 스탯 행으로 펼친다.
      * <p>
@@ -56,7 +60,7 @@ public class ApiFootballMatchStatProvider implements MatchStatProvider {
     private Stream<StatLine> normalizeTeam(JsonNode teamItem, Fixture fixture) {
         // 응답 팀을 내부 경기의 홈·원정 중 어느 쪽인지 먼저 확정한다.
         JsonNode team = teamItem.path("team");
-        long externalTeamId = requiredLong(team, "id");
+        long externalTeamId = requiredLong(team, "id", 1L);
         MatchSide teamSide = resolveTeamSide(fixture, externalTeamId);
 
         // 같은 팀의 선수 행에 팀 번호와 확정된 홈·원정 방향을 함께 붙인다.
@@ -65,7 +69,7 @@ public class ApiFootballMatchStatProvider implements MatchStatProvider {
                     JsonNode player = playerItem.path("player");
                     JsonNode statistics = playerItem.path("statistics").path(0);
                     return new StatLine(
-                            requiredLong(player, "id"),
+                            requiredLong(player, "id", 0L),
                             externalTeamId,
                             statistics.path("games").path("minutes").asInt(),
                             statistics.path("goals").path("total").asInt(),
@@ -120,15 +124,17 @@ public class ApiFootballMatchStatProvider implements MatchStatProvider {
     }
 
     /**
-     * 선수·팀 식별에 필요한 양수 번호를 읽고 누락이나 0 이하 값은 즉시 실패시킨다.
+     * 선수·팀 번호를 읽고 숫자가 아니거나 허용 최솟값보다 작으면 즉시 실패시킨다.
+     * 선수 번호는 0 이상, 팀 번호는 1 이상을 허용한다.
      *
      * @param node 필드가 들어 있는 JSON 객체
      * @param fieldName 읽을 필드 이름
-     * @return 검증된 양수 값
+     * @param minimumValue 허용하는 최솟값
+     * @return 검증된 번호
      */
-    private long requiredLong(JsonNode node, String fieldName) {
+    private long requiredLong(JsonNode node, String fieldName, long minimumValue) {
         JsonNode value = node.path(fieldName);
-        if (!value.isNumber() || value.asLong() <= 0) {
+        if (!value.isNumber() || value.asLong() < minimumValue) {
             throw new IllegalStateException("API-Football field is missing: " + fieldName);
         }
         return value.asLong();

@@ -2,9 +2,14 @@ package com.dfkef.footballstock.economy.service;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -19,6 +24,7 @@ import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.economy.repository.DividendEntitlementRepository;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
@@ -38,8 +44,12 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 /**
@@ -79,8 +89,9 @@ import org.mockito.ArgumentCaptor;
 class DividendServiceTest {
 
     @Test
-    void previewUsesStoredRosterStatsWithoutPaying() {
+    void returnsNoDividendBeforeFullTimeWithoutCalculating() {
         Fixture fixture = mock(Fixture.class);
+        when(fixture.getStatus()).thenReturn(FixtureStatus.LIVE);
         when(fixtureRepository.findById(1L)).thenReturn(Optional.of(fixture));
         Player player = mock(Player.class);
         when(player.getId()).thenReturn(10L);
@@ -94,15 +105,16 @@ class DividendServiceTest {
         when(playerMatchStatRepository.findByFixtureIdAndPlayerIdIn(1L, List.of(10L)))
                 .thenReturn(List.of(matchStat(MatchSide.HOME, 89, 3, 0, 9_300, 0)));
 
-        var preview = service.getFixtureDividendPreview(1L);
-        assertEquals(30_600L, preview.getFirst().statScoreMilli());
-        assertEquals(61_200L, preview.getFirst().perShareAmountUnit());
+        var preview = service.getFixtureDividends(1L);
+        assertTrue(preview.isEmpty());
+        verify(statScoreCalculator, never()).calculateMilli(any());
         verifyNoInteractions(walletRepository, payoutRepository, accountTransactionService, entitlementRepository);
     }
 
     @Test
-    void previewKeepsUncollectedStatsUnknown() {
+    void returnsNoDividendBeforeFullTimeWithMissingStats() {
         Fixture fixture = mock(Fixture.class);
+        when(fixture.getStatus()).thenReturn(FixtureStatus.LIVE);
         Player player = mock(Player.class);
         when(player.getId()).thenReturn(10L);
         when(player.getDividendUnit()).thenReturn(120L);
@@ -113,10 +125,9 @@ class DividendServiceTest {
                         .fixtureId(1L).playerId(10L).teamSide(MatchSide.HOME).externalTeamId(30L).build()));
         when(playerRepository.findAllById(List.of(10L))).thenReturn(List.of(player));
 
-        var preview = service.getFixtureDividendPreview(1L).getFirst();
-        org.junit.jupiter.api.Assertions.assertNull(preview.minutes());
-        org.junit.jupiter.api.Assertions.assertNull(preview.statScoreMilli());
-        org.junit.jupiter.api.Assertions.assertNull(preview.perShareAmountUnit());
+        var preview = service.getFixtureDividends(1L);
+        assertTrue(preview.isEmpty());
+        verify(statScoreCalculator, never()).calculateMilli(any());
         verifyNoInteractions(walletRepository, payoutRepository, accountTransactionService, entitlementRepository);
     }
 
@@ -133,6 +144,7 @@ class DividendServiceTest {
     private final DividendEntitlementRepository entitlementRepository = mock(DividendEntitlementRepository.class);
     private final DividendPayoutRepository payoutRepository = mock(DividendPayoutRepository.class);
     private final AccountTransactionService accountTransactionService = mock(AccountTransactionService.class);
+    private final StatScoreCalculator statScoreCalculator = spy(new StatScoreCalculator());
 
     private final DividendService service = new DividendService(
             playerRepository,
@@ -144,24 +156,29 @@ class DividendServiceTest {
             entitlementRepository,
             payoutRepository,
             accountTransactionService,
-            new StatScoreCalculator(),   // 순수 계산기 — mock 불필요
+            statScoreCalculator,   // 실제 계산을 유지하고 종료 뒤 재계산 여부만 관찰한다.
             Clock.fixed(FIXED_NOW, ZoneOffset.UTC), fixtureListedPlayerRepository);
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(longs = {0L, 100L})
     @DisplayName("이중 정산 방지: 이미 정산된 선수·경기면 예외 없이 스킵하고 아무것도 저장하지 않는다 (§5)")
-    void settleSkipsWhenAlreadySettled() {
+    void settleSkipsWhenAlreadySettled(long perShareAmount) {
         // 스케줄러 재시작·중복 트리거로 settle이 두 번 불리는 상황 재현.
         // UNIQUE(fixture_id, player_id)가 DB에서 최후 방어하지만(S8), 서비스는
         // 그 전에 exists 확인으로 조용히 스킵해야 한다 — 두 번째 호출이 예외로
         // 터지면 정상 재시도 경로까지 같이 죽는다.
         when(payoutRepository.existsByFixtureIdAndPlayerId(1L, 10L)).thenReturn(true);
+        DividendPayout paid = payout(100L, 1_000L, perShareAmount, FIXED_NOW);
+        when(payoutRepository.findByFixtureIdAndPlayerId(1L, 10L)).thenReturn(Optional.of(paid));
+        when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(mock(Fixture.class)));
 
         assertDoesNotThrow(() -> service.settle(1L, 10L));
+        assertTrue(service.isPlayerSettled(1L, 10L));
 
-        verify(payoutRepository).existsByFixtureIdAndPlayerId(1L, 10L);
         verify(payoutRepository, never()).save(any());
         verify(payoutRepository, never()).saveAll(any());
-        verifyNoInteractions(playerRepository, fixtureRepository, entitlementRepository,
+        verify(fixtureRepository).findWithLockById(1L);
+        verifyNoInteractions(playerRepository, entitlementRepository,
                 walletRepository, accountTransactionService);
     }
 
@@ -172,8 +189,15 @@ class DividendServiceTest {
         Fixture fixture = mock(Fixture.class);
         Holding holding = mock(Holding.class);
         Member member = mock(Member.class);
+        when(player.getId()).thenReturn(10L);
+        when(fixture.getId()).thenReturn(1L);
+        when(fixture.getStatus()).thenReturn(FixtureStatus.FINISHED);
         when(playerRepository.findWithLockById(10L)).thenReturn(Optional.of(player));
-        when(fixtureRepository.findById(1L)).thenReturn(Optional.of(fixture));
+        when(player.getDividendUnit()).thenReturn(100L);
+        when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(fixture));
+        when(fixture.getHomeDifficultyWeightMilli()).thenReturn(1_000L);
+        when(playerMatchStatRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenReturn(Optional.of(matchStat(MatchSide.HOME, 90, 0, 0, 6_500, 0)));
         when(holdingRepository.findHoldersForDividendSnapshot(10L)).thenReturn(List.of(holding));
         when(holding.getMemberId()).thenReturn(20L);
         when(holding.getQuantity()).thenReturn(7L);
@@ -189,20 +213,32 @@ class DividendServiceTest {
         assertEquals(player, entitlement.getPlayer());
         assertEquals(member, entitlement.getMember());
         assertEquals(10L, entitlement.getQuantityAtFt());
-        verifyNoInteractions(walletRepository, payoutRepository, accountTransactionService);
+        ArgumentCaptor<DividendPayout> payoutCaptor = ArgumentCaptor.forClass(DividendPayout.class);
+        verify(payoutRepository).save(payoutCaptor.capture());
+        DividendPayout provisional = payoutCaptor.getValue();
+        assertEquals(1L, provisional.getFixtureId());
+        assertEquals(10L, provisional.getPlayerId());
+        assertEquals(1_000L, provisional.getStatScoreMilli());
+        assertEquals(100L, provisional.getPerShareAmount());
+        assertNull(provisional.getSettledAt());
+        verifyNoInteractions(walletRepository, accountTransactionService);
     }
 
     @Test
     @DisplayName("반복 FT는 처음 저장한 보유량을 다시 계산하거나 덮어쓰지 않는다")
     void repeatedFullTimePreservesFirstEntitlementSnapshot() {
         DividendEntitlement existing = mock(DividendEntitlement.class);
+        DividendPayout provisional = payout(100L, 1_000L, 100L, null);
         when(entitlementRepository.findByFixtureIdAndPlayerId(1L, 10L))
                 .thenReturn(List.of(existing));
+        when(payoutRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenReturn(Optional.of(provisional));
+        when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(mock(Fixture.class)));
 
         service.onFullTime(1L, 10L);
 
         verify(entitlementRepository, never()).saveAll(any());
-        verifyNoInteractions(holdingRepository, playerRepository, fixtureRepository);
+        verifyNoInteractions(holdingRepository);
     }
 
     @Test
@@ -225,6 +261,8 @@ class DividendServiceTest {
         when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(fixture));
         when(payoutRepository.existsByFixtureIdAndPlayerId(1L, 10L))
                 .thenAnswer(invocation -> !savedPayoutList.isEmpty());
+        when(payoutRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenAnswer(invocation -> savedPayoutList.stream().findFirst());
         when(payoutRepository.save(any(DividendPayout.class)))
                 .thenAnswer(invocation -> {
                     DividendPayout payout = invocation.getArgument(0);
@@ -284,6 +322,176 @@ class DividendServiceTest {
         assertEquals(0L, wallet.getBalance());
         verify(payoutRepository).save(any(DividendPayout.class));
         verifyNoInteractions(accountTransactionService);
+    }
+
+    @Test
+    @DisplayName("임시 배당 행은 존재해도 settledAt이 없으면 지급 완료가 아니다")
+    void provisionalPayoutIsNotSettled() {
+        DividendPayout provisional = payout(100L, 1_000L, 100L, null);
+        assertNull(provisional.getSettledAt());
+        when(payoutRepository.existsByFixtureIdAndPlayerId(1L, 10L)).thenReturn(true);
+        when(payoutRepository.findByFixtureIdAndPlayerId(1L, 10L)).thenReturn(Optional.of(provisional));
+
+        assertFalse(service.isPlayerSettled(1L, 10L));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("정산은 임시 행 ID를 유지하며 최종 스탯과 지급 시각을 반영한다")
+    void settlementUpdatesPendingPayoutWithSameId(boolean zeroDividend) {
+        Member member = mock(Member.class);
+        Wallet wallet = Wallet.createEmpty(20L);
+        DividendEntitlement entitlement = mock(DividendEntitlement.class);
+        givenSettlement(member, wallet, entitlement, MatchSide.HOME, 1_000L, 1_000L, 10L);
+        when(playerMatchStatRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenReturn(Optional.of(matchStat(MatchSide.HOME, zeroDividend ? 0 : 90,
+                        0, 0, zeroDividend ? 6_500 : 6_600, 0)));
+        // D=4,000, FT S=1,000 → 4,000. 최종 평점 6.6이면 S=1,200 → 4,800.
+        DividendPayout provisional = payout(100L, 1_000L, 4_000L, null);
+        AtomicReference<DividendPayout> persistedPayout = new AtomicReference<>(provisional);
+        assertNull(provisional.getSettledAt());
+        when(payoutRepository.existsByFixtureIdAndPlayerId(1L, 10L)).thenReturn(true);
+        when(payoutRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenAnswer(invocation -> Optional.of(persistedPayout.get()));
+        when(payoutRepository.save(any(DividendPayout.class))).thenAnswer(invocation -> {
+            DividendPayout saved = invocation.getArgument(0);
+            persistedPayout.set(saved);
+            return saved;
+        });
+
+        var paidAmounts = service.settle(1L, 10L);
+
+        assertEquals(zeroDividend ? java.util.Map.of() : java.util.Map.of(20L, 48_000L), paidAmounts);
+        assertEquals(zeroDividend ? 0L : 48_000L, wallet.getBalance());
+        DividendPayout finalized = persistedPayout.get();
+        assertEquals(100L, finalized.getId());
+        assertEquals(zeroDividend ? 0L : 1_200L, finalized.getStatScoreMilli());
+        assertEquals(zeroDividend ? 0L : 4_800L, finalized.getPerShareAmount());
+        assertEquals(FIXED_NOW, finalized.getSettledAt());
+        if (zeroDividend) {
+            verifyNoInteractions(accountTransactionService);
+        } else {
+            ArgumentCaptor<List<EntryLine>> lines = entryLineCaptor();
+            verify(accountTransactionService).record(eq(100L), lines.capture());
+            assertEquals(0L, lines.getValue().stream().mapToLong(EntryLine::cashDelta).sum());
+        }
+        verifyNoInteractions(holdingRepository);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("FT 스탯이나 난이도가 부족하면 임시 0원 기록을 만들지 않는다")
+    void fullTimeDoesNotPersistFakeZeroForIncompleteInputs(boolean missingStat) {
+        Fixture fixture = givenFullTimeInputs();
+        if (missingStat) {
+            when(playerMatchStatRepository.findByFixtureIdAndPlayerId(1L, 10L)).thenReturn(Optional.empty());
+        } else {
+            when(fixture.getHomeDifficultyWeightMilli()).thenReturn(null);
+        }
+
+        service.onFullTime(1L, 10L);
+
+        verify(payoutRepository, never()).save(any());
+        verify(payoutRepository, never()).saveAll(any());
+        verifyNoInteractions(walletRepository, accountTransactionService);
+    }
+
+    @Test
+    @DisplayName("FT 실제 결장 스탯의 0원은 미정산 임시 기록으로 남긴다")
+    void fullTimePersistsKnownZeroAsProvisional() {
+        givenFullTimeInputs();
+        when(playerMatchStatRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenReturn(Optional.of(matchStat(MatchSide.HOME, 0, 0, 0, 6_500, 0)));
+
+        service.onFullTime(1L, 10L);
+
+        ArgumentCaptor<DividendPayout> payoutCaptor = ArgumentCaptor.forClass(DividendPayout.class);
+        verify(payoutRepository).save(payoutCaptor.capture());
+        assertEquals(0L, payoutCaptor.getValue().getStatScoreMilli());
+        assertEquals(0L, payoutCaptor.getValue().getPerShareAmount());
+        assertNull(payoutCaptor.getValue().getSettledAt());
+        verifyNoInteractions(walletRepository, accountTransactionService);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = FixtureStatus.class,
+            names = {"FINISHED", "SETTLEMENT_HELD", "SETTLEMENT_CANCELED", "SETTLED"})
+    @DisplayName("종료 이후 미리보기는 저장된 배당 결과와 상태를 읽고 다시 계산하지 않는다")
+    void postFullTimePreviewUsesPersistedPayoutWithoutRecalculation(FixtureStatus status) {
+        givenPreviewInputs(status);
+        Instant settledAt = status == FixtureStatus.SETTLED ? FIXED_NOW : null;
+        DividendPayout stored = payout(100L, 1_000L, 100L, settledAt);
+        when(payoutRepository.findByFixtureId(1L)).thenReturn(List.of(stored));
+
+        var preview = service.getFixtureDividends(1L).getFirst();
+
+        assertEquals(1_000L, preview.statScoreMilli());
+        assertEquals(100L, preview.perShareAmountUnit());
+        assertEquals(status, preview.fixtureStatus());
+        assertEquals(settledAt, preview.settledAt());
+        verify(statScoreCalculator, never()).calculateMilli(any());
+        verify(payoutRepository, never()).save(any());
+        verifyNoInteractions(walletRepository, accountTransactionService, entitlementRepository);
+    }
+
+    @Test
+    @DisplayName("종료 뒤 배당 행이 없으면 최신 스탯으로 재계산하거나 0원으로 대체하지 않는다")
+    void postFullTimePreviewKeepsMissingPayoutUnknown() {
+        givenPreviewInputs(FixtureStatus.FINISHED);
+        when(payoutRepository.findByFixtureId(1L)).thenReturn(List.of());
+
+        var preview = service.getFixtureDividends(1L).getFirst();
+
+        assertNull(preview.statScoreMilli());
+        assertNull(preview.perShareAmountUnit());
+        assertNull(preview.settledAt());
+        assertEquals(FixtureStatus.FINISHED, preview.fixtureStatus());
+        verify(statScoreCalculator, never()).calculateMilli(any());
+        verify(payoutRepository, never()).save(any());
+    }
+
+    private Fixture givenFullTimeInputs() {
+        Player player = mock(Player.class);
+        Fixture fixture = mock(Fixture.class);
+        when(player.getId()).thenReturn(10L);
+        when(fixture.getId()).thenReturn(1L);
+        when(fixture.getStatus()).thenReturn(FixtureStatus.FINISHED);
+        when(player.getDividendUnit()).thenReturn(100L);
+        when(playerRepository.findWithLockById(10L)).thenReturn(Optional.of(player));
+        when(fixtureRepository.findWithLockById(1L)).thenReturn(Optional.of(fixture));
+        when(fixture.getHomeDifficultyWeightMilli()).thenReturn(1_000L);
+        when(playerMatchStatRepository.findByFixtureIdAndPlayerId(1L, 10L))
+                .thenReturn(Optional.of(matchStat(MatchSide.HOME, 90, 0, 0, 6_500, 0)));
+        when(payoutRepository.save(any(DividendPayout.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        return fixture;
+    }
+
+    private void givenPreviewInputs(FixtureStatus status) {
+        Fixture fixture = mock(Fixture.class);
+        Player player = mock(Player.class);
+        when(fixture.getStatus()).thenReturn(status);
+        when(fixture.getHomeDifficultyWeightMilli()).thenReturn(1_000L);
+        when(fixtureRepository.findById(1L)).thenReturn(Optional.of(fixture));
+        when(player.getId()).thenReturn(10L);
+        when(player.getName()).thenReturn("Player");
+        when(player.getDividendUnit()).thenReturn(100L);
+        when(fixtureListedPlayerRepository.findByFixtureIdOrderByPlayerIdAsc(1L)).thenReturn(List.of(
+                com.dfkef.footballstock.feed.domain.FixtureListedPlayer.builder()
+                        .fixtureId(1L).playerId(10L).teamSide(MatchSide.HOME).externalTeamId(30L).build()));
+        when(playerRepository.findAllById(List.of(10L))).thenReturn(List.of(player));
+        // 저장된 배당과 일부러 다른 최신 스탯: 재계산하면 S=9,000, 주당 900이 된다.
+        when(playerMatchStatRepository.findByFixtureIdAndPlayerIdIn(1L, List.of(10L)))
+                .thenReturn(List.of(matchStat(MatchSide.HOME, 90, 1, 0, 6_500, 0)));
+    }
+
+    private DividendPayout payout(long id, long score, long amount, Instant settledAt) {
+        DividendPayout payout = spy(DividendPayout.builder()
+                .fixtureId(1L).playerId(10L).statScoreMilli(score)
+                .perShareAmount(amount).settledAt(settledAt).build());
+        // 영속화가 부여한 ID만 준비한다. 점수·금액·정산 상태는 실제 도메인 값을 유지한다.
+        doReturn(id).when(payout).getId();
+        return payout;
     }
 
     private void givenSettlement(

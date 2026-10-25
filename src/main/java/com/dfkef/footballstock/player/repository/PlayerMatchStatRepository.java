@@ -22,7 +22,7 @@ public interface PlayerMatchStatRepository extends JpaRepository<PlayerMatchStat
     /** 배당 정산이 S의 입력을 읽는 통로 — {@code DividendService.settle}이 이 행 하나만 본다. */
     Optional<PlayerMatchStat> findByFixtureIdAndPlayerId(Long fixtureId, Long playerId);
 
-    /** 관리자 배당 미리보기의 명단 선수 스탯을 한 쿼리로 읽는다. 호출: {@code DividendService.getFixtureDividendPreview}. */
+    /** 공개 경기별 배당 조회의 명단 선수 스탯을 한 쿼리로 읽는다. 호출: {@code DividendService.getFixtureDividends}. */
     List<PlayerMatchStat> findByFixtureIdAndPlayerIdIn(Long fixtureId, Collection<Long> playerIds);
 
     /**

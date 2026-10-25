@@ -71,7 +71,10 @@ public class CurrentClubSelector {
         return selectedTeam;
     }
 
-    /** 참가 대회 자료를 모두 검증하고 지원 정규리그와 겹치는 후보만 반환한다. 공급자와 기존 select가 사용한다. */
+    /**
+     * 참가 대회 자료를 모두 검증하고 지원 정규리그와 겹치는 후보만 반환한다. 공급자와 기존 select가 사용한다.
+     * <p><b>호출하는 곳</b>: {@code ApiFootballListingDataProvider.inspectCurrentClub} 1단계, {@link #select} 1단계.
+     */
     public List<TeamCandidate> filterSupportedCandidates(List<TeamCandidate> candidates,
             Map<Long, List<Long>> currentLeagueIdsByTeam, Map<Long, Integer> supportedLeagueRanks) {
         return candidates.stream()
@@ -80,21 +83,39 @@ public class CurrentClubSelector {
                 .toList();
     }
 
-    /** 후보 전체가 같은 구단이 아닐 때만 이적 조회가 필요하다. 순위 오류·동률은 이적 단계로 넘기지 않는다. */
+    /**
+     * 후보 전체가 같은 구단이 아닐 때만 이적 조회가 필요하다. 순위 오류·동률은 이적 단계로 넘기지 않는다.
+     * <p><b>호출하는 곳</b>: {@code ApiFootballListingDataProvider.inspectCurrentClub} 3단계.
+     */
     public boolean requiresTransferCheck(List<TeamCandidate> candidates, Map<Long, Set<Long>> sameClubGroups) {
         return candidates.size() > 1 && !isSameClub(candidates, sameClubGroups);
     }
 
-    /** 하나의 후보 또는 확인된 같은 구단을 선택한다. 순위가 불완전하거나 동률이면 null로 관리자 확인을 남긴다. */
+    /**
+     * 하나의 후보 또는 확인된 같은 구단을 선택한다. 순위가 불완전하거나 동률이면 null로 관리자 확인을 남긴다.
+     *
+     * <p><b>예시</b>: 같은 구단 묶음으로 확인된 두 후보가 각각 순위 1·5인 리그에 참가하면 순위 1 쪽을 고른다.
+     * 둘 다 순위 1이거나 한쪽 순위가 없으면 null이다.
+     *
+     * <p><b>호출하는 곳</b>: {@code ApiFootballListingDataProvider.inspectCurrentClub} 3단계, {@link #select} 3단계.
+     */
     public TeamCandidate selectConfirmedClub(List<TeamCandidate> candidates,
             Map<Long, List<Long>> currentLeagueIdsByTeam, Map<Long, Integer> supportedLeagueRanks,
             Map<Long, Set<Long>> sameClubGroups) {
+        /*
+            1단계: 후보가 하나면 그 팀이다. 없거나 같은 구단 묶음이 아니면 여기서는 고르지 않는다
+         */
         if (candidates.size() == 1) {
             return candidates.getFirst();
         }
         if (candidates.isEmpty() || !isSameClub(candidates, sameClubGroups)) {
             return null;
         }
+
+        /*
+            2단계: 지원 정규리그 순위가 가장 높은(숫자가 작은) 팀을 고른다.
+                  순위를 비교할 수 없는 후보가 있거나 1위가 둘 이상이면 null이다
+         */
 
         TeamCandidate selectedTeam = null;
         int bestRank = Integer.MAX_VALUE;
@@ -127,32 +148,55 @@ public class CurrentClubSelector {
      */
     public TeamCandidate selectByTransfers(List<TeamCandidate> candidates, List<TransferRecord> transfers,
                                           LocalDate today) {
+        /*
+            1단계: 오늘까지 일어난 이동 중 가장 최근 날짜를 찾는다. 미래 날짜 이동은 아직 적용하지 않는다
+         */
         LocalDate latestDate = transfers.stream()
                 .map(TransferRecord::date)
                 .filter(date -> !date.isAfter(today))
                 .max(Comparator.naturalOrder())
                 .orElse(null);
         if (latestDate == null) {
+            log.info("Current club transfer check found no past transfer. candidates={}",
+                    candidates.stream().map(TeamCandidate::externalTeamId).toList());
             return null;
         }
 
-        // 같은 이동은 원문 type이 달라도 하나다. 최신 이동이 잘못됐다고 과거 기록으로 대신하지 않는다.
+        /*
+            2단계: 그 날짜의 이동이 하나뿐이어야 한다.
+                  같은 이동은 원문 type이 달라도 하나다. 최신 이동이 잘못됐다고 과거 기록으로 대신하지 않는다
+         */
         List<TransferRecord> latestTransfers = transfers.stream()
                 .filter(transfer -> transfer.date().equals(latestDate))
                 .map(transfer -> new TransferRecord(transfer.date(), transfer.teamOutId(), transfer.teamInId()))
                 .distinct()
                 .toList();
         if (latestTransfers.size() != 1) {
+            log.info("Current club transfer check found conflicting transfers. date={}, transferCount={}",
+                    latestDate, latestTransfers.size());
             return null;
         }
+
+        /*
+            3단계: 출발·도착 팀이 모두 있고 서로 달라야 하며, 도착 팀이 후보 안에 있어야 그 팀을 고른다
+         */
         TransferRecord latest = latestTransfers.getFirst();
         if (latest.teamOutId() <= 0 || latest.teamInId() <= 0 || latest.teamOutId() == latest.teamInId()) {
+            log.info("Current club transfer check found invalid latest transfer. date={}, teamOutId={}, teamInId={}",
+                    latest.date(), latest.teamOutId(), latest.teamInId());
             return null;
         }
+        log.info("Current club transfer check. date={}, teamInId={}, candidates={}",
+                latest.date(), latest.teamInId(), candidates.stream().map(TeamCandidate::externalTeamId).toList());
         return candidates.stream()
                 .filter(candidate -> candidate.externalTeamId() == latest.teamInId())
-                .findFirst().orElse(null);
+                .findFirst()
+                .orElse(null);
     }
+
+    /*
+        PRIVATE
+     */
 
     /** 후보 전체가 확인된 같은 구단 묶음 하나에 들어 있지 않으면 보류한다. 이름이 비슷해도 묶지 않는다. */
     private void requireSameClub(List<TeamCandidate> candidates, Map<Long, Set<Long>> sameClubGroups) {
@@ -163,6 +207,7 @@ public class CurrentClubSelector {
         log.info("Current club comparison uses confirmed club relationship. teamIds={}", teamIds);
     }
 
+    /** 후보 전체가 확인된 같은 구단 묶음 하나에 모두 들어 있는지. 호출: {@link #requireSameClub}, {@link #requiresTransferCheck}, {@link #selectConfirmedClub}. */
     private boolean isSameClub(List<TeamCandidate> candidates, Map<Long, Set<Long>> sameClubGroups) {
         List<Long> teamIds = candidates.stream().map(TeamCandidate::externalTeamId).toList();
         return sameClubGroups.values().stream().anyMatch(group -> group.containsAll(teamIds));

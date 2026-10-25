@@ -127,6 +127,28 @@ class FixtureSettlementServiceSupplementTest {
         }
     }
 
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = FixtureStatus.class,
+            names = {"FINISHED", "SETTLEMENT_HELD", "SETTLED"})
+    @DisplayName("기존 명단 선수의 보완은 FT 보유량을 다시 수집하지 않고 SETTLED만 정산한다")
+    void existingRosterSupplementDoesNotRecaptureFullTimeHolders(FixtureStatus status) {
+        stubSupplementableFixture(status);
+        when(listedPlayerRepository.existsById(new FixtureListedPlayerId(FIXTURE_ID, PLAYER_ID)))
+                .thenReturn(true);
+        when(dividendService.isPlayerSettled(FIXTURE_ID, PLAYER_ID)).thenReturn(false);
+
+        service.supplementPlayer(FIXTURE_ID, PLAYER_ID, MatchSide.HOME);
+
+        verify(listedPlayerRepository, never()).save(org.mockito.ArgumentMatchers.any());
+        // 권리 목록이 비어 있어도 원래 FT 보유자가 0명이었던 명단일 수 있다.
+        verify(dividendService, never()).onFullTime(FIXTURE_ID, PLAYER_ID);
+        if (status == FixtureStatus.SETTLED) {
+            verify(dividendService).settle(FIXTURE_ID, PLAYER_ID);
+        } else {
+            verify(dividendService, never()).settle(FIXTURE_ID, PLAYER_ID);
+        }
+    }
+
     @Test
     @DisplayName("같은 SETTLED 선수 보완 요청이 반복돼도 준비와 지급은 한 번만 수행한다")
     void repeatedSupplementDoesNotPayTwice() {

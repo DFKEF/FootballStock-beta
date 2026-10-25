@@ -1,9 +1,11 @@
 package com.dfkef.footballstock.market.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.dfkef.footballstock.market.service.HoldingQueryService;
 import com.dfkef.footballstock.market.dto.HoldingQueryResponse;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -13,6 +15,8 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -26,6 +30,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
+import tools.jackson.databind.json.JsonMapper;
 
 /** 보유 합계·상세·오늘 경기 조회가 실제 MySQL 관계를 따라 동작하는지 검증한다. */
 @DataJpaTest
@@ -77,7 +82,23 @@ class HoldingQueryIntegrationTest {
     @Test
     @DisplayName("전체 합계는 예약 수량까지 포함한 종목별 평가금액과 평가손익의 합이다")
     void calculatesPortfolioTotalsFromOwnedHoldings() {
+        jdbcTemplate.update("""
+                INSERT INTO team (api_football_team_id, name, national, logo_img_url)
+                VALUES (50, 'Manchester City', FALSE, 'https://example.com/city.png')
+                """);
+        jdbcTemplate.update("UPDATE player SET external_team_id = 50 WHERE id = ?", HAALAND_ID);
         HoldingQueryResponse.Portfolio portfolio = holdingQueryService.getMyPortfolio(MEMBER_ID);
+
+        JsonMapper mapper = JsonMapper.builder().build();
+        for (HoldingQueryResponse.Holding holding : portfolio.holdings()) {
+            tools.jackson.databind.JsonNode json = mapper.readTree(mapper.writeValueAsString(holding));
+            assertTrue(json.has("teamLogoUrl"));
+            if (holding.playerId() == HAALAND_ID) {
+                assertEquals("https://example.com/city.png", json.path("teamLogoUrl").asString());
+            } else {
+                assertTrue(json.path("teamLogoUrl").isNull());
+            }
+        }
 
         assertEquals(2, portfolio.holdings().size());
         assertEquals(85_000_000L, portfolio.totalMarketValueUnit());
@@ -98,6 +119,38 @@ class HoldingQueryIntegrationTest {
         assertEquals(5L, detail.lockedQuantity());
         assertEquals(5_000_000L, detail.averagePriceUnit());
         assertEquals(120_000L, detail.cumulativeDividendUnit());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = FixtureStatus.class,
+            names = {"FINISHED", "SETTLEMENT_HELD", "SETTLEMENT_CANCELED", "SETTLED"})
+    @DisplayName("누적 배당은 임시·보류·취소·확정 주당액과 무관하게 실제 지급 거래 기록만 합산한다")
+    void cumulativeDividendUsesCashLedgerInsteadOfPayoutEstimates(FixtureStatus status) {
+        // 배당 주당액과 현재 보유 수량으로 재계산한 값은 실제 지급 거래 기록과 다르게 준비한다.
+        insertFixture(700L, "paid-dividend", NOW.minusSeconds(3L * 86_400L));
+        insertFixture(701L, "provisional-dividend", NOW.minusSeconds(2L * 86_400L));
+        jdbcTemplate.update("UPDATE fixture SET status = 'SETTLED', finished_at = ? WHERE id = 700",
+                utcTimestamp(NOW.minusSeconds(3L * 86_400L - 7_200L)));
+        jdbcTemplate.update("UPDATE fixture SET status = ?, finished_at = ? WHERE id = 701",
+                status.name(), utcTimestamp(NOW.minusSeconds(2L * 86_400L - 7_200L)));
+        jdbcTemplate.update("""
+                INSERT INTO dividend_payout
+                    (fixture_id, player_id, stat_score_milli, per_share_amount, settled_at)
+                VALUES (700, ?, 10000, 8000, ?), (701, ?, 20000, 400000, ?)
+                """, HAALAND_ID, utcTimestamp(NOW.minusSeconds(86_400)),
+                HAALAND_ID, status == FixtureStatus.SETTLED ? utcTimestamp(NOW.minusSeconds(60)) : null);
+        insertDividend("member-player-first", MEMBER_ID, HAALAND_ID, 120_000L);
+        insertDividend("member-player-second", MEMBER_ID, HAALAND_ID, 30_000L);
+        insertDividend("other-member", OTHER_MEMBER_ID, HAALAND_ID, 90_000L);
+        insertDividend("other-player", MEMBER_ID, FODEN_ID, 40_000L);
+
+        HoldingQueryResponse.Holding detail = holdingQueryService.getMyHolding(MEMBER_ID, HAALAND_ID);
+        HoldingQueryResponse.Holding portfolioHolding = holdingQueryService.getMyPortfolio(MEMBER_ID)
+                .holdings().stream().filter(holding -> holding.playerId() == HAALAND_ID).findFirst().orElseThrow();
+
+        assertEquals(150_000L, detail.cumulativeDividendUnit());
+        assertEquals(150_000L, portfolioHolding.cumulativeDividendUnit());
+        assertEquals(detail.unrealizedPnlUnit() + 150_000L, detail.totalProfitUnit());
     }
 
     @Test

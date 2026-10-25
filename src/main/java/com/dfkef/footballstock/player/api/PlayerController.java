@@ -83,21 +83,21 @@ public class PlayerController {
     }
 
     /**
-     * 선수의 경기별 확정 배당을 최근 10경기·이번 시즌·전체 범위로 조회한다.
+     * 선수의 경기별 가계산·보류·취소·확정 배당을 최근 10경기·이번 시즌·전체 범위로 조회한다.
      *
      * @param id 조회할 선수 ID
      * @param range 배당 조회 범위. 생략하면 최근 10경기
      * @param pageable 페이지 번호·크기
-     * @return 경기 시작 시각이 최신인 순서의 확정 배당 페이지
+     * @return 경기 시작 시각이 최신인 순서의 배당 결과 페이지
      */
     @GetMapping("/{id}/dividend")
-    @Operation(summary = "선수 배당 이력 조회", description = "RECENT_10, CURRENT_SEASON 또는 ALL 범위의 경기별 확정 배당을 조회합니다.")
+    @Operation(summary = "선수 배당 이력 조회", description = "RECENT_10, CURRENT_SEASON 또는 ALL 범위의 가계산·보류·취소·확정 결과를 조회합니다. 미정산 settledAt은 null입니다.")
     public Page<PlayerDividendResponse> getPlayerDividends(
             @PathVariable long id,
             @RequestParam(defaultValue = "RECENT_10") PlayerService.DividendRange range,
             @PageableDefault(size = 10) Pageable pageable
     ) {
-        // 선택한 기간 범위 안에서 경기별 확정 배당을 조회한다.
+        // 선택한 기간 범위 안에서 저장된 경기별 배당 결과를 조회한다.
         return playerService.getPlayerDividends(id, range, pageable);
     }
 }

@@ -43,6 +43,9 @@ import com.dfkef.footballstock.player.domain.CompetitionType;
 import com.dfkef.footballstock.player.domain.Es0SeasonInputSnapshot;
 import com.dfkef.footballstock.player.domain.LeagueStrengthSnapshot;
 import com.dfkef.footballstock.player.domain.ListingCheckStatus;
+import com.dfkef.footballstock.player.domain.ListingStatAction;
+import com.dfkef.footballstock.player.domain.ListingStatReviewReason;
+import com.dfkef.footballstock.player.domain.ListingStatReviewResolution;
 import com.dfkef.footballstock.player.domain.Player;
 import com.dfkef.footballstock.player.domain.PlayerStatus;
 import com.dfkef.footballstock.player.domain.Team;
@@ -60,6 +63,7 @@ import com.dfkef.footballstock.player.provider.dto.ListingData.TransferRecord;
 import com.dfkef.footballstock.player.provider.PlayerSeasonStatsProvider;
 import com.dfkef.footballstock.player.provider.dto.SeasonCompetitionStats;
 import com.dfkef.footballstock.player.repository.CompetitionClassificationRepository;
+import com.dfkef.footballstock.player.repository.CompetitionRepository;
 import com.dfkef.footballstock.player.repository.Es0SeasonInputSnapshotRepository;
 import com.dfkef.footballstock.player.repository.LeagueStrengthSnapshotRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
@@ -121,6 +125,7 @@ class ListingServiceTest {
     private BotOrderService botOrderService;
     private TeamRepository teamRepository;
     private CompetitionClassificationRepository classificationRepository;
+    private CompetitionRepository competitionRepository;
     private LeagueStrengthSnapshotRepository strengthRepository;
     private Es0SeasonInputSnapshotRepository seasonInputRepository;
     private MarketConfigService marketConfigService;
@@ -138,6 +143,7 @@ class ListingServiceTest {
         botOrderService = mock(BotOrderService.class);
         teamRepository = mock(TeamRepository.class);
         classificationRepository = mock(CompetitionClassificationRepository.class);
+        competitionRepository = mock(CompetitionRepository.class);
         strengthRepository = mock(LeagueStrengthSnapshotRepository.class);
         seasonInputRepository = mock(Es0SeasonInputSnapshotRepository.class);
         marketConfigService = mock(MarketConfigService.class);
@@ -163,6 +169,7 @@ class ListingServiceTest {
                 botOrderService,
                 teamRepository,
                 classificationRepository,
+                competitionRepository,
                 strengthRepository,
                 seasonInputRepository,
                 marketConfigService,
@@ -542,7 +549,7 @@ class ListingServiceTest {
         }
 
         @Test
-        @DisplayName("포함 대회에 출전했고 평균 평점이 없으면 상장을 거부한다")
+        @DisplayName("포함 대회의 평점 검토가 미해결이면 업무 예외로 상장을 거부한다")
         void rejectsMissingRatingInIncludedCompetition() {
             givenStandardListing(2023, 2024);
             when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
@@ -550,29 +557,33 @@ class ListingServiceTest {
                             CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID,
                             1, 1, 0, 0, null, 0, 90)));
 
-            IllegalStateException exception = assertThrows(
-                    IllegalStateException.class,
+            BusinessException exception = assertThrows(
+                    BusinessException.class,
                     () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider)
             );
 
-            assertTrue(exception.getMessage().contains("average rating missing"));
+            assertEquals(ErrorCode.LISTING_REVIEW_REQUIRED, exception.getErrorCode());
             verify(playerRepository, never()).save(any(Player.class));
+            verify(teamRepository, never()).save(any(Team.class));
+            verifyNoInteractions(accountTransactionService, botSetupService, seasonInputRepository);
         }
 
         @Test
-        @DisplayName("클럽 대회의 분류 행이 없으면 조용히 제외하지 않고 상장을 거부한다")
+        @DisplayName("미분류 대회를 제외한 뒤 계산할 대회가 없으면 데이터 부족으로 상장을 거부한다")
         void rejectsListingWhenNoClassifiedCompetitionRemains() {
             givenStandardListing(2023, 2024);
             when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
                     .thenReturn(List.of(tenPointLeagueStat(CLUB_TEAM_ID, 999L)));
 
-            IllegalStateException exception = assertThrows(
-                    IllegalStateException.class,
+            BusinessException exception = assertThrows(
+                    BusinessException.class,
                     () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider)
             );
 
-            assertTrue(exception.getMessage().contains("상장 계산에 포함할 대회가 없습니다"));
+            assertEquals(ErrorCode.LISTING_DATA_INSUFFICIENT, exception.getErrorCode());
             verify(playerRepository, never()).save(any(Player.class));
+            verify(teamRepository, never()).save(any(Team.class));
+            verifyNoInteractions(accountTransactionService, botSetupService, seasonInputRepository);
         }
 
         @Test
@@ -831,10 +842,10 @@ class ListingServiceTest {
         assertTrue(preview.valid());
         classificationRows.remove(DOMESTIC_LEAGUE_ID);
 
-        IllegalStateException exception = assertThrows(IllegalStateException.class,
+        BusinessException exception = assertThrows(BusinessException.class,
                 () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider));
 
-        assertTrue(exception.getMessage().contains("상장 계산에 포함할 대회가 없습니다"));
+        assertEquals(ErrorCode.LISTING_DATA_INSUFFICIENT, exception.getErrorCode());
         verify(playerRepository, never()).save(any(Player.class));
         verify(teamRepository, never()).save(any(Team.class));
         verifyNoInteractions(accountTransactionService, botSetupService, seasonInputRepository);
@@ -897,20 +908,27 @@ class ListingServiceTest {
         verify(playerRepository, never()).save(any(Player.class));
     }
 
-    @Test
-    void previewStillChecksTeamGamesWhenRatingIsMissing() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void previewStillChecksTeamGamesWhenRatingIsMissing(boolean missingGames) {
         givenStandardListing(2023, 2024);
         when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024))
                 .thenReturn(List.of(new SeasonCompetitionStats(
                         CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, 1, 1, 0, 0, null, 0, 90)));
+        if (missingGames) {
+            when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2024)).thenReturn(List.of());
+        }
 
         var preview = service.previewListing(haalandRequest(), seasonStatsProvider, listingDataProvider);
 
         assertTrue(!preview.valid());
         assertTrue(preview.checks().stream().anyMatch(check ->
-                check.code().equals("TEAM_GAMES_2024") && check.status() == ListingCheckStatus.PASSED));
-        assertTrue(preview.checks().stream().anyMatch(check ->
-                check.code().startsWith("RATING_2024") && check.status() == ListingCheckStatus.FAILED));
+                check.code().equals("TEAM_GAMES_2024") && check.status() ==
+                        (missingGames ? ListingCheckStatus.FAILED : ListingCheckStatus.PASSED)));
+        assertNull(preview.es0BaselineMilli());
+        assertNull(preview.dividendUnit());
+        assertEquals(ListingStatReviewResolution.REVIEW_REQUIRED, preview.statReviews().getFirst().resolution());
+        assertEquals(ListingStatReviewReason.MISSING_RATING, preview.statReviews().getFirst().reason());
     }
 
     @Nested
@@ -1389,6 +1407,519 @@ class ListingServiceTest {
         assertEquals(2, result.warnings().size());
         assertEquals(10_000L, capturedPlayer().getEs0BaselineMilli());
         verify(classificationRepository, times(2)).findAll();
+    }
+
+    @Nested
+    @DisplayName("출전 시간과 평점 검토 정책")
+    class ListingStatReviewPolicy {
+
+        @ParameterizedTest
+        @CsvSource(value = {"1,NULL", "1,7000", "3,NULL", "3,7000"}, nullValues = "NULL")
+        void autoExcludesMissingMinutesButKeepsFixturesAndRawValues(int appearances, Integer rating) {
+            givenStandardListing(2023, 2024);
+            SeasonCompetitionStats raw = new SeasonCompetitionStats(
+                    CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, appearances, appearances,
+                    50, 20, rating, 2, null);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(raw));
+
+            // 시간 결측은 득점·출전수를 계산에서 빼고 공식 일정은 분모에 남긴다.
+            var preview = service.previewListing(haalandRequest(1_000), seasonStatsProvider, listingDataProvider);
+            var result = service.listPlayer(haalandRequest(1_000), seasonStatsProvider, listingDataProvider);
+
+            assertTrue(preview.valid());
+            assertEquals(0L, snapshotFor(2024).getAdjustedScoreSumMilli());
+            assertEquals(0, snapshotFor(2024).getAppearances());
+            assertEquals(38, snapshotFor(2024).getTeamGames());
+            assertEquals(preview.statReviews(), result.statReviews());
+            assertEquals(1, preview.statReviews().size());
+            var review = preview.statReviews().getFirst();
+            assertEquals(2024, review.seasonYear());
+            assertEquals(CLUB_TEAM_ID, review.teamId());
+            assertEquals(DOMESTIC_LEAGUE_ID, review.leagueId());
+            assertEquals(appearances, review.appearances());
+            assertEquals(appearances, review.lineups());
+            assertNull(review.minutes());
+            assertEquals(rating, review.avgRatingMilli());
+            assertNull(review.effectiveRatingMilli());
+            assertEquals(ListingStatReviewReason.MISSING_MINUTES, review.reason());
+            assertEquals(ListingStatReviewResolution.AUTO_EXCLUDED, review.resolution());
+            assertEquals(raw, seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024).getFirst());
+            assertEquals(0, preview.seasons().getFirst().appearances());
+            assertEquals(38, preview.seasons().getFirst().teamGames());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {0, 1, 59, 60, 90, 9_000})
+        void missingRatingAlwaysRequiresReviewRegardlessOfMinutes(int minutes) {
+            givenStandardListing(2023, 2024);
+            SeasonCompetitionStats raw = new SeasonCompetitionStats(
+                    CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, 3, 2, 1, 2, null, 1, minutes);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(raw));
+
+            var preview = service.previewListing(haalandRequest(), seasonStatsProvider, listingDataProvider);
+
+            assertFalse(preview.valid());
+            assertNull(preview.es0BaselineMilli());
+            assertNull(preview.dividendUnit());
+            assertEquals(1, preview.statReviews().size());
+            var review = preview.statReviews().getFirst();
+            assertEquals(minutes, review.minutes());
+            assertNull(review.avgRatingMilli());
+            assertNull(review.effectiveRatingMilli());
+            assertEquals(ListingStatReviewReason.MISSING_RATING, review.reason());
+            assertEquals(ListingStatReviewResolution.REVIEW_REQUIRED, review.resolution());
+            assertTrue(preview.checks().stream().anyMatch(check ->
+                    check.code().equals("TEAM_GAMES_2024") && check.status() == ListingCheckStatus.PASSED));
+            BusinessException exception = assertThrows(BusinessException.class,
+                    () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider));
+            assertEquals(ErrorCode.LISTING_REVIEW_REQUIRED, exception.getErrorCode());
+            verify(playerRepository, never()).save(any(Player.class));
+            verify(teamRepository, never()).save(any(Team.class));
+            verifyNoInteractions(accountTransactionService, botSetupService, seasonInputRepository);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {0, 1, 59, 60, 9000})
+        void neutralRatingOnlyReplacesTheRatingComponent(int minutes) {
+            givenStandardListing(2023, 2024);
+            SeasonCompetitionStats raw = new SeasonCompetitionStats(
+                    CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, 3, 2, 1, 2, null, 1, minutes);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(raw));
+            ListingRequest request = requestWithDecisions(1_000, List.of(new ListingRequest.StatDecision(
+                    2024, CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, ListingStatAction.USE_NEUTRAL_RATING)));
+
+            var preview = service.previewListing(request, seasonStatsProvider, listingDataProvider);
+            var result = service.listPlayer(request, seasonStatsProvider, listingDataProvider);
+
+            // 출전 2.5 + 골 8 + 도움 10 - 퇴장 4 = 16.5점이며 평점 항만 0이다.
+            assertTrue(preview.valid());
+            assertEquals(16_500L, snapshotFor(2024).getAdjustedScoreSumMilli());
+            assertEquals(3, snapshotFor(2024).getAppearances());
+            assertEquals(38, snapshotFor(2024).getTeamGames());
+            assertEquals(3_303L, capturedPlayer().getEs0BaselineMilli());
+            assertEquals(60L, capturedPlayer().getDividendUnit());
+            assertEquals(preview.es0BaselineMilli(), capturedPlayer().getEs0BaselineMilli());
+            assertEquals(preview.dividendUnit(), capturedPlayer().getDividendUnit());
+            assertEquals(preview.statReviews(), result.statReviews());
+            var review = result.statReviews().getFirst();
+            assertNull(review.avgRatingMilli());
+            assertEquals(6_500, review.effectiveRatingMilli());
+            assertEquals(minutes, review.minutes());
+            assertEquals(3, review.appearances());
+            assertEquals(2, review.lineups());
+            assertEquals(ListingStatReviewReason.MISSING_RATING, review.reason());
+            assertEquals(ListingStatReviewResolution.ADMIN_NEUTRAL, review.resolution());
+            assertNull(raw.avgRatingMilli());
+            ArgumentCaptor<List<SeasonAdjustedScoreSummary>> summaries = ArgumentCaptor.forClass(List.class);
+            verify(botSetupService).setupBots(eq(persistedPlayer), summaries.capture());
+            assertEquals(preview.seasons(), summaries.getValue());
+        }
+
+        @Test
+        void zeroAppearancesKeepSeasonMetadataAndGamesWithoutRatingReview() {
+            givenStandardListing(2023, 2024);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2023)).thenReturn(List.of(
+                    new SeasonCompetitionStats(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID,
+                            12, 12, 12, 0, 7_000, 0, 1080)));
+            when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2023))
+                    .thenReturn(finishedFixtures(2023, 40, DOMESTIC_LEAGUE_ID));
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(
+                    new SeasonCompetitionStats(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID,
+                            0, 0, 0, 0, null, 0, 0)));
+
+            var preview = service.previewListing(haalandRequest(1_000), seasonStatsProvider, listingDataProvider);
+            var result = service.listPlayer(haalandRequest(1_000), seasonStatsProvider, listingDataProvider);
+
+            assertTrue(preview.valid());
+            assertTrue(preview.statReviews().isEmpty());
+            assertTrue(result.statReviews().isEmpty());
+            assertEquals(100L, preview.listingPricePt());
+            assertEquals(900L, preview.es0BaselineMilli());
+            assertEquals(222L, preview.dividendUnit());
+            assertEquals(900L, capturedPlayer().getEs0BaselineMilli());
+            assertEquals(222L, capturedPlayer().getDividendUnit());
+            assertEquals(120_000L, snapshotFor(2023).getAdjustedScoreSumMilli());
+            assertEquals(40, snapshotFor(2023).getTeamGames());
+            assertEquals(12, snapshotFor(2023).getAppearances());
+            assertEquals(0L, snapshotFor(2024).getAdjustedScoreSumMilli());
+            assertEquals(38, snapshotFor(2024).getTeamGames());
+            assertEquals(0, snapshotFor(2024).getAppearances());
+            assertEquals(Set.of(DOMESTIC_LEAGUE_ID), preview.seasons().getFirst().competitionIds());
+            verify(seasonInputRepository).saveCompetition(PLAYER_ID, 2024, DOMESTIC_LEAGUE_ID);
+            ArgumentCaptor<List<SeasonAdjustedScoreSummary>> summaries = ArgumentCaptor.forClass(List.class);
+            verify(botSetupService).setupBots(eq(persistedPlayer), summaries.capture());
+            assertEquals(preview.seasons(), summaries.getValue());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"missingMinutes", "zeroAppearances", "adminExcluded"})
+        void retainedDomesticLeagueMetadataSuppliesCupCoefficient(String variant) {
+            givenStandardListing(2023, 2024);
+            givenClassification(45L, DOMESTIC_CUP_PRIMARY);
+            givenStrength(DOMESTIC_LEAGUE_ID, 1_500L);
+            when(marketConfigService.getLong(DOMESTIC_CUP_PRIMARY.name())).thenReturn(800L);
+            Integer minutes = variant.equals("missingMinutes") ? null : 0;
+            int appearances = variant.equals("zeroAppearances") ? 0 : 1;
+            SeasonCompetitionStats metadata = new SeasonCompetitionStats(
+                    CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, appearances, appearances, 0, 0, null, 0, minutes);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(
+                    metadata, oneGoalStat(CLUB_TEAM_ID, 45L)));
+            when(listingDataProvider.fetchSeasonCalendar(2024)).thenReturn(List.of(
+                    calendar(2024, DOMESTIC_LEAGUE_ID), calendar(2024, 45L)));
+            List<TeamSeasonFixture> fixtures = new ArrayList<>(finishedFixtures(2024, 38, DOMESTIC_LEAGUE_ID));
+            fixtures.add(fixture(90001L, "2024-09-01", 45L, "FT"));
+            fixtures.add(fixture(90002L, "2024-09-02", 45L, "FT"));
+            when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2024)).thenReturn(fixtures);
+            ListingRequest request = variant.equals("adminExcluded")
+                    ? requestWithDecisions(1_000, List.of(new ListingRequest.StatDecision(
+                    2024, CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, ListingStatAction.EXCLUDE)))
+                    : haalandRequest(1_000);
+
+            var preview = service.previewListing(request, seasonStatsProvider, listingDataProvider);
+            var result = service.listPlayer(request, seasonStatsProvider, listingDataProvider);
+
+            // 컵 생산 8 × (리그 강도 1.5 × 컵 계수 0.8) + 출전 1 = 10.6점이다.
+            assertTrue(preview.valid());
+            assertEquals(10_600L, snapshotFor(2024).getAdjustedScoreSumMilli());
+            assertEquals(1, snapshotFor(2024).getAppearances());
+            assertEquals(variant.equals("adminExcluded") ? 2 : 40, snapshotFor(2024).getTeamGames());
+            assertEquals(preview.statReviews(), result.statReviews());
+            if (variant.equals("adminExcluded")) {
+                var review = result.statReviews().getFirst();
+                assertEquals(ListingStatReviewResolution.ADMIN_EXCLUDED, review.resolution());
+                assertEquals(ListingStatReviewReason.MISSING_RATING, review.reason());
+                assertNull(review.avgRatingMilli());
+                assertNull(review.effectiveRatingMilli());
+                assertEquals(0, review.minutes());
+                assertEquals(1, review.appearances());
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"duplicate", "nonexistent", "wrongSeason", "normalRating", "autoExcluded",
+                "national", "excludedCompetition", "unclassifiedCompetition", "nullAction"})
+        void rejectsDecisionsOutsideUnresolvedIncludedRows(String variant) {
+            givenStandardListing(2023, 2024);
+            long teamId = variant.equals("national") ? 10L : CLUB_TEAM_ID;
+            long leagueId = variant.equals("excludedCompetition") || variant.equals("unclassifiedCompetition")
+                    ? 667L : DOMESTIC_LEAGUE_ID;
+            if (variant.equals("excludedCompetition")) {
+                givenClassification(leagueId, EXCLUDED_FROM_ES0);
+            }
+            Integer rating = variant.equals("normalRating") ? 7_000 : null;
+            Integer minutes = variant.equals("autoExcluded") ? null : 90;
+            SeasonCompetitionStats raw = new SeasonCompetitionStats(teamId, leagueId,
+                    1, 1, 0, 0, rating, 0, minutes);
+            List<SeasonCompetitionStats> stats = variant.equals("national")
+                    ? List.of(tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID), raw) : List.of(raw);
+            if (variant.equals("national")) {
+                Team nationalTeam = team(true);
+                when(teamRepository.findById(teamId)).thenReturn(Optional.of(nationalTeam));
+            }
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(stats);
+            var decision = new ListingRequest.StatDecision(variant.equals("wrongSeason") ? 2022 : 2024,
+                    teamId, variant.equals("nonexistent") ? 999L : leagueId,
+                    variant.equals("nullAction") ? null : ListingStatAction.USE_NEUTRAL_RATING);
+            List<ListingRequest.StatDecision> decisions = variant.equals("duplicate")
+                    ? List.of(decision, decision) : List.of(decision);
+            ListingRequest request = requestWithDecisions(1_000, decisions);
+
+            BusinessException previewException = assertThrows(BusinessException.class,
+                    () -> service.previewListing(request, seasonStatsProvider, listingDataProvider));
+            assertEquals(ErrorCode.INVALID_LISTING_STAT_DECISION, previewException.getErrorCode());
+            BusinessException exception = assertThrows(BusinessException.class,
+                    () -> service.listPlayer(request, seasonStatsProvider, listingDataProvider));
+            assertEquals(ErrorCode.INVALID_LISTING_STAT_DECISION, exception.getErrorCode());
+            verify(playerRepository, never()).save(any(Player.class));
+            verify(teamRepository, never()).save(any(Team.class));
+            verifyNoInteractions(accountTransactionService, botSetupService, seasonInputRepository);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"missingMinutes", "zeroAppearances"})
+        void rejectsTwoSeasonsWithoutEffectiveAppearances(String variant) {
+            givenStandardListing(2023, 2024);
+            for (int season : List.of(2023, 2024)) {
+                when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, season)).thenReturn(List.of(
+                        new SeasonCompetitionStats(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID,
+                                variant.equals("zeroAppearances") ? 0 : 3, 0, 0, 0,
+                                null, 0, variant.equals("missingMinutes") ? null : 0)));
+            }
+
+            var preview = service.previewListing(haalandRequest(), seasonStatsProvider, listingDataProvider);
+
+            assertFalse(preview.valid());
+            assertNull(preview.es0BaselineMilli());
+            assertNull(preview.dividendUnit());
+            BusinessException exception = assertThrows(BusinessException.class,
+                    () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider));
+            assertEquals(ErrorCode.LISTING_DATA_INSUFFICIENT, exception.getErrorCode());
+            verify(playerRepository, never()).save(any(Player.class));
+            verifyNoInteractions(accountTransactionService, botSetupService, seasonInputRepository);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"differentTeam", "differentSeason", "differentLeague"})
+        void decisionOnlyResolvesItsSeasonTeamAndCompetitionKey(String variant) {
+            givenStandardListing(2023, 2024);
+            SeasonCompetitionStats selected = new SeasonCompetitionStats(
+                    CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, 1, 1, 0, 0, null, 0, 90);
+            long otherTeamId = variant.equals("differentTeam") ? 60L : CLUB_TEAM_ID;
+            long otherLeagueId = variant.equals("differentLeague") ? 45L : DOMESTIC_LEAGUE_ID;
+            SeasonCompetitionStats other = new SeasonCompetitionStats(
+                    otherTeamId, otherLeagueId, 1, 1, 0, 0, null, 0, 90);
+            if (variant.equals("differentSeason")) {
+                when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2023)).thenReturn(List.of(other));
+                when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(selected));
+            } else {
+                when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(selected, other));
+            }
+            if (variant.equals("differentTeam")) {
+                Team otherTeam = team(false);
+                when(teamRepository.findById(otherTeamId)).thenReturn(Optional.of(otherTeam));
+                when(listingDataProvider.fetchTransfers(EXTERNAL_PLAYER_ID)).thenReturn(List.of(
+                        new TransferRecord(LocalDate.of(2025, 1, 1), 60L, CLUB_TEAM_ID)));
+                when(listingDataProvider.fetchTeamSeasonFixtures(60L, 2024)).thenReturn(List.of(
+                        fixture(6001L, "2024-09-01", DOMESTIC_LEAGUE_ID, "FT")));
+            }
+            if (variant.equals("differentLeague")) {
+                givenClassification(otherLeagueId, DOMESTIC_CUP_PRIMARY);
+                when(listingDataProvider.fetchSeasonCalendar(2024)).thenReturn(List.of(
+                        calendar(2024, DOMESTIC_LEAGUE_ID), calendar(2024, otherLeagueId)));
+            }
+            ListingRequest request = requestWithDecisions(1_000, List.of(new ListingRequest.StatDecision(
+                    2024, CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, ListingStatAction.USE_NEUTRAL_RATING)));
+
+            var preview = service.previewListing(request, seasonStatsProvider, listingDataProvider);
+
+            assertFalse(preview.valid());
+            assertNull(preview.es0BaselineMilli());
+            assertNull(preview.dividendUnit());
+            assertEquals(2, preview.statReviews().size());
+            assertEquals(1L, preview.statReviews().stream().filter(review ->
+                    review.resolution() == ListingStatReviewResolution.ADMIN_NEUTRAL).count());
+            var unresolved = preview.statReviews().stream().filter(review ->
+                    review.resolution() == ListingStatReviewResolution.REVIEW_REQUIRED).findFirst().orElseThrow();
+            assertEquals(variant.equals("differentSeason") ? 2023 : 2024, unresolved.seasonYear());
+            assertEquals(otherTeamId, unresolved.teamId());
+            assertEquals(otherLeagueId, unresolved.leagueId());
+            assertNull(unresolved.avgRatingMilli());
+            assertNull(unresolved.effectiveRatingMilli());
+            BusinessException exception = assertThrows(BusinessException.class,
+                    () -> service.listPlayer(request, seasonStatsProvider, listingDataProvider));
+            assertEquals(ErrorCode.LISTING_REVIEW_REQUIRED, exception.getErrorCode());
+            verify(playerRepository, never()).save(any(Player.class));
+            verifyNoInteractions(accountTransactionService, botSetupService, seasonInputRepository);
+        }
+
+        @Test
+        void keepsSelectedZeroSeasonInsteadOfFallingBackToOlderSeason() {
+            givenStandardListing(2023, 2024);
+            when(seasonStatsProvider.fetchSeasons(EXTERNAL_PLAYER_ID)).thenReturn(List.of(2022, 2023, 2024));
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(
+                    new SeasonCompetitionStats(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, 3, 1, 5, 0, null, 0, null)));
+
+            var preview = service.previewListing(haalandRequest(1_000), seasonStatsProvider, listingDataProvider);
+            service.listPlayer(haalandRequest(1_000), seasonStatsProvider, listingDataProvider);
+
+            assertTrue(preview.valid());
+            assertEquals(List.of(2024, 2023), preview.seasons().stream()
+                    .map(SeasonAdjustedScoreSummary::seasonYear).toList());
+            assertEquals(0L, snapshotFor(2024).getAdjustedScoreSumMilli());
+            assertEquals(3_000L, capturedPlayer().getEs0BaselineMilli());
+            verify(seasonStatsProvider, never()).fetchSeasonStats(EXTERNAL_PLAYER_ID, 2022);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {0, 6_000})
+        void positiveAppearancesWithZeroScoresAreSufficient(int rating) {
+            givenStandardListing(2023, 2024);
+            for (int season : List.of(2023, 2024)) {
+                when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, season)).thenReturn(List.of(
+                        new SeasonCompetitionStats(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID,
+                                1, 1, 0, 0, rating, 0, 90)));
+            }
+
+            var preview = service.previewListing(haalandRequest(1_000), seasonStatsProvider, listingDataProvider);
+            service.listPlayer(haalandRequest(1_000), seasonStatsProvider, listingDataProvider);
+
+            assertTrue(preview.valid());
+            assertEquals(500L, preview.es0BaselineMilli());
+            assertEquals(400L, preview.dividendUnit());
+            assertEquals(0L, snapshotFor(2024).getAdjustedScoreSumMilli());
+            assertEquals(1, snapshotFor(2024).getAppearances());
+            assertTrue(preview.statReviews().isEmpty());
+        }
+
+        @Test
+        void rejectsStaleDecisionWhenActualListingRefetchesAResolvedRating() {
+            givenStandardListing(2023, 2024);
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(
+                    new SeasonCompetitionStats(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID,
+                            1, 1, 1, 0, null, 0, 90)));
+            ListingRequest request = requestWithDecisions(1_000, List.of(new ListingRequest.StatDecision(
+                    2024, CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, ListingStatAction.USE_NEUTRAL_RATING)));
+            assertTrue(service.previewListing(request, seasonStatsProvider, listingDataProvider).valid());
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(
+                    new SeasonCompetitionStats(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID,
+                            1, 1, 1, 0, 7_000, 0, 90)));
+
+            BusinessException exception = assertThrows(BusinessException.class,
+                    () -> service.listPlayer(request, seasonStatsProvider, listingDataProvider));
+
+            assertEquals(ErrorCode.INVALID_LISTING_STAT_DECISION, exception.getErrorCode());
+            verify(seasonStatsProvider, times(2)).fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024);
+            verify(playerRepository, never()).save(any(Player.class));
+            verify(teamRepository, never()).save(any(Team.class));
+            verifyNoInteractions(accountTransactionService, botSetupService, seasonInputRepository);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"emptyStats", "missingGames"})
+        void rejectsInsufficientSeasonDataWithoutInventingInputs(String variant) {
+            givenStandardListing(2023, 2024);
+            if (variant.equals("emptyStats")) {
+                when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of());
+            } else {
+                when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2024)).thenReturn(List.of());
+            }
+
+            var preview = service.previewListing(haalandRequest(), seasonStatsProvider, listingDataProvider);
+
+            assertFalse(preview.valid());
+            assertNull(preview.es0BaselineMilli());
+            assertNull(preview.dividendUnit());
+            BusinessException exception = assertThrows(BusinessException.class,
+                    () -> service.listPlayer(haalandRequest(), seasonStatsProvider, listingDataProvider));
+            assertEquals(ErrorCode.LISTING_DATA_INSUFFICIENT, exception.getErrorCode());
+            verify(playerRepository, never()).save(any(Player.class));
+            verify(teamRepository, never()).save(any(Team.class));
+            verifyNoInteractions(accountTransactionService, botSetupService, seasonInputRepository);
+        }
+
+        @Test
+        void exclusionOnlyRemovesFixturesForTheSelectedTeamAndCompetition() {
+            givenStandardListing(2023, 2024);
+            Team previousTeam = team(false);
+            when(teamRepository.findById(60L)).thenReturn(Optional.of(previousTeam));
+            when(seasonStatsProvider.fetchSeasonStats(EXTERNAL_PLAYER_ID, 2024)).thenReturn(List.of(
+                    new SeasonCompetitionStats(60L, DOMESTIC_LEAGUE_ID, 1, 1, 8, 0, null, 0, 90),
+                    new SeasonCompetitionStats(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID, 1, 1, 1, 0, 7_000, 0, 90)));
+            when(listingDataProvider.fetchTransfers(EXTERNAL_PLAYER_ID)).thenReturn(List.of(
+                    new TransferRecord(LocalDate.of(2025, 1, 1), 60L, CLUB_TEAM_ID)));
+            when(listingDataProvider.fetchTeamSeasonFixtures(60L, 2024)).thenReturn(List.of(
+                    fixture(6001L, "2024-09-01", DOMESTIC_LEAGUE_ID, "FT"),
+                    fixture(6002L, "2024-09-02", DOMESTIC_LEAGUE_ID, "FT")));
+            when(listingDataProvider.fetchTeamSeasonFixtures(CLUB_TEAM_ID, 2024)).thenReturn(List.of(
+                    fixture(5001L, "2025-02-01", DOMESTIC_LEAGUE_ID, "FT"),
+                    fixture(5002L, "2025-02-02", DOMESTIC_LEAGUE_ID, "FT"),
+                    fixture(5003L, "2025-02-03", DOMESTIC_LEAGUE_ID, "FT")));
+            ListingRequest request = requestWithDecisions(1_000, List.of(new ListingRequest.StatDecision(
+                    2024, 60L, DOMESTIC_LEAGUE_ID, ListingStatAction.EXCLUDE)));
+
+            var preview = service.previewListing(request, seasonStatsProvider, listingDataProvider);
+            var result = service.listPlayer(request, seasonStatsProvider, listingDataProvider);
+
+            assertTrue(preview.valid());
+            assertEquals(10_000L, snapshotFor(2024).getAdjustedScoreSumMilli());
+            assertEquals(1, snapshotFor(2024).getAppearances());
+            assertEquals(3, snapshotFor(2024).getTeamGames());
+            assertEquals(preview.statReviews(), result.statReviews());
+            assertEquals(60L, result.statReviews().getFirst().teamId());
+            assertEquals(ListingStatReviewResolution.ADMIN_EXCLUDED,
+                    result.statReviews().getFirst().resolution());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"missingMinutes", "unresolved", "neutral", "excluded"})
+        void manualListingUsesTheSameStatReviewPolicy(String variant) {
+            givenStandardListing(2023, 2024);
+            givenClassification(45L, DOMESTIC_CUP_PRIMARY);
+            Integer minutes = variant.equals("missingMinutes") ? null : 0;
+            SeasonCompetitionStats raw = new SeasonCompetitionStats(
+                    CLUB_TEAM_ID, 45L, 3, 2, 1, 2, null, 1, minutes);
+            List<ListingRequest.StatDecision> decisions = switch (variant) {
+                case "neutral" -> List.of(new ListingRequest.StatDecision(
+                        2024, CLUB_TEAM_ID, 45L, ListingStatAction.USE_NEUTRAL_RATING));
+                case "excluded" -> List.of(new ListingRequest.StatDecision(
+                        2024, CLUB_TEAM_ID, 45L, ListingStatAction.EXCLUDE));
+                default -> List.of();
+            };
+            ListingRequest listingRequest = requestWithDecisions(1_000, decisions);
+            ManualListingRequest manualRequest = new ManualListingRequest(listingRequest,
+                    List.of(new ManualListingRequest.SeasonStatsInput(2023,
+                                    List.of(tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID))),
+                            new ManualListingRequest.SeasonStatsInput(2024,
+                                    List.of(tenPointLeagueStat(CLUB_TEAM_ID, DOMESTIC_LEAGUE_ID), raw))),
+                    List.of(new TeamInfo(CLUB_TEAM_ID, "Manchester City", false)), List.of(),
+                    List.of(new ManualListingRequest.SeasonCalendarInput(2023,
+                                    List.of(calendar(2023, DOMESTIC_LEAGUE_ID))),
+                            new ManualListingRequest.SeasonCalendarInput(2024,
+                                    List.of(calendar(2024, DOMESTIC_LEAGUE_ID), calendar(2024, 45L)))));
+            StringBuilder csv = new StringBuilder(
+                    "teamId,seasonYear,externalFixtureId,kickoffDate,leagueId,statusShort\n");
+            for (int season : List.of(2023, 2024)) {
+                for (TeamSeasonFixture fixture : finishedFixtures(season, 38, DOMESTIC_LEAGUE_ID)) {
+                    csv.append(CLUB_TEAM_ID).append(',').append(season).append(',')
+                            .append(fixture.externalFixtureId()).append(',').append(fixture.kickoffDate())
+                            .append(',').append(DOMESTIC_LEAGUE_ID).append(",FT\n");
+                }
+            }
+            csv.append("50,2024,90001,2024-09-01,45,FT\n50,2024,90002,2024-09-02,45,FT\n");
+            MockMultipartFile fixtures = new MockMultipartFile("teamSeasonFixturesCsv", "fixtures.csv",
+                    "text/csv", csv.toString().getBytes(StandardCharsets.UTF_8));
+            ListingService inputCapture = mock(ListingService.class);
+            new ManualListingService(inputCapture).listPlayer(manualRequest, fixtures);
+            ArgumentCaptor<ManualPlayerDataProvider> providerCaptor =
+                    ArgumentCaptor.forClass(ManualPlayerDataProvider.class);
+            verify(inputCapture).listPlayer(eq(listingRequest), providerCaptor.capture(), providerCaptor.capture());
+            ManualPlayerDataProvider manualProvider = providerCaptor.getValue();
+
+            var preview = service.previewListing(listingRequest, manualProvider, manualProvider);
+            ManualListingService manualService = new ManualListingService(service);
+
+            assertEquals("MANUAL", preview.statsProvider());
+            assertNull(preview.statReviews().getFirst().avgRatingMilli());
+            assertEquals(minutes, preview.statReviews().getFirst().minutes());
+            if (variant.equals("unresolved")) {
+                assertFalse(preview.valid());
+                assertNull(preview.es0BaselineMilli());
+                assertNull(preview.dividendUnit());
+                assertEquals(ListingStatReviewResolution.REVIEW_REQUIRED,
+                        preview.statReviews().getFirst().resolution());
+                BusinessException exception = assertThrows(BusinessException.class,
+                        () -> manualService.listPlayer(manualRequest, fixtures));
+                assertEquals(ErrorCode.LISTING_REVIEW_REQUIRED, exception.getErrorCode());
+                verify(playerRepository, never()).save(any(Player.class));
+                verifyNoInteractions(accountTransactionService, botSetupService, seasonInputRepository);
+                return;
+            }
+            var result = manualService.listPlayer(manualRequest, fixtures);
+            assertTrue(preview.valid());
+            assertEquals(preview.statReviews(), result.statReviews());
+            assertEquals(variant.equals("neutral") ? 396_500L : 380_000L,
+                    snapshotFor(2024).getAdjustedScoreSumMilli());
+            assertEquals(variant.equals("neutral") ? 41 : 38, snapshotFor(2024).getAppearances());
+            assertEquals(variant.equals("excluded") ? 38 : 40, snapshotFor(2024).getTeamGames());
+            assertEquals("MANUAL", snapshotFor(2024).getStatsProvider());
+            assertEquals(preview.es0BaselineMilli(), capturedPlayer().getEs0BaselineMilli());
+            assertEquals(preview.dividendUnit(), capturedPlayer().getDividendUnit());
+            assertEquals(variant.equals("neutral") ? 6_500 : null,
+                    result.statReviews().getFirst().effectiveRatingMilli());
+            ListingStatReviewResolution resolution = switch (variant) {
+                case "neutral" -> ListingStatReviewResolution.ADMIN_NEUTRAL;
+                case "excluded" -> ListingStatReviewResolution.ADMIN_EXCLUDED;
+                default -> ListingStatReviewResolution.AUTO_EXCLUDED;
+            };
+            assertEquals(resolution, result.statReviews().getFirst().resolution());
+        }
+    }
+
+    private static ListingRequest requestWithDecisions(int marketValueEurK,
+                                                       List<ListingRequest.StatDecision> decisions) {
+        ListingRequest request = haalandRequest(marketValueEurK);
+        return new ListingRequest(request.externalPlayerId(), request.name(), request.photoUrl(),
+                request.team(), request.position(), request.marketValueEurK(), request.selectedTeamId(), decisions);
     }
 
     private static ListingRequest haalandRequest() {

@@ -1,6 +1,10 @@
 package com.dfkef.footballstock.feed.service;
 
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.economy.service.DividendService;
+import com.dfkef.footballstock.global.error.BusinessException;
+import com.dfkef.footballstock.global.error.ErrorCode;
 import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.player.domain.Player;
@@ -41,6 +45,8 @@ public class StatIngestService {
     private final PlayerMatchStatRepository playerMatchStatRepository;
     private final PlayerRepository playerRepository;
     private final FixtureRosterService fixtureRosterService;
+    private final FixtureRepository fixtureRepository;
+    private final DividendService dividendService;
 
     /**
      * 경기 하나의 최종 스탯 라인을 배당 계산용 행으로 저장한다.
@@ -56,6 +62,8 @@ public class StatIngestService {
      * 명단에 없는 선수의 API 스탯은 provider 방향을 유지해 그대로 저장한다.
      * <p>
      * 빈 목록은 경기 전체 자료 실패이며, 명단 전원을 결장으로 바꾸지 않고 예외로 중단한다.
+     * 입력 검증 뒤 경기 잠금을 먼저 얻는다. 스탯 저장과 지급 전 가계산 갱신은 같은 트랜잭션이며,
+     * 완료·취소 배당 결과와 FT 수량은 변경하지 않는다.
      *
      * @param fixtureId    내부 경기 ID — 이미 등록된 경기라 호출부가 알고 넘긴다
      * @param statLineList provider가 정규화해 넘긴 그 경기의 선수 전원 스탯 라인
@@ -68,6 +76,10 @@ public class StatIngestService {
             throw new IllegalStateException(
                     "Final player stats are missing. fixtureId=" + fixtureId);
         }
+
+        // 네 입력 경로 모두 스탯·배당 조회 전에 경기 잠금을 얻어 정산과 직렬화한다.
+        fixtureRepository.findWithLockById(fixtureId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.FIXTURE_NOT_FOUND));
 
         /*
             1단계: provider 쪽 선수 번호를 상장 종목으로 옮긴다.
@@ -146,6 +158,16 @@ public class StatIngestService {
          */
         playerMatchStatRepository.saveAll(playerMatchStatList);
         playerMatchStatRepository.saveAll(absentStatList);
+
+        // 같은 트랜잭션에서 명단 선수의 가계산만 갱신한다. 선수 잠금 순서를 고정하고 수량은 유지한다.
+        List<Long> affectedPlayerIdList = listedPlayerList.stream()
+                .map(FixtureListedPlayer::getPlayerId)
+                .distinct()
+                .sorted()
+                .toList();
+        for (Long playerId : affectedPlayerIdList) {
+            dividendService.refreshProvisionalDividend(fixtureId, playerId);
+        }
         log.info("Match stats ingested. fixtureId={}, listed={}, absent={}, received={}",
                 fixtureId, playerMatchStatList.size(), absentStatList.size(), statLineList.size());
     }
