@@ -20,6 +20,8 @@ import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingKey;
 import com.dfkef.footballstock.bot.dto.BotSnapshotData.RatingSnapshot;
 import com.dfkef.footballstock.bot.strategy.BotExpectationCalculator;
 import com.dfkef.footballstock.economy.service.DividendService;
+import com.dfkef.footballstock.economy.domain.DividendPayout;
+import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
@@ -138,6 +140,9 @@ class ApiFixtureLifecycleIntegrationTest {
     private DividendService connectedDividendService;
 
     @Autowired
+    private DividendPayoutRepository payoutRepository;
+
+    @Autowired
     private ApiFootballFixtureProvider connectedFixtureProvider;
 
     @Autowired
@@ -192,9 +197,9 @@ class ApiFixtureLifecycleIntegrationTest {
         rosterService = new FixtureRosterService(
                 listedPlayerRepository, fixtureRepository, playerRepository);
         fixtureSaveService = new FixtureSaveService(
-                fixtureRepository, new FixtureWeightCalculator(), clock);
+                fixtureRepository, new FixtureWeightCalculator(), clock, dividendService);
         statIngestService = new StatIngestService(
-                matchStatRepository, playerRepository, rosterService);
+                matchStatRepository, playerRepository, rosterService, fixtureRepository, dividendService);
         EventIngestService eventIngestService = new EventIngestService(
                 eventRepository, fixtureRepository, playerRepository,
                 rosterService, dividendService,
@@ -383,6 +388,7 @@ class ApiFixtureLifecycleIntegrationTest {
             matchStatRepository.saveAndFlush(PlayerMatchStat.builder().fixtureId(fixtureId).playerId(player.getId())
                     .minutes(90).goals(0).assists(0).ratingMilli(6_500).redCards(0).teamSide(MatchSide.HOME).build());
             connectedDividendService.onFullTime(fixtureId, player.getId());
+            DividendPayout ftPayout = requirePendingPayout(fixtureId, player.getId(), 1_000L, 4_000L);
             jdbcTemplate.update("UPDATE holding SET quantity=2,locked_quantity=0 WHERE member_id=? AND player_id=?",
                     memberId, player.getId());
 
@@ -395,15 +401,16 @@ class ApiFixtureLifecycleIntegrationTest {
             assertEquals(FixtureStatus.FINISHED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
             assertEquals(6_500, matchStatRepository.findByFixtureIdAndPlayerId(fixtureId, player.getId()).orElseThrow().getRatingMilli());
             assertEquals(0L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
-            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
+            assertEquals(ftPayout.getId(), requirePendingPayout(fixtureId, player.getId(), 1_000L, 4_000L).getId());
 
-            // 장애 해제 후 최종 스탯으로 실제 배당·원장이 한 번만 커밋된다.
+            // 장애 해제 후 최종 스탯으로 실제 배당·거래 기록이 한 번만 커밋된다.
             var emptyEvents = objectMapper.readTree("[]");
             var response = new FixtureSnapshot("connected-final", 39L, "Premier League", 50L, "Home", 42L, "Away",
                     fixture.getKickoffAt(), FixtureStatus.FINISHED, emptyEvents, playerStatNode(776L, "6.6", false));
             org.mockito.Mockito.doReturn(Map.of("connected-final", response))
                     .when(connectedFixtureProvider).fetchByIds(List.of("connected-final"));
             assertEquals(Set.of(fixtureId), connectedSettlementService.finalCheck(List.of(fixtureId)));
+            assertEquals(ftPayout.getId(), requirePendingPayout(fixtureId, player.getId(), 1_200L, 4_800L).getId());
             connectedSettlementService.settleFixture(fixtureId);
             connectedSettlementService.settleFixture(fixtureId);
             assertEquals(FixtureStatus.SETTLED, fixtureRepository.findById(fixtureId).orElseThrow().getStatus());
@@ -411,6 +418,9 @@ class ApiFixtureLifecycleIntegrationTest {
             assertEquals(10L, jdbcTemplate.queryForObject("SELECT quantity_at_ft FROM dividend_entitlement WHERE fixture_id=? AND member_id=?",
                     Long.class, fixtureId, memberId));
             assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
+            DividendPayout completed = payoutRepository.findByFixtureIdAndPlayerId(fixtureId, player.getId()).orElseThrow();
+            assertEquals(ftPayout.getId(), completed.getId());
+            assertEquals(connectedClock.instant(), completed.getSettledAt());
             assertEquals(0L, jdbcTemplate.queryForObject("SELECT SUM(cash_delta) FROM account_transaction WHERE reason='DIVIDEND'", Long.class));
             assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(DISTINCT group_id) FROM account_transaction WHERE reason='DIVIDEND'", Long.class));
         } finally {
@@ -525,7 +535,7 @@ class ApiFixtureLifecycleIntegrationTest {
             assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM player_match_stat WHERE fixture_id=?", Long.class, fixtureId));
             assertEquals(10L, jdbcTemplate.queryForObject("SELECT quantity_at_ft FROM dividend_entitlement WHERE fixture_id=? AND member_id=?", Long.class, fixtureId, memberId));
             assertEquals(0L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
-            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
+            DividendPayout ftPayout = requirePendingPayout(fixtureId, player.getId(), 1_000L, 4_000L);
             assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM account_transaction WHERE player_id=?", Long.class, player.getId()));
             assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM player_match_event WHERE fixture_id=?", Long.class, fixtureId));
             jdbcTemplate.update("UPDATE holding SET quantity=2,locked_quantity=0 WHERE member_id=? AND player_id=?", memberId, player.getId());
@@ -538,9 +548,15 @@ class ApiFixtureLifecycleIntegrationTest {
             assertFalse(connectedSettlementService.findDueFixtureIds().contains(fixtureId));
             settlementScheduler.tick();
             assertEquals(0L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
-            assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
+            assertEquals(ftPayout.getId(), requirePendingPayout(fixtureId, player.getId(), 1_000L, 4_000L).getId());
 
-            // 최신 6.6 평점과 FT 10주로 4,800 × 10을 지급하고 원장 양쪽을 확인한다.
+            connectedClock.moveTo(finishedAt.plusSeconds(86_400));
+            assertFalse(connectedSettlementService.findDueFixtureIds().contains(fixtureId));
+            settlementScheduler.tick();
+            assertEquals(ftPayout.getId(), requirePendingPayout(fixtureId, player.getId(), 1_000L, 4_000L).getId());
+            assertEquals(0L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
+
+            // 최신 6.6 평점과 FT 10주로 4,800 × 10을 지급하고 거래 기록 양쪽을 확인한다.
             FixtureSnapshot finalStats = new FixtureSnapshot(externalFixtureId, 39L, "Premier League", 50L, "Home", 42L, "Away",
                     fixture.getKickoffAt(), FixtureStatus.FINISHED, events, playerStatNode(EXTERNAL_PLAYER_ID, "6.6", zeroIdIncluded));
             when(connectedFixtureProvider.fetchByIds(List.of(externalFixtureId))).thenReturn(Map.of(externalFixtureId, finalStats));
@@ -555,6 +571,9 @@ class ApiFixtureLifecycleIntegrationTest {
             assertEquals(10L, jdbcTemplate.queryForObject("SELECT quantity_at_ft FROM dividend_entitlement WHERE fixture_id=? AND member_id=?", Long.class, fixtureId, memberId));
             assertEquals(1L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId));
             long payoutId = jdbcTemplate.queryForObject("SELECT id FROM dividend_payout WHERE fixture_id=?", Long.class, fixtureId);
+            assertEquals(ftPayout.getId(), payoutId);
+            assertEquals(connectedClock.instant(),
+                    payoutRepository.findByFixtureIdAndPlayerId(fixtureId, player.getId()).orElseThrow().getSettledAt());
             assertEquals(4_800L, jdbcTemplate.queryForObject("SELECT per_share_amount FROM dividend_payout WHERE id=?", Long.class, payoutId));
             assertEquals(48_000L, jdbcTemplate.queryForObject("SELECT balance FROM wallet WHERE member_id=?", Long.class, memberId));
             assertEquals(48_000L, jdbcTemplate.queryForObject("SELECT cash_delta FROM account_transaction WHERE ref_id=? AND reason='DIVIDEND' AND account_type='USER' AND member_id=?", Long.class, payoutId, memberId));
@@ -576,6 +595,15 @@ class ApiFixtureLifecycleIntegrationTest {
             jdbcTemplate.update("DELETE FROM member WHERE id=?", memberId);
             jdbcTemplate.update("DELETE FROM player WHERE id=?", player.getId());
         }
+    }
+
+    private DividendPayout requirePendingPayout(long fixtureId, long playerId, long score, long amount) {
+        DividendPayout payout = payoutRepository.findByFixtureIdAndPlayerId(fixtureId, playerId)
+                .orElseThrow(() -> new AssertionError("API FT 가계산 행이 없습니다: fixtureId=" + fixtureId));
+        assertEquals(score, payout.getStatScoreMilli());
+        assertEquals(amount, payout.getPerShareAmount());
+        assertNull(payout.getSettledAt());
+        return payout;
     }
 
     private JsonNode playerStatNode(long externalPlayerId, String rating, boolean zeroIdIncluded) {

@@ -722,14 +722,6 @@ public class ListingService {
                 selectedTeamId);
     }
 
-    /** 프로필·미리보기·실제 상장의 선택 전달 경로. 선택이 없으면 기존 공급자 계약을 그대로 사용한다. */
-    private PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId, Long selectedTeamId,
-                                                   ListingDataProvider listingDataProvider) {
-        return selectedTeamId == null
-                ? listingDataProvider.fetchPlayerListingInfo(externalPlayerId)
-                : listingDataProvider.fetchPlayerListingInfo(externalPlayerId, selectedTeamId);
-    }
-
     /**
      * 관리자 선택을 재검증하고 기존 선수의 현재 프로필·팀 카탈로그·리그만 변경한다.
      * 선수 락을 먼저 획득해 조회 중 동기화가 소속을 덮어쓰지 못하게 한다. 동결값과 자산은 바꾸지 않는다.
@@ -769,6 +761,18 @@ public class ListingService {
                 playerInfo.photoUrl());
     }
 
+    /*
+        PRIVATE
+     */
+
+    /** 프로필·미리보기·실제 상장의 선택 전달 경로. 선택이 없으면 기존 공급자 계약을 그대로 사용한다. */
+    private PlayerListingInfo fetchPlayerListingInfo(long externalPlayerId, Long selectedTeamId,
+                                                   ListingDataProvider listingDataProvider) {
+        return selectedTeamId == null
+                ? listingDataProvider.fetchPlayerListingInfo(externalPlayerId)
+                : listingDataProvider.fetchPlayerListingInfo(externalPlayerId, selectedTeamId);
+    }
+
     /**
      * 입력 몸값(k)을 상장가(pt)로 내림한다. 미리보기·실제 상장·프로필 조회가 함께 사용한다.
      *
@@ -781,7 +785,7 @@ public class ListingService {
         }
         return Math.floorDiv(marketValueEurK, 10L);
     }
-    
+
     /**
      * E[S]₀ 계산에 사용할 시즌별 보정 점수 합계와 소속 팀 경기 수를 준비한다.
      *

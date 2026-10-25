@@ -7,6 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.springframework.data.domain.Sort.Direction.DESC;
 
 import com.dfkef.footballstock.global.common.MarketConfigService;
+import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
+import com.dfkef.footballstock.player.dto.PlayerDividendResponse;
 import com.dfkef.footballstock.player.dto.PlayerResponse;
 import com.dfkef.footballstock.player.service.PlayerService;
 import jakarta.persistence.EntityManager;
@@ -14,6 +17,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -74,6 +79,10 @@ class PlayerDiscoveryIntegrationTest {
 
     @Autowired
     private EntityManager entityManager;
+
+    @Autowired
+    private DividendPayoutRepository dividendPayoutRepository;
+
 
     @BeforeEach
     void setUp() {
@@ -289,6 +298,212 @@ class PlayerDiscoveryIntegrationTest {
         );
     }
 
+    @Test
+    @DisplayName("실제 MySQL 스키마는 임시 배당의 미정산 시각을 NULL로 저장할 수 있다")
+    void provisionalDividendSettledAtColumnIsNullable() {
+        String nullable = jdbcTemplate.queryForObject("""
+                SELECT IS_NULLABLE
+                FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'dividend_payout'
+                  AND COLUMN_NAME = 'settled_at'
+                """, String.class);
+
+        assertEquals("YES", nullable,
+                "임시 배당 조회 검증 전에 dividend_payout.settled_at의 NULL 저장이 가능해야 합니다");
+    }
+
+    @ParameterizedTest(name = "{0}: 미정산 시각과 0원, 스탯 결측·실제 0")
+    @EnumSource(value = FixtureStatus.class,
+            names = {"FINISHED", "SETTLEMENT_HELD", "SETTLEMENT_CANCELED", "SETTLED"})
+    @DisplayName("유저 배당 이력은 임시·보류·취소와 확정 0원을 상태 및 스탯과 함께 제공한다")
+    void providesProvisionalAndCompletedZeroDividendHistory(FixtureStatus fixtureStatus) {
+        // 같은 킥오프의 두 행으로 경기 ID 정렬과 스탯 결측·실제 0을 함께 확인한다.
+        Instant kickoffAt = NOW.minusSeconds(2L * 86_400L);
+        Instant settledAt = fixtureStatus == FixtureStatus.SETTLED ? NOW.minusSeconds(60) : null;
+        long score = settledAt == null ? 10_000L : 0L;
+        long amount = settledAt == null ? 40_000L : 0L;
+        insertDividendPayout(500L, HAALAND_ID, "Premier League", kickoffAt,
+                fixtureStatus, score, amount, settledAt);
+        insertDividendPayout(501L, HAALAND_ID, "Premier League", kickoffAt,
+                fixtureStatus, score, amount, settledAt);
+        insertMatchStat(501L, HAALAND_ID, "HOME", 12, 0);
+
+        // 실제 native projection과 API DTO 모두 동일한 경기 상태를 제공한다.
+        var history = dividendPayoutRepository.findPlayerDividendHistory(HAALAND_ID);
+        Page<PlayerDividendResponse> result = playerService.getPlayerDividends(
+                HAALAND_ID, PlayerService.DividendRange.ALL, PageRequest.of(0, 20));
+        assertEquals(List.of(501L, 500L), history.stream()
+                .map(DividendPayoutRepository.PlayerDividendHistory::getFixtureId).toList());
+        assertEquals(List.of(501L, 500L), result.getContent().stream()
+                .map(PlayerDividendResponse::fixtureId).toList());
+        for (var row : history) {
+            assertEquals(fixtureStatus.name(), row.getFixtureStatus());
+            assertEquals(settledAt, row.getSettledAt());
+        }
+        for (PlayerDividendResponse response : result) {
+            assertEquals(fixtureStatus, response.fixtureStatus());
+            assertEquals(settledAt, response.settledAt());
+            assertEquals(score, response.statScoreMilli());
+            assertEquals(amount, response.perShareAmountUnit());
+        }
+        PlayerDividendResponse actualZero = result.getContent().getFirst();
+        PlayerDividendResponse missingStat = result.getContent().get(1);
+        assertAll(
+                () -> assertEquals(Integer.valueOf(12), actualZero.minutes()),
+                () -> assertEquals(Integer.valueOf(0), actualZero.ratingMilli()),
+                () -> assertEquals(Integer.valueOf(0), actualZero.goals()),
+                () -> assertEquals(Integer.valueOf(0), actualZero.assists()),
+                () -> assertEquals(Integer.valueOf(0), actualZero.redCards()),
+                () -> assertNull(missingStat.minutes()),
+                () -> assertNull(missingStat.ratingMilli()),
+                () -> assertNull(missingStat.goals()),
+                () -> assertNull(missingStat.assists()),
+                () -> assertNull(missingStat.redCards())
+        );
+    }
+
+    @ParameterizedTest
+    @EnumSource(PlayerService.DividendRange.class)
+    @DisplayName("임시 배당이 추가되어도 최근 10경기·이번 시즌·전체의 최신순 범위를 유지한다")
+    void preservesDividendRangesWithProvisionalRows(PlayerService.DividendRange range) {
+        insertDividendHistory();
+        List<FixtureStatus> statuses = List.of(FixtureStatus.FINISHED,
+                FixtureStatus.SETTLEMENT_HELD, FixtureStatus.SETTLEMENT_CANCELED, FixtureStatus.SETTLED);
+        for (int index = 0; index < statuses.size(); index++) {
+            FixtureStatus status = statuses.get(index);
+            insertDividendPayout(500L + index, HAALAND_ID, "Premier League",
+                    Instant.parse("2026-08-20T12:00:00Z").plusSeconds(index * 86_400L),
+                    status, 0L, 0L, status == FixtureStatus.SETTLED ? NOW.minusSeconds(60) : null);
+        }
+        List<Long> expected = switch (range) {
+            case RECENT_10 -> List.of(503L, 502L, 501L, 500L, 111L, 110L, 109L, 108L, 107L, 106L);
+            case CURRENT_SEASON -> List.of(503L, 502L, 501L, 500L);
+            case ALL -> List.of(503L, 502L, 501L, 500L, 111L, 110L, 109L, 108L,
+                    107L, 106L, 105L, 104L, 103L, 102L, 101L, 100L);
+        };
+
+        Page<PlayerDividendResponse> result = playerService.getPlayerDividends(
+                HAALAND_ID, range, PageRequest.of(0, 100));
+
+        assertEquals(expected.size(), result.getTotalElements());
+        assertEquals(expected, result.getContent().stream().map(PlayerDividendResponse::fixtureId).toList());
+        Page<PlayerDividendResponse> nextPage = playerService.getPlayerDividends(
+                HAALAND_ID, range, PageRequest.of(1, 2));
+        assertEquals(expected.size(), nextPage.getTotalElements());
+        assertEquals(expected.subList(2, 4), nextPage.getContent().stream()
+                .map(PlayerDividendResponse::fixtureId).toList());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = FixtureStatus.class,
+            names = {"FINISHED", "SETTLEMENT_HELD", "SETTLEMENT_CANCELED", "SETTLED"})
+    @DisplayName("대회 필터에는 확정 0원만 포함하고 임시·보류·취소 배당은 제외한다")
+    void discoveryRequiresCompletedDividendInRequestedCompetition(FixtureStatus status) {
+        insertDividendPayout(500L, HAALAND_ID, "Premier League", NOW.minusSeconds(172_800),
+                status, 0L, 0L, status == FixtureStatus.SETTLED ? NOW.minusSeconds(60) : null);
+        insertDividendPayout(501L, FODEN_ID, "Premier League", NOW.minusSeconds(172_800),
+                FixtureStatus.SETTLED, 0L, 0L, NOW.minusSeconds(60));
+
+        var result = playerService.getPlayers(null, null, "Premier League", null, PageRequest.of(0, 20));
+
+        List<Long> expected = status == FixtureStatus.SETTLED
+                ? List.of(HAALAND_ID, FODEN_ID) : List.of(FODEN_ID);
+        assertEquals(expected.size(), result.getTotalElements());
+        assertEquals(expected, result.getContent().stream().map(PlayerResponse::id).toList());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = FixtureStatus.class,
+            names = {"FINISHED", "SETTLEMENT_HELD", "SETTLEMENT_CANCELED"})
+    @DisplayName("다른 대회의 확정 배당으로 요청 대회의 미정산 배당을 통과시키지 않는다")
+    void completedOtherCompetitionDoesNotQualifyProvisionalCompetition(FixtureStatus status) {
+        insertDividendPayout(500L, HAALAND_ID, "La Liga", NOW.minusSeconds(259_200),
+                FixtureStatus.SETTLED, 0L, 0L, NOW.minusSeconds(86_400));
+        insertDividendPayout(501L, HAALAND_ID, "Premier League", NOW.minusSeconds(172_800),
+                status, 10_000L, 40_000L, null);
+
+        var targetCompetition = playerService.getPlayers(
+                "Haaland", null, "Premier League", null, PageRequest.of(0, 20));
+        var completedCompetition = playerService.getPlayers(
+                "Haaland", null, "La Liga", null, PageRequest.of(0, 20));
+
+        assertEquals(0L, targetCompetition.getTotalElements());
+        assertEquals(List.of(), targetCompetition.getContent());
+        assertEquals(List.of(HAALAND_ID), completedCompetition.getContent().stream().map(PlayerResponse::id).toList());
+    }
+
+    @ParameterizedTest(name = "{0}, settledAt={1}, side={2}")
+    @MethodSource("settledExpectationCases")
+    @DisplayName("봇 정산 기대치 이력은 틱 시각까지 확정된 0원을 포함하고 미정산·미래 확정을 제외한다")
+    void settledExpectationHistoryUsesCompletedTimestampOnly(
+            FixtureStatus status, Instant settledAt, String side, boolean included) {
+        // FK가 유효한 스탯과 홈·원정 난이도를 모두 준비해 지급 시각 필터만 검증한다.
+        insertDividendPayout(500L, HAALAND_ID, "Premier League", NOW.minusSeconds(172_800),
+                status, 0L, 0L, settledAt);
+        jdbcTemplate.update("""
+                UPDATE fixture SET home_difficulty_weight_milli = 700,
+                    away_difficulty_weight_milli = 1300 WHERE id = 500
+                """);
+        insertMatchStat(500L, HAALAND_ID, side, 90, 0);
+
+        var history = dividendPayoutRepository.findSettledExpectationHistoryByPlayerIdIn(List.of(HAALAND_ID), NOW);
+
+        assertEquals(included ? 1 : 0, history.size());
+        if (included) {
+            assertEquals(Long.valueOf(HAALAND_ID), history.getFirst().getPlayerId());
+            assertEquals(Long.valueOf(0), history.getFirst().getStatScoreMilli());
+            assertEquals(Long.valueOf(side.equals("HOME") ? 700 : 1300), history.getFirst().getDifficultyWeightMilli());
+        }
+    }
+
+    @Test
+    @DisplayName("봇 정산 이력은 지급 시각과 무관하게 선수·킥오프·배당 ID 순서를 유지한다")
+    void settledExpectationHistoryKeepsPlayerKickoffAndPayoutIdOrder() {
+        Instant olderKickoff = NOW.minusSeconds(4L * 86_400L);
+        Instant newerKickoff = NOW.minusSeconds(3L * 86_400L);
+        insertDividendPayout(500L, HAALAND_ID, "Premier League", newerKickoff,
+                FixtureStatus.SETTLED, 0L, 0L, NOW.minusSeconds(60));
+        insertDividendPayout(501L, HAALAND_ID, "Premier League", olderKickoff,
+                FixtureStatus.SETTLED, 1_000L, 4_000L, NOW);
+        insertDividendPayout(502L, HAALAND_ID, "Premier League", newerKickoff,
+                FixtureStatus.SETTLED, 2_000L, 8_000L, NOW.minusSeconds(120));
+        insertDividendPayout(503L, FODEN_ID, "Premier League", olderKickoff.minusSeconds(86_400),
+                FixtureStatus.SETTLED, 3_000L, 9_000L, NOW.minusSeconds(180));
+        for (long fixtureId : List.of(500L, 501L, 502L, 503L)) {
+            jdbcTemplate.update("""
+                    UPDATE fixture SET home_difficulty_weight_milli = 700,
+                        away_difficulty_weight_milli = 1300 WHERE id = ?
+                    """, fixtureId);
+            insertMatchStat(fixtureId, fixtureId == 503L ? FODEN_ID : HAALAND_ID,
+                    fixtureId == 501L ? "AWAY" : "HOME", 90, 0);
+        }
+        List<Long> expectedPayoutIds = List.of(501L, 500L, 502L, 503L).stream()
+                .map(fixtureId -> jdbcTemplate.queryForObject(
+                        "SELECT id FROM dividend_payout WHERE fixture_id = ?", Long.class, fixtureId)).toList();
+
+        var history = dividendPayoutRepository.findSettledExpectationHistoryByPlayerIdIn(
+                List.of(FODEN_ID, HAALAND_ID), NOW);
+
+        assertEquals(expectedPayoutIds, history.stream()
+                .map(DividendPayoutRepository.SettledExpectationHistory::getPayoutId).toList());
+        assertEquals(List.of(1_000L, 0L, 2_000L, 3_000L), history.stream()
+                .map(DividendPayoutRepository.SettledExpectationHistory::getStatScoreMilli).toList());
+        assertEquals(List.of(1_300L, 700L, 700L, 700L), history.stream()
+                .map(DividendPayoutRepository.SettledExpectationHistory::getDifficultyWeightMilli).toList());
+    }
+
+    private static Stream<Arguments> settledExpectationCases() {
+        return Stream.of(
+                Arguments.of(FixtureStatus.FINISHED, null, "HOME", false),
+                Arguments.of(FixtureStatus.SETTLEMENT_HELD, null, "AWAY", false),
+                Arguments.of(FixtureStatus.SETTLEMENT_CANCELED, null, "HOME", false),
+                Arguments.of(FixtureStatus.SETTLED, NOW.minusSeconds(1), "HOME", true),
+                Arguments.of(FixtureStatus.SETTLED, NOW, "AWAY", true),
+                Arguments.of(FixtureStatus.SETTLED, NOW.plusSeconds(1), "AWAY", false)
+        );
+    }
+
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"haal", "  HAALAND  "})
     void nameSearchIgnoresCaseAndTrimsWhitespace(String query) {
@@ -488,32 +703,51 @@ class PlayerDiscoveryIntegrationTest {
             Instant kickoffAt,
             long perShareAmount
     ) {
+        insertDividendPayout(fixtureId, playerId, competition, kickoffAt,
+                FixtureStatus.FINISHED, 10_000L, perShareAmount, kickoffAt.plusSeconds(10_800L));
+    }
+
+    private void insertDividendPayout(
+            long fixtureId, long playerId, String competition, Instant kickoffAt,
+            FixtureStatus fixtureStatus, long statScoreMilli, long perShareAmount, Instant settledAt
+    ) {
+        // MySQL DATETIME에는 UTC 시각 값을 넣어 Hibernate의 Instant 조회 조건과 맞춘다.
         jdbcTemplate.update(
                 """
                 INSERT INTO fixture
                     (id, provider, external_fixture_id, competition,
                      home_team, away_team, kickoff_at, status, finished_at)
                 VALUES (?, 'API_FOOTBALL', ?, ?,
-                        'Manchester City', 'Arsenal', ?, 'FINISHED', ?)
+                        'Manchester City', 'Arsenal', ?, ?, ?)
                 """,
                 fixtureId,
                 "fixture-" + fixtureId,
                 competition,
-                Timestamp.from(kickoffAt),
-                Timestamp.from(kickoffAt.plusSeconds(7_200L))
+                LocalDateTime.ofInstant(kickoffAt, ZoneOffset.UTC),
+                fixtureStatus.name(),
+                LocalDateTime.ofInstant(kickoffAt.plusSeconds(7_200L), ZoneOffset.UTC)
         );
         jdbcTemplate.update(
                 """
                 INSERT INTO dividend_payout
                     (fixture_id, player_id, stat_score_milli,
                      per_share_amount, settled_at)
-                VALUES (?, ?, 10000, ?, ?)
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 fixtureId,
                 playerId,
+                statScoreMilli,
                 perShareAmount,
-                Timestamp.from(kickoffAt.plusSeconds(10_800L))
+                settledAt == null ? null : LocalDateTime.ofInstant(settledAt, ZoneOffset.UTC)
         );
+    }
+
+    private void insertMatchStat(long fixtureId, long playerId, String side, int minutes, int ratingMilli) {
+        jdbcTemplate.update("""
+                INSERT INTO player_match_stat
+                    (fixture_id, player_id, minutes, goals, assists, rating_milli, red_cards, team_side)
+                VALUES (?, ?, ?, 0, 0, ?, 0, ?)
+                """, fixtureId, playerId, minutes, ratingMilli, side);
     }
 
     @TestConfiguration(proxyBeanMethods = false)

@@ -187,6 +187,7 @@ public class EventIngestService {
          */
         List<Long> playerIdList = fixtureRosterService.findRoster(fixtureId).stream()
                 .map(FixtureListedPlayer::getPlayerId)
+                .sorted()
                 .toList();
 
         /*

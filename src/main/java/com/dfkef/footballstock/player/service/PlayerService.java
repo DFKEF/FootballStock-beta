@@ -228,7 +228,7 @@ public class PlayerService {
     }
 
     /**
-     * 선수의 경기별 확정 배당을 최근 10경기·이번 시즌·전체 범위로 조회한다.
+     * 선수의 경기별 가계산·보류·취소·확정 결과를 최근 10경기·이번 시즌·전체 범위로 조회한다.
      * 모든 범위는 경기 시작 시각이 최신인 순서로 반환한다.
      * <p>
      * {@code CURRENT_SEASON}은 대회마다 시즌 시작일이 달라 {@link #seasonStart}로 경기마다 판정한다.
@@ -237,7 +237,7 @@ public class PlayerService {
      * @param playerId 조회할 선수 ID
      * @param range 배당 이력 범위
      * @param pageable 페이지 조건
-     * @return 경기별 확정 배당 페이지
+     * @return 경기별 저장된 배당 결과 페이지
      */
     @Transactional(readOnly = true)
     public Page<PlayerDividendResponse> getPlayerDividends(
@@ -268,6 +268,17 @@ public class PlayerService {
 
         return page(responseList, pageable);
     }
+
+    /** 선수 경기별 배당 이력의 조회 범위: {@code RECENT_10}=최근 10경기, {@code CURRENT_SEASON}=대회별 이번 시즌, {@code ALL}=전체. */
+    public enum DividendRange {
+        RECENT_10,
+        CURRENT_SEASON,
+        ALL
+    }
+
+    /*
+        PRIVATE
+     */
 
     /**
      * 외부 팀 번호로 현재 리그를 일괄 조회해 선수별 응답 자료를 만든다.
@@ -493,7 +504,8 @@ public class PlayerService {
                 history.getGoals(),
                 history.getAssists(),
                 history.getRedCards(),
-                history.getRatingMilli());
+                history.getRatingMilli(),
+                FixtureStatus.valueOf(history.getFixtureStatus()));
     }
 
     /** 빈 문자열 필터는 {@code null}(조건 끔)로 바꾸고, 값이 있으면 앞뒤 공백을 뗀다. */
@@ -510,12 +522,5 @@ public class PlayerService {
         int fromIndex = (int) Math.min(pageable.getOffset(), valueList.size());
         int toIndex = Math.min(fromIndex + pageable.getPageSize(), valueList.size());
         return new PageImpl<>(valueList.subList(fromIndex, toIndex), pageable, valueList.size());
-    }
-
-    /** 선수 경기별 배당 이력의 조회 범위: {@code RECENT_10}=최근 10경기, {@code CURRENT_SEASON}=대회별 이번 시즌, {@code ALL}=전체. */
-    public enum DividendRange {
-        RECENT_10,
-        CURRENT_SEASON,
-        ALL
     }
 }

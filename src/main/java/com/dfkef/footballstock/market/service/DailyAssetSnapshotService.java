@@ -96,6 +96,10 @@ public class DailyAssetSnapshotService {
         }
     }
 
+    /*
+        PRIVATE
+     */
+
     /**
      * 같은 읽기 시점에서 한 날짜를 평가하고 커밋한다. 날짜가 바뀌면 전체 롤백 후 새 날짜로 다시 평가한다.
      * 호출: refreshToday, snapshotPreviousDay. 이 메서드가 반환할 때 커밋·롤백도 끝나 있다.

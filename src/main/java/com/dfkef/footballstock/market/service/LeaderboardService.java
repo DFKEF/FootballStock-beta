@@ -110,6 +110,16 @@ public class LeaderboardService {
         return toResponse(Math.toIntExact(Math.addExact(aheadCount, 1L)), snapshot, member);
     }
 
+    /** 리더보드의 정렬 기준. */
+    public enum LeaderboardMetric {
+        RETURN,
+        DIVIDEND
+    }
+
+    /*
+        PRIVATE
+     */
+
     /** 지표·봇 포함 여부에 맞는 Top50 파생 조회를 고른다. 호출: getLeaderboard. */
     private List<MemberDailyAssetSnapshot> findTopSnapshots(
             LocalDate today, LeaderboardMetric metric, boolean includeBots) {
@@ -137,11 +147,5 @@ public class LeaderboardService {
         return new LeaderboardResponse(rank, snapshot.getMemberId(), member.getNickname(),
                 snapshot.getMemberRole().name(), snapshot.getTotalAsset(),
                 snapshot.getDailyReturnBp(), snapshot.getDailyDividendUnit(), snapshot.getEvaluatedAt());
-    }
-
-    /** 리더보드의 정렬 기준. */
-    public enum LeaderboardMetric {
-        RETURN,
-        DIVIDEND
     }
 }

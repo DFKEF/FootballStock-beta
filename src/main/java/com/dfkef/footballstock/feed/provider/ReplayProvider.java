@@ -330,6 +330,10 @@ public class ReplayProvider implements MatchEventProvider {
         });
     }
 
+    /*
+        PRIVATE
+     */
+
     /**
      * 이벤트의 경기 분이 지금 경기 분 이하면 발사할 때가 됐다. 큐가 비어 {@code null}이면 때가 아니다.
      * 뉴스 이벤트(D17)는 minute이 없어 재생 시작 뒤 첫 틱에 바로 나간다.

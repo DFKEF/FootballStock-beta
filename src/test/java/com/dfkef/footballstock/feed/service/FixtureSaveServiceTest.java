@@ -42,7 +42,8 @@ class FixtureSaveServiceTest {
         FixtureSaveService service = new FixtureSaveService(
                 fixtureRepository,
                 new FixtureWeightCalculator(),
-                Clock.fixed(NOW, ZoneOffset.UTC));
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                mock(com.dfkef.footballstock.economy.service.DividendService.class));
 
         service.snapshotOddsAndRestoreVoid(
                 7L, new OddsQuote(1_800L, 3_600L, 4_200L), "MANUAL");

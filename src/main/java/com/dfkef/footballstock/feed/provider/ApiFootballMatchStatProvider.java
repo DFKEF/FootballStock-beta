@@ -44,6 +44,10 @@ public class ApiFootballMatchStatProvider implements MatchStatProvider {
         return statLineList;
     }
 
+    /*
+        PRIVATE
+     */
+
     /**
      * 홈 또는 원정 팀 블록 하나를 선수별 표준 스탯 행으로 펼친다.
      * <p>

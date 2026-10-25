@@ -87,8 +87,11 @@ public class HoldingQueryService {
                 .filter(Objects::nonNull)
                 .distinct()
                 .toList();
+        // 팀 ID가 하나도 없으면 DB를 부르지 않는다. 로고가 없는 팀은 Map에서 빠져 응답에 null로 나간다.
         Map<Long, String> teamLogoUrlMap = (teamIdList.isEmpty()
-                ? List.<Team>of() : teamRepository.findAllById(teamIdList)).stream()
+                        ? List.<Team>of()
+                        : teamRepository.findAllById(teamIdList))
+                .stream()
                 .filter(team -> team.getLogoImgUrl() != null)
                 .collect(Collectors.toMap(Team::getApiFootballTeamId, Team::getLogoImgUrl));
 
@@ -184,6 +187,10 @@ public class HoldingQueryService {
                 .map(this::toTodayHoldingFixtureResponse)
                 .toList();
     }
+
+    /*
+        PRIVATE
+     */
 
     /**
      * 보유 행 하나를 평가 결과가 담긴 응답으로 계산해 바꾼다. 가격은 pt, 금액은 unit이다.

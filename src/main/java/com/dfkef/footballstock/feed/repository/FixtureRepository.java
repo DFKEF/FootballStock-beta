@@ -173,7 +173,7 @@ public interface FixtureRepository extends JpaRepository<Fixture, Long> {
                    fixture.competition AS competition,
                    fixture.home_team AS homeTeam,
                    fixture.away_team AS awayTeam,
-                   fixture.kickoff_at AS kickoffAt,
+                   DATE_FORMAT(fixture.kickoff_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS kickoffAt,
                    fixture.status AS fixtureStatus,
                    player.id AS playerId,
                    player.name AS playerName,

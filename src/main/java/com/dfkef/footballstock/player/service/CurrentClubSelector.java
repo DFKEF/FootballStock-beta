@@ -194,6 +194,10 @@ public class CurrentClubSelector {
                 .orElse(null);
     }
 
+    /*
+        PRIVATE
+     */
+
     /** 후보 전체가 확인된 같은 구단 묶음 하나에 들어 있지 않으면 보류한다. 이름이 비슷해도 묶지 않는다. */
     private void requireSameClub(List<TeamCandidate> candidates, Map<Long, Set<Long>> sameClubGroups) {
         List<Long> teamIds = candidates.stream().map(TeamCandidate::externalTeamId).toList();

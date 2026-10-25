@@ -53,6 +53,10 @@ public class GlobalExceptionHandler {
         return pd;
     }
 
+    /*
+        PRIVATE
+     */
+
     /**
      * 예외를 던진 프로젝트 코드 위치를 {@code 클래스.메서드:줄} 형태로 돌려준다.
      * <p>

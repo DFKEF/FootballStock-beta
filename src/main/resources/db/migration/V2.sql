@@ -64,3 +64,7 @@ ALTER TABLE member_daily_asset_snapshot
 
 ALTER TABLE account_transaction
     ADD KEY idx_account_transaction_member_reason_created (member_id, reason, created_at);
+
+-- FT 가계산은 완료 시각 없이 저장하고, 최종 지급 후 같은 결과 행을 확정한다.
+ALTER TABLE dividend_payout
+    MODIFY COLUMN settled_at DATETIME(6) NULL;

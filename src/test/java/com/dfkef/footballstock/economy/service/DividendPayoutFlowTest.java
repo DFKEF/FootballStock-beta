@@ -1,9 +1,13 @@
 package com.dfkef.footballstock.economy.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.economy.domain.AccountType;
@@ -13,6 +17,7 @@ import com.dfkef.footballstock.economy.dto.EntryLine;
 import com.dfkef.footballstock.economy.repository.DividendEntitlementRepository;
 import com.dfkef.footballstock.economy.repository.DividendPayoutRepository;
 import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.repository.FixtureRepository;
 import com.dfkef.footballstock.market.domain.Holding;
 import com.dfkef.footballstock.market.repository.HoldingRepository;
@@ -59,6 +64,9 @@ class DividendPayoutFlowTest {
     private List<Holding> currentHoldingList = List.of();
     private PlayerMatchStat currentStat;
     private DividendService service;
+    private HoldingRepository holdingRepository;
+    private DividendPayoutRepository payoutRepository;
+    private long nextPayoutId = 100L;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -66,16 +74,19 @@ class DividendPayoutFlowTest {
         PlayerRepository playerRepository = mock(PlayerRepository.class);
         FixtureRepository fixtureRepository = mock(FixtureRepository.class);
         PlayerMatchStatRepository playerMatchStatRepository = mock(PlayerMatchStatRepository.class);
-        HoldingRepository holdingRepository = mock(HoldingRepository.class);
+        holdingRepository = mock(HoldingRepository.class);
         MemberRepository memberRepository = mock(MemberRepository.class);
         WalletRepository walletRepository = mock(WalletRepository.class);
         DividendEntitlementRepository entitlementRepository = mock(DividendEntitlementRepository.class);
-        DividendPayoutRepository payoutRepository = mock(DividendPayoutRepository.class);
+        payoutRepository = mock(DividendPayoutRepository.class);
         AccountTransactionService accountTransactionService = mock(AccountTransactionService.class);
 
         Player player = mock(Player.class);
         Fixture fixture = mock(Fixture.class);
         Member member = mock(Member.class);
+        when(player.getId()).thenReturn(PLAYER_ID);
+        when(fixture.getId()).thenReturn(FIXTURE_ID);
+        when(fixture.getStatus()).thenReturn(FixtureStatus.FINISHED);
         when(player.getDividendUnit()).thenReturn(DIVIDEND_UNIT);
         when(fixture.getHomeDifficultyWeightMilli()).thenReturn(DIFFICULTY_WEIGHT_MILLI);
         when(fixture.getAwayDifficultyWeightMilli()).thenReturn(DIFFICULTY_WEIGHT_MILLI);
@@ -103,10 +114,20 @@ class DividendPayoutFlowTest {
                 .thenAnswer(invocation -> List.copyOf(savedEntitlementList));
         when(payoutRepository.existsByFixtureIdAndPlayerId(FIXTURE_ID, PLAYER_ID))
                 .thenAnswer(invocation -> !savedPayoutList.isEmpty());
+        when(payoutRepository.findByFixtureIdAndPlayerId(FIXTURE_ID, PLAYER_ID))
+                .thenAnswer(invocation -> savedPayoutList.stream().findFirst());
         when(payoutRepository.save(any(DividendPayout.class))).thenAnswer(invocation -> {
             DividendPayout payout = invocation.getArgument(0);
-            savedPayoutList.add(payout);
-            return payout;
+            // 저장소만 ID를 부여한다. 도메인 점수·금액·settledAt은 서비스가 바꿔야 한다.
+            DividendPayout persisted = payout;
+            if (payout.getId() == null) {
+                persisted = spy(payout);
+                doReturn(nextPayoutId++).when(persisted).getId();
+            }
+            Long persistedId = persisted.getId();
+            savedPayoutList.removeIf(existing -> existing.getId().equals(persistedId));
+            savedPayoutList.add(persisted);
+            return persisted;
         });
         when(accountTransactionService.record(any(), any())).thenAnswer(invocation -> {
             recordedLineGroupList.add(List.copyOf((List<EntryLine>) invocation.getArgument(1)));
@@ -141,10 +162,17 @@ class DividendPayoutFlowTest {
         // When: 경기 종료 처리
         service.onFullTime(FIXTURE_ID, PLAYER_ID);
 
-        // Then: FT 보유량 10주만 적고, 지갑·지급 기록·거래 기록은 건드리지 않는다.
+        // Then: FT 보유량과 임시 배당을 적고, 지갑·거래 기록은 건드리지 않는다.
         assertEquals(List.of(10L), savedEntitlementList.stream().map(DividendEntitlement::getQuantityAtFt).toList());
         assertEquals(0L, wallet.getBalance());
-        assertTrue(savedPayoutList.isEmpty());
+        assertEquals(1, savedPayoutList.size());
+        DividendPayout provisional = savedPayoutList.getFirst();
+        Long provisionalId = provisional.getId();
+        assertEquals(100L, provisionalId);
+        assertEquals(1_000L, provisional.getStatScoreMilli());
+        assertEquals(100L, provisional.getPerShareAmount());
+        assertNull(provisional.getSettledAt());
+        assertFalse(service.isPlayerSettled(FIXTURE_ID, PLAYER_ID));
         assertTrue(recordedLineGroupList.isEmpty());
 
         // Given: FT 뒤 7주를 팔아 3주만 남았고, 하루 뒤 최종 자료로 평점이 6.6으로 정정됐다.
@@ -167,11 +195,41 @@ class DividendPayoutFlowTest {
         assertEquals(1, savedPayoutList.size());
         assertEquals(1_200L, savedPayoutList.getFirst().getStatScoreMilli());
         assertEquals(120L, savedPayoutList.getFirst().getPerShareAmount());
+        assertEquals(provisionalId, savedPayoutList.getFirst().getId());
+        assertEquals(SETTLED_AT, savedPayoutList.getFirst().getSettledAt());
+        assertTrue(service.isPlayerSettled(FIXTURE_ID, PLAYER_ID));
         assertEquals(1, recordedLineGroupList.size());
 
         List<EntryLine> lineList = recordedLineGroupList.getFirst();
         assertEquals(1_200L, cashDeltaOf(lineList, AccountType.USER));
         assertEquals(-1_200L, cashDeltaOf(lineList, AccountType.DIVIDEND_POOL));
+    }
+
+    @Test
+    @DisplayName("임시 0원 배당도 한 번 정산한 뒤에는 재시도에서 재지급하지 않는다")
+    void settlesProvisionalZeroOnceWithoutCashMovement() {
+        currentHoldingList = List.of(holding(10L));
+        currentStat = PlayerMatchStat.builder()
+                .fixtureId(FIXTURE_ID).playerId(PLAYER_ID).minutes(0).goals(0).assists(0)
+                .ratingMilli(6_500).redCards(0).teamSide(MatchSide.HOME).build();
+
+        service.onFullTime(FIXTURE_ID, PLAYER_ID);
+
+        assertEquals(1, savedPayoutList.size());
+        Long provisionalId = savedPayoutList.getFirst().getId();
+        assertEquals(0L, savedPayoutList.getFirst().getPerShareAmount());
+        assertNull(savedPayoutList.getFirst().getSettledAt());
+        assertFalse(service.isPlayerSettled(FIXTURE_ID, PLAYER_ID));
+
+        service.settle(FIXTURE_ID, PLAYER_ID);
+        service.settle(FIXTURE_ID, PLAYER_ID);
+
+        assertEquals(1, savedPayoutList.size());
+        assertEquals(provisionalId, savedPayoutList.getFirst().getId());
+        assertEquals(SETTLED_AT, savedPayoutList.getFirst().getSettledAt());
+        assertTrue(service.isPlayerSettled(FIXTURE_ID, PLAYER_ID));
+        assertEquals(0L, wallet.getBalance());
+        assertTrue(recordedLineGroupList.isEmpty());
     }
 
     private Holding holding(long quantity) {

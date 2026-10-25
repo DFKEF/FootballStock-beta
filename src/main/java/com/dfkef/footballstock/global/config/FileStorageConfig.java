@@ -124,6 +124,10 @@ public class FileStorageConfig {
         };
     }
 
+    /*
+        PRIVATE
+     */
+
     /** OCI 인스턴스에서는 인스턴스 인증을, 외부 서버·개발 PC에서는 지정한 인증 파일을 쓴다. 호출: {@link #fileStorage}({@code ORACLE}). */
     private FileStorage createOracleStorage(String bucket) {
         // 저장 위치를 먼저 검증해 설정 누락을 인증 오류와 구분한다.

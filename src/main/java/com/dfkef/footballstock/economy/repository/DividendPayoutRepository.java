@@ -3,23 +3,33 @@ package com.dfkef.footballstock.economy.repository;
 import com.dfkef.footballstock.economy.domain.DividendPayout;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-/** 경기·선수별 확정 배당 결과와 기대치 갱신용 이력을 조회하는 저장소. */
+/** 경기·선수별 가계산·확정 결과와 완료된 기대치 갱신용 이력을 조회하는 저장소. */
 public interface DividendPayoutRepository extends JpaRepository<DividendPayout, Long> {
 
     /**
      * 한 경기·선수의 배당 결과가 이미 생성됐는지 확인한다.
      * <p>
-     * <b>호출하는 곳</b> — {@code DividendService.settle}(첫머리 중복 정산 확인), {@code DividendService.isPlayerSettled}.
+     * 행 존재만 확인한다. 지급 완료 여부는 경기 잠금 안에서 {@code settledAt}으로 확인한다.
      *
      * @param fixtureId 내부 경기 ID
      * @param playerId 내부 선수 ID
      * @return 이미 배당 결과가 있으면 {@code true}
      */
     boolean existsByFixtureIdAndPlayerId(Long fixtureId, Long playerId);
+
+    /**
+     * 경기·선수별 배당 결과 한 건을 조회한다. 기록이 없으면 빈 Optional을 반환한다.
+     * <p>호출: {@code DividendService}의 {@code isPlayerSettled}, {@code saveProvisionalDividend}, {@code settle}.
+     */
+    Optional<DividendPayout> findByFixtureIdAndPlayerId(Long fixtureId, Long playerId);
+
+    /** 해당 경기의 선수별 배당 결과 목록을 조회한다. 호출: {@code DividendService.getFixtureDividends}. */
+    List<DividendPayout> findByFixtureId(Long fixtureId);
 
     /**
      * VALUE 봇의 E[s] 계산에 쓸 정산 경기 관측 이력을 선수·경기 시간 순으로 읽는다.
@@ -36,7 +46,7 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
             SELECT payout.id AS payoutId,
                    payout.player_id AS playerId,
                    payout.stat_score_milli AS statScoreMilli,
-                   fixture.kickoff_at AS kickoffAt,
+                   DATE_FORMAT(fixture.kickoff_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS kickoffAt,
                    CASE stat.team_side
                        WHEN 'HOME' THEN fixture.home_difficulty_weight_milli
                        WHEN 'AWAY' THEN fixture.away_difficulty_weight_milli
@@ -57,7 +67,8 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
     );
 
     /**
-     * 선수 상세 화면에 표시할 경기별 확정 배당 이력을 최신 경기부터 조회한다.
+     * 선수 상세 화면의 가계산·보류·취소·확정 배당 이력을 최신 경기부터 조회한다.
+     * UTC DATETIME은 ISO 문자열로 반환해 native projection의 JDBC 기본 시간대 변환을 피한다.
      * <p>
      * <b>호출하는 곳</b> — {@code PlayerService}(선수 상세·기간별 배당 조회).
      *
@@ -69,10 +80,11 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
                    fixture.competition AS competition,
                    fixture.home_team AS homeTeam,
                    fixture.away_team AS awayTeam,
-                   fixture.kickoff_at AS kickoffAt,
+                   DATE_FORMAT(fixture.kickoff_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS kickoffAt,
+                   fixture.status AS fixtureStatus,
                    payout.stat_score_milli AS statScoreMilli,
                    payout.per_share_amount AS perShareAmountUnit,
-                   payout.settled_at AS settledAt,
+                   DATE_FORMAT(payout.settled_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS settledAt,
                    stat.minutes AS minutes,
                    stat.goals AS goals,
                    stat.assists AS assists,
@@ -84,7 +96,6 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
                 ON stat.fixture_id = payout.fixture_id
                AND stat.player_id = payout.player_id
             WHERE payout.player_id = :playerId
-              AND payout.settled_at IS NOT NULL
             ORDER BY fixture.kickoff_at DESC, payout.fixture_id DESC
             """, nativeQuery = true)
     List<PlayerDividendHistory> findPlayerDividendHistory(@Param("playerId") Long playerId);
@@ -129,8 +140,11 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
 
     /** 선수 상세 화면의 경기별 배당 이력 한 행. */
     interface PlayerDividendHistory {
+        /** 경기·정산 상태의 enum 이름을 반환한다. */
+        String getFixtureStatus();
+
         /**
-         * 배당이 확정된 내부 경기 ID를 반환한다.
+         * 배당 결과에 연결된 내부 경기 ID를 반환한다.
          *
          * @return 내부 경기 ID
          */
@@ -172,7 +186,7 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
         Long getStatScoreMilli();
 
         /**
-         * 해당 경기에서 확정된 주당 배당을 반환한다.
+         * 해당 경기의 저장된 가계산 또는 확정 주당 배당을 반환한다.
          *
          * @return 주당 배당(unit)
          */
@@ -181,7 +195,7 @@ public interface DividendPayoutRepository extends JpaRepository<DividendPayout, 
         /**
          * 실제 배당 지급을 완료한 시각을 반환한다.
          *
-         * @return 배당 정산 시각
+         * @return 배당 정산 시각(UTC). 미정산이면 null
          */
         Instant getSettledAt();
 

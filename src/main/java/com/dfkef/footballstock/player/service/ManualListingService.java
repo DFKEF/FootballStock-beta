@@ -98,6 +98,10 @@ public class ManualListingService {
         return listingService.listPlayer(listingRequest, manualProvider, manualProvider);
     }
 
+    /*
+        PRIVATE
+     */
+
     /** 업로드한 경기 CSV를 임시 파일로 읽고 성공·실패와 관계없이 지운다. */
     private Map<Long, Map<Integer, List<TeamSeasonFixture>>> readTeamSeasonFixtures(
             MultipartFile teamSeasonFixturesCsv

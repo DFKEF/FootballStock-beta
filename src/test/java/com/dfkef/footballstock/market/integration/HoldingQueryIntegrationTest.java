@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.dfkef.footballstock.market.service.HoldingQueryService;
 import com.dfkef.footballstock.market.dto.HoldingQueryResponse;
+import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -14,6 +15,8 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -116,6 +119,38 @@ class HoldingQueryIntegrationTest {
         assertEquals(5L, detail.lockedQuantity());
         assertEquals(5_000_000L, detail.averagePriceUnit());
         assertEquals(120_000L, detail.cumulativeDividendUnit());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = FixtureStatus.class,
+            names = {"FINISHED", "SETTLEMENT_HELD", "SETTLEMENT_CANCELED", "SETTLED"})
+    @DisplayName("누적 배당은 임시·보류·취소·확정 주당액과 무관하게 실제 지급 거래 기록만 합산한다")
+    void cumulativeDividendUsesCashLedgerInsteadOfPayoutEstimates(FixtureStatus status) {
+        // 배당 주당액과 현재 보유 수량으로 재계산한 값은 실제 지급 거래 기록과 다르게 준비한다.
+        insertFixture(700L, "paid-dividend", NOW.minusSeconds(3L * 86_400L));
+        insertFixture(701L, "provisional-dividend", NOW.minusSeconds(2L * 86_400L));
+        jdbcTemplate.update("UPDATE fixture SET status = 'SETTLED', finished_at = ? WHERE id = 700",
+                utcTimestamp(NOW.minusSeconds(3L * 86_400L - 7_200L)));
+        jdbcTemplate.update("UPDATE fixture SET status = ?, finished_at = ? WHERE id = 701",
+                status.name(), utcTimestamp(NOW.minusSeconds(2L * 86_400L - 7_200L)));
+        jdbcTemplate.update("""
+                INSERT INTO dividend_payout
+                    (fixture_id, player_id, stat_score_milli, per_share_amount, settled_at)
+                VALUES (700, ?, 10000, 8000, ?), (701, ?, 20000, 400000, ?)
+                """, HAALAND_ID, utcTimestamp(NOW.minusSeconds(86_400)),
+                HAALAND_ID, status == FixtureStatus.SETTLED ? utcTimestamp(NOW.minusSeconds(60)) : null);
+        insertDividend("member-player-first", MEMBER_ID, HAALAND_ID, 120_000L);
+        insertDividend("member-player-second", MEMBER_ID, HAALAND_ID, 30_000L);
+        insertDividend("other-member", OTHER_MEMBER_ID, HAALAND_ID, 90_000L);
+        insertDividend("other-player", MEMBER_ID, FODEN_ID, 40_000L);
+
+        HoldingQueryResponse.Holding detail = holdingQueryService.getMyHolding(MEMBER_ID, HAALAND_ID);
+        HoldingQueryResponse.Holding portfolioHolding = holdingQueryService.getMyPortfolio(MEMBER_ID)
+                .holdings().stream().filter(holding -> holding.playerId() == HAALAND_ID).findFirst().orElseThrow();
+
+        assertEquals(150_000L, detail.cumulativeDividendUnit());
+        assertEquals(150_000L, portfolioHolding.cumulativeDividendUnit());
+        assertEquals(detail.unrealizedPnlUnit() + 150_000L, detail.totalProfitUnit());
     }
 
     @Test

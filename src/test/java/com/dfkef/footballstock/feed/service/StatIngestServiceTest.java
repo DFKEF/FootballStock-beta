@@ -9,6 +9,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dfkef.footballstock.feed.domain.FixtureListedPlayer;
+import com.dfkef.footballstock.feed.domain.Fixture;
+import com.dfkef.footballstock.feed.repository.FixtureRepository;
+import com.dfkef.footballstock.economy.service.DividendService;
 import com.dfkef.footballstock.feed.provider.dto.StatLine;
 import com.dfkef.footballstock.player.domain.MatchSide;
 import com.dfkef.footballstock.player.domain.Player;
@@ -16,6 +19,8 @@ import com.dfkef.footballstock.player.domain.PlayerMatchStat;
 import com.dfkef.footballstock.player.repository.PlayerMatchStatRepository;
 import com.dfkef.footballstock.player.repository.PlayerRepository;
 import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -45,8 +50,15 @@ class StatIngestServiceTest {
             mock(PlayerMatchStatRepository.class);
     private final PlayerRepository playerRepository = mock(PlayerRepository.class);
     private final FixtureRosterService fixtureRosterService = mock(FixtureRosterService.class);
+    private final FixtureRepository fixtureRepository = mock(FixtureRepository.class);
+    private final DividendService dividendService = mock(DividendService.class);
     private final StatIngestService service = new StatIngestService(
-            playerMatchStatRepository, playerRepository, fixtureRosterService);
+            playerMatchStatRepository, playerRepository, fixtureRosterService, fixtureRepository, dividendService);
+
+    @BeforeEach
+    void prepareFixtureLock() {
+        when(fixtureRepository.findWithLockById(FIXTURE_ID)).thenReturn(Optional.of(mock(Fixture.class)));
+    }
 
     private final List<Player> playedPlayerList =
             playerList(PLAYED_PLAYER_ID, PLAYED_EXTERNAL_PLAYER_ID);

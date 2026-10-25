@@ -2,6 +2,7 @@ package com.dfkef.footballstock.feed.service;
 
 import com.dfkef.footballstock.economy.dto.WeightPair;
 import com.dfkef.footballstock.economy.service.FixtureWeightCalculator;
+import com.dfkef.footballstock.economy.service.DividendService;
 import com.dfkef.footballstock.feed.domain.Fixture;
 import com.dfkef.footballstock.feed.domain.FixtureStatus;
 import com.dfkef.footballstock.feed.dto.FixtureDraft;
@@ -41,6 +42,7 @@ public class FixtureSaveService {
     private final FixtureRepository fixtureRepository;
     private final FixtureWeightCalculator fixtureWeightCalculator;
     private final Clock clock;
+    private final DividendService dividendService;
 
     /**
      * 경기를 {@code SCHEDULED}로 새로 저장하고, odds가 있으면 같은 트랜잭션에서 {@code w}까지 동결한다.
@@ -78,6 +80,7 @@ public class FixtureSaveService {
 
     /**
      * 이미 저장된 경기에 1X2 odds와 홈·원정 난이도 가중치를 고정한다.
+     * 종료·보류 경기의 가계산도 같은 경기 잠금과 트랜잭션에서 갱신하며 FT 수량은 유지한다.
      * API-Football 소스만 FT 복구를 위해 킥오프 뒤 저장할 수 있다.
      * <p>
      * 킥오프 뒤 저장 허용 여부는 {@code Fixture.snapshotOdds}가 출처 키로 판단한다({@code API_FOOTBALL}·{@code MANUAL} 허용).
@@ -93,6 +96,7 @@ public class FixtureSaveService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.FIXTURE_NOT_FOUND));
 
         snapshotOdds(fixture, odds, oddsSource);
+        dividendService.refreshFixtureProvisionalDividends(fixtureId);
         log.info("Fixture odds snapshotted. fixtureId={}, oddsSource={}", fixtureId, oddsSource);
     }
 
@@ -102,6 +106,7 @@ public class FixtureSaveService {
      * 경기 행을 잠근 한 트랜잭션에서 처리하므로 odds만 저장되고 {@code VOID}가 남지 않는다.
      * 기존 odds가 있으면 덮어쓰지 않고 그 값을 유지한 채 상태만 복구한다.
      * {@code FINISHED}, {@code SETTLEMENT_HELD}, {@code SETTLED} 상태는 변경하지 않는다.
+     * 지급 전 종료·보류 경기에는 보완된 난이도로 가계산만 갱신한다.
      *
      * @param fixtureId 배당률을 저장할 내부 경기 ID
      * @param odds 관리자가 입력한 홈 승·무승부·원정 승 배당률
@@ -122,9 +127,14 @@ public class FixtureSaveService {
         if (fixture.getStatus() == FixtureStatus.VOID) {
             fixture.restoreScheduled();
         }
+        dividendService.refreshFixtureProvisionalDividends(fixtureId);
         log.info("Manual fixture odds accepted. fixtureId={}, oddsSource={}, status={}",
                 fixtureId, oddsSource, fixture.getStatus());
     }
+
+    /*
+        PRIVATE
+     */
 
     /**
      * odds로 홈·원정 난이도 {@code w}를 계산해 경기 행에 odds와 함께 동결한다(D36).

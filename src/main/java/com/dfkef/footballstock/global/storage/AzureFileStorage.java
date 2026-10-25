@@ -61,6 +61,10 @@ public class AzureFileStorage implements FileStorage {
         blob(fileName).deleteIfExists();
     }
 
+    /*
+        PRIVATE
+     */
+
     /** 공통 경로 검사를 마친 뒤 컨테이너의 파일 클라이언트를 얻는다. */
     private BlobClient blob(String fileName) {
         FileStorage.validatePath(fileName);

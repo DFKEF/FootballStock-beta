@@ -384,114 +384,6 @@ public class ApiFootballListingDataProvider implements ListingDataProvider {
     }
 
     /**
-     * 후보·현재 명단을 한 번 조회하고 같은 구단 Opta, 다른 구단 이적 순으로 판단한다.
-     * 프로필과 관리자 후보 응답이 같은 결과를 재사용하며 미확정을 빈 성공으로 바꾸지 않는다.
-     *
-     * <p><b>판정 순서</b>
-     * <ol>
-     *   <li>선수 명단({@code /players/squads?player})의 클럽 후보마다 현재 참가 대회를 조회하고, 지원 정규리그가 있는 후보만 남긴다.</li>
-     *   <li>후보가 둘 이상이면 각 팀의 현재 명단({@code /players/squads?team})에 이 선수가 있는 후보만 남긴다.</li>
-     *   <li>남은 후보가 같은 구단 묶음이면 Opta 순위로 고른다.</li>
-     *   <li>다른 구단끼리 겹치면 이적 기록의 가장 최근 이동으로 고른다. 못 고르면 {@code selectedTeam}은 null이다.</li>
-     * </ol>
-     *
-     * <p><b>호출하는 곳</b>: {@link #fetchPlayerListingInfo(long, Long)}, {@link #fetchCurrentClubCandidates},
-     * 5인자 {@code fetchCurrentClub}.
-     */
-    private CurrentClubResult inspectCurrentClub(long externalPlayerId, CurrentClubSnapshot snapshot,
-            Map<Long, List<Long>> currentLeagueIdsByTeam, Map<Long, Set<Long>> squadPlayerIdsByTeam) {
-        LocalDate today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
-
-        /*
-            1단계: 참가 리그를 모든 후보에 확인한다. 한 후보 조회 실패를 다른 후보 확정으로 우회하지 않는다
-         */
-        List<TeamCandidate> candidates = fetchClubTeams(externalPlayerId);
-        for (TeamCandidate candidate : candidates) {
-            List<Long> leagueIds = currentLeagueIdsByTeam.computeIfAbsent(
-                    candidate.externalTeamId(), this::fetchCurrentLeagueIds);
-            log.info("Current club candidate leagues. playerId={}, teamId={}, leagueIds={}, asOfDate={}",
-                    externalPlayerId, candidate.externalTeamId(), leagueIds, snapshot.sourceAsOfDate());
-        }
-        log.info("Current club inputs. playerId={}, candidates={}, asOfDate={}",
-                externalPlayerId, candidates.stream().map(TeamCandidate::externalTeamId).toList(),
-                snapshot.sourceAsOfDate());
-        candidates = currentClubSelector.filterSupportedCandidates(
-                candidates, currentLeagueIdsByTeam, snapshot.supportedLeagueRanks());
-
-        /*
-            2단계: 복수 후보만 현재 팀 명단으로 교차 확인한다. 정상 미포함과 조회 실패는 구분한다
-         */
-        if (candidates.size() > 1) {
-            List<TeamCandidate> registeredCandidates = new ArrayList<>();
-            for (TeamCandidate candidate : candidates) {
-                Set<Long> playerIds = squadPlayerIdsByTeam.computeIfAbsent(
-                        candidate.externalTeamId(), this::fetchCurrentSquadPlayerIds);
-                if (playerIds.contains(externalPlayerId)) {
-                    registeredCandidates.add(candidate);
-                } else {
-                    log.info("Current club candidate excluded: not in current squad. playerId={}, teamId={}",
-                            externalPlayerId, candidate.externalTeamId());
-                }
-            }
-            candidates = List.copyOf(registeredCandidates);
-        }
-
-        /*
-            3단계: 같은 구단의 Opta 비교가 먼저다. 순위 오류·동률을 다른 구단 충돌로 취급하지 않는다.
-                  다른 구단끼리 겹칠 때만 이적 기록을 조회해 가장 최근 이동으로 고른다
-         */
-        TeamCandidate selectedTeam = currentClubSelector.selectConfirmedClub(
-                candidates, currentLeagueIdsByTeam, snapshot.supportedLeagueRanks(), SAME_CLUB_GROUPS);
-        List<TransferRecord> transfers = List.of();
-        if (currentClubSelector.requiresTransferCheck(candidates, SAME_CLUB_GROUPS)) {
-            transfers = fetchTransfers(externalPlayerId);
-            selectedTeam = currentClubSelector.selectByTransfers(candidates, transfers, today);
-        }
-        log.info("Current club result. playerId={}, teamId={}, candidates={}, asOfDate={}",
-                externalPlayerId, selectedTeam == null ? null : selectedTeam.externalTeamId(),
-                candidates.stream().map(TeamCandidate::externalTeamId).toList(), snapshot.sourceAsOfDate());
-        return new CurrentClubResult(candidates, selectedTeam, transfers);
-    }
-
-    /**
-     * 팀 기준 현재 명단을 조회한다. 빈 응답은 정상 미포함이며 잘못된 팀·명단·선수 번호는 실패다.
-     * <p><b>호출하는 곳</b>: {@link #inspectCurrentClub} 2단계. 같은 회차에서는 {@code squadPlayerIdsByTeam}에 담아 다시 부르지 않는다.
-     */
-    private Set<Long> fetchCurrentSquadPlayerIds(long externalTeamId) {
-        // 응답 배열 자체가 없으면 실패, 빈 배열이면 이 팀 명단에 아무도 없는 정상 응답이다.
-        JsonNode response = fetch("/players/squads?team={team}", externalTeamId).path("response");
-        if (!response.isArray()) {
-            throw new IllegalStateException("Current squad response is missing. teamId=" + externalTeamId);
-        }
-        if (response.isEmpty()) {
-            log.debug("Current squad is empty. teamId={}", externalTeamId);
-            return Set.of();
-        }
-
-        // 요청한 팀의 명단 하나만 왔는지 확인한다. 다른 팀 명단을 섞어 읽지 않는다.
-        JsonNode squad = response.path(0);
-        JsonNode teamId = squad.path("team").path("id");
-        if (response.size() != 1
-                || !teamId.isIntegralNumber()
-                || teamId.asLong() != externalTeamId
-                || !squad.path("players").isArray()) {
-            throw new IllegalStateException("Current squad information is incomplete. teamId=" + externalTeamId);
-        }
-
-        // 선수 번호가 하나라도 잘못되면 명단 전체를 믿지 않는다.
-        Set<Long> playerIds = new LinkedHashSet<>();
-        for (JsonNode player : squad.path("players")) {
-            JsonNode id = player.path("id");
-            if (!id.isIntegralNumber() || id.asLong() <= 0) {
-                throw new IllegalStateException("Current squad player ID is invalid. teamId=" + externalTeamId);
-            }
-            playerIds.add(id.asLong());
-        }
-        log.debug("Current squad loaded. teamId={}, playerCount={}", externalTeamId, playerIds.size());
-        return Set.copyOf(playerIds);
-    }
-
-    /**
      * {@inheritDoc}
      * <p>
      * {@code GET /teams?id={id}} → {@code response[0].team}에서 {@code id}·{@code name}·
@@ -623,10 +515,117 @@ public class ApiFootballListingDataProvider implements ListingDataProvider {
                 .toList();
     }
 
-
     /*
         PRIVATE
      */
+
+    /**
+     * 후보·현재 명단을 한 번 조회하고 같은 구단 Opta, 다른 구단 이적 순으로 판단한다.
+     * 프로필과 관리자 후보 응답이 같은 결과를 재사용하며 미확정을 빈 성공으로 바꾸지 않는다.
+     *
+     * <p><b>판정 순서</b>
+     * <ol>
+     *   <li>선수 명단({@code /players/squads?player})의 클럽 후보마다 현재 참가 대회를 조회하고, 지원 정규리그가 있는 후보만 남긴다.</li>
+     *   <li>후보가 둘 이상이면 각 팀의 현재 명단({@code /players/squads?team})에 이 선수가 있는 후보만 남긴다.</li>
+     *   <li>남은 후보가 같은 구단 묶음이면 Opta 순위로 고른다.</li>
+     *   <li>다른 구단끼리 겹치면 이적 기록의 가장 최근 이동으로 고른다. 못 고르면 {@code selectedTeam}은 null이다.</li>
+     * </ol>
+     *
+     * <p><b>호출하는 곳</b>: {@link #fetchPlayerListingInfo(long, Long)}, {@link #fetchCurrentClubCandidates},
+     * 5인자 {@code fetchCurrentClub}.
+     */
+    private CurrentClubResult inspectCurrentClub(long externalPlayerId, CurrentClubSnapshot snapshot,
+            Map<Long, List<Long>> currentLeagueIdsByTeam, Map<Long, Set<Long>> squadPlayerIdsByTeam) {
+        LocalDate today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+
+        /*
+            1단계: 참가 리그를 모든 후보에 확인한다. 한 후보 조회 실패를 다른 후보 확정으로 우회하지 않는다
+         */
+        List<TeamCandidate> candidates = fetchClubTeams(externalPlayerId);
+        for (TeamCandidate candidate : candidates) {
+            List<Long> leagueIds = currentLeagueIdsByTeam.computeIfAbsent(
+                    candidate.externalTeamId(), this::fetchCurrentLeagueIds);
+            log.info("Current club candidate leagues. playerId={}, teamId={}, leagueIds={}, asOfDate={}",
+                    externalPlayerId, candidate.externalTeamId(), leagueIds, snapshot.sourceAsOfDate());
+        }
+        log.info("Current club inputs. playerId={}, candidates={}, asOfDate={}",
+                externalPlayerId, candidates.stream().map(TeamCandidate::externalTeamId).toList(),
+                snapshot.sourceAsOfDate());
+        candidates = currentClubSelector.filterSupportedCandidates(
+                candidates, currentLeagueIdsByTeam, snapshot.supportedLeagueRanks());
+
+        /*
+            2단계: 복수 후보만 현재 팀 명단으로 교차 확인한다. 정상 미포함과 조회 실패는 구분한다
+         */
+        if (candidates.size() > 1) {
+            List<TeamCandidate> registeredCandidates = new ArrayList<>();
+            for (TeamCandidate candidate : candidates) {
+                Set<Long> playerIds = squadPlayerIdsByTeam.computeIfAbsent(
+                        candidate.externalTeamId(), this::fetchCurrentSquadPlayerIds);
+                if (playerIds.contains(externalPlayerId)) {
+                    registeredCandidates.add(candidate);
+                } else {
+                    log.info("Current club candidate excluded: not in current squad. playerId={}, teamId={}",
+                            externalPlayerId, candidate.externalTeamId());
+                }
+            }
+            candidates = List.copyOf(registeredCandidates);
+        }
+
+        /*
+            3단계: 같은 구단의 Opta 비교가 먼저다. 순위 오류·동률을 다른 구단 충돌로 취급하지 않는다.
+                  다른 구단끼리 겹칠 때만 이적 기록을 조회해 가장 최근 이동으로 고른다
+         */
+        TeamCandidate selectedTeam = currentClubSelector.selectConfirmedClub(
+                candidates, currentLeagueIdsByTeam, snapshot.supportedLeagueRanks(), SAME_CLUB_GROUPS);
+        List<TransferRecord> transfers = List.of();
+        if (currentClubSelector.requiresTransferCheck(candidates, SAME_CLUB_GROUPS)) {
+            transfers = fetchTransfers(externalPlayerId);
+            selectedTeam = currentClubSelector.selectByTransfers(candidates, transfers, today);
+        }
+        log.info("Current club result. playerId={}, teamId={}, candidates={}, asOfDate={}",
+                externalPlayerId, selectedTeam == null ? null : selectedTeam.externalTeamId(),
+                candidates.stream().map(TeamCandidate::externalTeamId).toList(), snapshot.sourceAsOfDate());
+        return new CurrentClubResult(candidates, selectedTeam, transfers);
+    }
+
+    /**
+     * 팀 기준 현재 명단을 조회한다. 빈 응답은 정상 미포함이며 잘못된 팀·명단·선수 번호는 실패다.
+     * <p><b>호출하는 곳</b>: {@link #inspectCurrentClub} 2단계. 같은 회차에서는 {@code squadPlayerIdsByTeam}에 담아 다시 부르지 않는다.
+     */
+    private Set<Long> fetchCurrentSquadPlayerIds(long externalTeamId) {
+        // 응답 배열 자체가 없으면 실패, 빈 배열이면 이 팀 명단에 아무도 없는 정상 응답이다.
+        JsonNode response = fetch("/players/squads?team={team}", externalTeamId).path("response");
+        if (!response.isArray()) {
+            throw new IllegalStateException("Current squad response is missing. teamId=" + externalTeamId);
+        }
+        if (response.isEmpty()) {
+            log.debug("Current squad is empty. teamId={}", externalTeamId);
+            return Set.of();
+        }
+
+        // 요청한 팀의 명단 하나만 왔는지 확인한다. 다른 팀 명단을 섞어 읽지 않는다.
+        JsonNode squad = response.path(0);
+        JsonNode teamId = squad.path("team").path("id");
+        if (response.size() != 1
+                || !teamId.isIntegralNumber()
+                || teamId.asLong() != externalTeamId
+                || !squad.path("players").isArray()) {
+            throw new IllegalStateException("Current squad information is incomplete. teamId=" + externalTeamId);
+        }
+
+        // 선수 번호가 하나라도 잘못되면 명단 전체를 믿지 않는다.
+        Set<Long> playerIds = new LinkedHashSet<>();
+        for (JsonNode player : squad.path("players")) {
+            JsonNode id = player.path("id");
+            if (!id.isIntegralNumber() || id.asLong() <= 0) {
+                throw new IllegalStateException("Current squad player ID is invalid. teamId=" + externalTeamId);
+            }
+            playerIds.add(id.asLong());
+        }
+        log.debug("Current squad loaded. teamId={}, playerCount={}", externalTeamId, playerIds.size());
+        return Set.copyOf(playerIds);
+    }
 
     /**
      * 자동 결과와 관리자 선택 모두 같은 검증된 후보만 사용한다. 조회 오류를 선택으로 우회하지 않는다.
